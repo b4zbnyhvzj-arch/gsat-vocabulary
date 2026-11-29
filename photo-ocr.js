@@ -1,11 +1,11 @@
-import {selectHeadwords} from "./ocr-app-v086/selection.js";
-import {recoverMissing,recoveryRegions} from "./ocr-app-v086/local-recovery.js";
-import {keepPrimarySelection} from "./ocr-app-v086/page-records.js";
+import {selectHeadwords} from "./ocr-app-v088/selection.js";
+import {recoverMissing,recoveryRegions} from "./ocr-app-v088/local-recovery.js";
+import {keepPrimarySelection} from "./ocr-app-v088/page-records.js";
 import {OCR_RUNTIME} from "./ocr-assets.js";
 import {createEngineSession} from "./photo-engine-session.js";
-import {redRecoveryRegions,insideRedSeed,closerRedCrop} from "./photo-red-recovery.js";
+import {redRecoveryRegions,insideRedSeed,closerRedCrop,corroboratedRedSpelling} from "./photo-red-recovery.js";
 import {glossRecoveryRegions} from "./photo-gloss-recovery.js";
-import {parseEntries} from "./ocr-app-v086/entry-parser.js";
+import {parseEntries} from "./ocr-app-v088/entry-parser.js";
 import {abortError,deadline,errorDetails} from "./ocr-task.js";
 
 const engineUrl=new URL("engine-v082.js",OCR_RUNTIME);
@@ -74,7 +74,7 @@ export function createPhotoEngine(options,log=()=>{}) {
       const headings=primary.mode!=="black"?
         redRecoveryRegions(context.getImageData(0,0,canvas.width,canvas.height),ocr.original,primary):
         recoveryRegions(primary,ocr.original);
-      const glosses=glossRecoveryRegions(draft,ocr.original);
+      const glosses=glossRecoveryRegions(draft,ocr.original,ocr.items);
       const early=headings.find(crop=>crop.early);
       const strong=glosses.filter(crop=>crop.score>1);
       const cropped=(early&&strong.length<2?[early,...strong,closerRedCrop(early,ocr.original),...headings.filter(crop=>crop!==early)]:
@@ -92,8 +92,10 @@ export function createPhotoEngine(options,log=()=>{}) {
             const inside=crop&&insideRedSeed(entry,crop);
             if(inside&&crop.early&&entry.status==="review"&&entry.bare&&entry.redInk>=.67&&
                 entry.redCoverage>=.055&&entry.ocrConfidence>=.85&&/^[a-z]{3,}$/i.test(entry.word)) {
-              entry.status="selected";
-              entry.reasons.push("紅色頁首詞頭像素吻合；保留供補齊詞性與詞義");
+              if(corroboratedRedSpelling(entry,ocr.items)) {
+                entry.status="selected";
+                entry.reasons.push("局部詞頭與鄰近原始文字拼字吻合；缺少詞義時仍待補");
+              } else entry.reasons.push("局部只有英文，未取得獨立拼字佐證");
               continue;
             }
             if(entry.status==="selected"&&crop&&(!inside||!entry.phonetics||!entry.partOfSpeech)) {

@@ -1,8 +1,8 @@
 import {isBaseOnlyVerb} from "./verb-lexicon.js";
 import { createQuiz } from "./quiz.js";
-import { createStudyStorage, STORAGE_KEY } from "./storage.js";
+import {APP_VERSION, RESTORE_JOURNAL, RESTORE_REVISION, createLearningData, makeLearningBackup, parseLearningBackup} from "./learning-data.js";
 import {
-  BANK_SCHEMA_VERSION, BANK_STORAGE_KEY, DuplicateWordError, createBankStorage, mergeBanks, parseBank, validateBank, quizReadyWords,
+  BANK_SCHEMA_VERSION, DuplicateWordError, mergeBanks, parseBank, validateBank, quizReadyWords,
 } from "./bank.js";
 
 const home = document.querySelector("#home");
@@ -60,8 +60,28 @@ const writeWarnings = new Map();
 let activeBank = null;
 let pendingBank = null;
 let bankReadSequence = 0;
-let studyStorage;
-let readWarning = "";
+let bankSubmission;
+let reviewRead = 0;
+let learningData;
+let revision;
+function learning() {
+  return learningData ??= createLearningData(window.localStorage, navigator.locks);
+}
+const recoveryPanel = document.querySelector("#storage-recovery");
+const recoveryStatus = document.querySelector("#storage-recovery-status");
+function showRecovery(message) {
+  recoveryStatus.textContent = message;
+  recoveryPanel.hidden = false;
+}
+function requireRevision(observed) {
+  if (observed !== revision) throw new Error("其他分頁已還原備份。請重新開啟 App 以載入最新資料。");
+}
+function writeBank(action, pending) {
+  const bank = activeBank;
+  return learning().writeBank(revision, bank, storage => action(storage, bank),
+    {cancelled: () => pending.cancelled});
+}
+
 let selectedUnitId = null;
 let editor = null;
 let duplicateDraft = null;
@@ -144,8 +164,18 @@ function newRoundId() {
   return Array.from(values, value => value.toString(16).padStart(8, "0")).join("");
 }
 
-function startQuiz() {
-  if (selectedUnitId !== null) launchQuiz(selectedUnitId);
+async function startQuiz() {
+  const unitId = selectedUnitId;
+  if (unitId === null || round) return;
+  try {
+    const latest = await learning().bankSnapshot(activeBank);
+    if (round || selectedUnitId !== unitId || (detail.hidden && resultScreen.hidden)) return;
+    requireRevision(latest.token[1]);
+    applyBank(latest.bank);
+    launchQuiz(unitId);
+  } catch (error) {
+    showRecovery(error.message);
+  }
 }
 
 function launchQuiz(unitId, wordIds) {
@@ -298,33 +328,21 @@ function showResults(completed) {
 }
 
 function updateStorageWarning() {
-  const messages = [readWarning, ...writeWarnings.values()].filter(Boolean);
+  const messages = [...writeWarnings.values()];
   storageWarning.hidden = messages.length === 0;
   const text = messages.join(" ");
   if (storageWarning.textContent !== text) storageWarning.textContent = text;
 }
 
-function getStudyStorage() {
-  studyStorage ??= createStudyStorage();
-  return studyStorage;
+async function readMistakes() {
+  const snapshot = await learning().snapshot(activeBank);
+  requireRevision(snapshot.token[2]);
+  return snapshot;
 }
 
-function readMistakes(unitId) {
+async function storeChange(message, action) {
   try {
-    const records = getStudyStorage().getMistakes(unitId);
-    readWarning = "";
-    updateStorageWarning();
-    return records;
-  } catch (error) {
-    readWarning = `無法讀取錯題本。 ${error.message}`;
-    updateStorageWarning();
-    return null;
-  }
-}
-
-function storeChange(message, action) {
-  try {
-    action(getStudyStorage());
+    await learning().writeStudy(revision, action);
     return true;
   } catch (error) {
     writeWarnings.set(message, `${message} ${error.message}`);
@@ -371,10 +389,10 @@ function createReviewRow(record) {
     mark.className = "quiz-button";
     mark.textContent = "標記已熟悉";
     mark.setAttribute("aria-label", `標記 ${word?.english ?? record.wordId} 為已熟悉`);
-    mark.addEventListener("click", () => {
-      if (storeChange("熟悉狀態未儲存。", storage => storage.markFamiliar(record.wordId))) {
-        renderReview();
-        reviewStatus.querySelector(":checked").focus();
+    mark.addEventListener("click", async () => {
+      if (await storeChange("熟悉狀態未儲存。", storage => storage.markFamiliar(record.wordId))) {
+        if (!reviewScreen.hidden) await renderReview();
+        if (!reviewScreen.hidden) reviewStatus.querySelector(":checked").focus();
       }
     });
     item.append(mark);
@@ -403,10 +421,22 @@ function updateReviewPractice(records) {
   return { unitId: valid[0].unitId, wordIds: valid.map(record => record.wordId) };
 }
 
-function renderReview() {
-  const records = readMistakes(reviewUnit.value || undefined);
-  reviewContent.hidden = records === null;
-  if (records === null) return;
+async function renderReview() {
+  const sequence = ++reviewRead;
+  reviewContent.hidden = true;
+  reviewStart.disabled = true;
+  let snapshot;
+  try {
+    snapshot = await readMistakes();
+  } catch (error) {
+    if (sequence === reviewRead && !reviewScreen.hidden) showRecovery(error.message);
+    return;
+  }
+  if (sequence !== reviewRead || reviewScreen.hidden) return;
+  if (JSON.stringify(activeBank) !== JSON.stringify(snapshot.bank)) applyBank(snapshot.bank);
+  updateStorageWarning();
+  const records = snapshot.history.mistakes.filter(record => !reviewUnit.value || record.unitId === reviewUnit.value);
+  reviewContent.hidden = false;
 
   const status = reviewStatus.querySelector(":checked").value;
   const familiarCount = records.filter(record => record.familiar).length;
@@ -437,11 +467,11 @@ function showReview() {
   return practice;
 }
 
-function startReviewQuiz() {
+async function startReviewQuiz() {
   if (round) return;
 
-  const practice = reviewScreen.hidden ? showReview() : renderReview();
-  if (practice) launchQuiz(practice.unitId, practice.wordIds);
+  const practice = await (reviewScreen.hidden ? showReview() : renderReview());
+  if (practice && !reviewScreen.hidden && !round) launchQuiz(practice.unitId, practice.wordIds);
 }
 
 function createUnitRow(unit, count, ready) {
@@ -593,7 +623,14 @@ function showFormError(form, message = "") {
   error.hidden = !message;
 }
 
+function editorBusy(form, busy) {
+  form.setAttribute("aria-busy", String(busy));
+  form.querySelector('[type="submit"]').disabled = busy;
+  if (form === wordForm) document.querySelector("#confirm-word-merge").disabled = busy;
+}
+
 function startEditor(screen, form, id) {
+  editorBusy(form, false);
   editor = { form, id, initial: formSnapshot(form) };
   showFormError(form);
   showScreen(screen);
@@ -612,6 +649,7 @@ function confirmLeaveEditor() {
   if (formSnapshot(editor.form) !== editor.initial && !window.confirm("表單尚未儲存，要放棄變更嗎？")) {
     return false;
   }
+  if (editor.pending) editor.pending.cancelled = true;
   finishEditor();
   return true;
 }
@@ -634,9 +672,11 @@ function openUnitEditor(unitId = null) {
   startEditor(unitEditor, unitForm, unitId);
 }
 
-function saveUnit(event) {
+async function saveUnit(event) {
   event.preventDefault();
-  const { id } = editor;
+  const current = editor;
+  if (!current || current.pending) return;
+  const {id} = current;
   const fields = unitForm.elements;
   const draft = {
     name: fields.name.value.trim(),
@@ -644,16 +684,21 @@ function saveUnit(event) {
     level: fields.level.value === "" ? null : fields.level.valueAsNumber,
     unitNumber: fields.unitNumber.value === "" ? null : fields.unitNumber.valueAsNumber,
   };
+  const pending = current.pending = {cancelled:false};
+  editorBusy(unitForm, true);
   try {
-    const storage = createBankStorage();
-    const saved = id === null ? storage.addUnit(activeBank, draft) : storage.updateUnit(activeBank, id, draft);
+    const saved = await writeBank((storage, bank) => id === null ? storage.addUnit(bank, draft) : storage.updateUnit(bank, id, draft), pending);
+    if (editor !== current) return;
     selectedUnitId = id ?? saved.units[saved.units.length - 1].id;
     wordSearch.value = "";
     applyBank(saved);
     finishEditor();
     showUnitDetail();
   } catch (error) {
-    showFormError(unitForm, error.message);
+    if (editor === current) showFormError(unitForm, error.message);
+  } finally {
+    current.pending = null;
+    if (editor === current) editorBusy(unitForm, false);
   }
 }
 
@@ -866,31 +911,39 @@ function clearDuplicate() {
   wordDuplicate.hidden = true;
 }
 
-function saveWord(confirmed = null) {
-  const { id } = editor;
+async function saveWord(confirmed = null) {
+  const currentEditor = editor;
+  if (!currentEditor || currentEditor.pending) return;
+  const {id} = currentEditor;
+  const pending = currentEditor.pending = {cancelled:false};
+  editorBusy(wordForm, true);
   let draft;
   showFormError(wordForm);
   clearDuplicate();
   try {
     draft = buildWordDraft(id !== null);
-    const storage = createBankStorage();
-    if (confirmed) {
-      const current = (storage.read() ?? activeBank).words.find(word => word.id === confirmed.word.id);
-      if (JSON.stringify(current) !== JSON.stringify(confirmed.word)) {
-        throw new Error("原有詞條已更新，請重新按下儲存並核對內容。");
+    const saved = await writeBank((storage, bank) => {
+      if (confirmed) {
+        const current = (storage.read() ?? bank).words.find(word => word.id === confirmed.word.id);
+        if (JSON.stringify(current) !== JSON.stringify(confirmed.word)) {
+          throw new Error("原有詞條已更新，請重新按下儲存並核對內容。");
+        }
+        draft.mergeIntoWordId = confirmed.word.id;
+        draft.excludedWordIds = draft.excludedWordIds.filter(other => other !== confirmed.word.id);
       }
-      draft.mergeIntoWordId = confirmed.word.id;
-      draft.excludedWordIds = draft.excludedWordIds.filter(other => other !== confirmed.word.id);
-    }
-    const saved = id === null ? storage.addWord(activeBank, draft) : storage.updateWord(activeBank, id, draft);
+      return id === null ? storage.addWord(bank, draft) : storage.updateWord(bank, id, draft);
+    }, pending);
+    if (editor !== currentEditor) return;
     applyBank(saved);
     finishEditor();
     wordSearch.value = "";
     showWordManager();
   } catch (error) {
+    if (editor !== currentEditor) return;
     if (error instanceof DuplicateWordError && error.canMerge && !confirmed) {
       try {
-        const bank = createBankStorage().read() ?? activeBank;
+        const {bank} = await learning().bankSnapshot(activeBank);
+        if (editor !== currentEditor) return;
         const word = bank.words.find(record => record.id === error.existingWordId);
         if (word) {
           duplicateDraft = { word };
@@ -901,11 +954,14 @@ function saveWord(confirmed = null) {
           return;
         }
       } catch (readError) {
-        showFormError(wordForm, readError.message);
+        if (editor === currentEditor) showFormError(wordForm, readError.message);
         return;
       }
     }
     showFormError(wordForm, error.message);
+  } finally {
+    currentEditor.pending = null;
+    if (editor === currentEditor) editorBusy(wordForm, false);
   }
 }
 
@@ -919,25 +975,26 @@ async function loadDefaultBank() {
 }
 
 async function start() {
-  let savedBank;
   try {
-    savedBank = createBankStorage().read();
-  } catch (error) {
-    showBankStatus(`${error.message} 目前使用預設題庫。`, true);
-  }
-  try {
-    applyBank(savedBank ?? await loadDefaultBank());
+    const snapshot = await learning().open();
+    revision = snapshot.revision;
+    applyBank(snapshot.bank ?? await loadDefaultBank());
     loadStatus.hidden = true;
     home.hidden = false;
     reviewTab.disabled = false;
-    readMistakes();
+    void readMistakes().catch(error => showRecovery(error.message));
   } catch (error) {
+    showRecovery(error.message);
     loadStatus.classList.add("notice-error");
     loadStatus.textContent = `載入單字資料失敗。 ${error.message}`;
   }
 }
 
 function dismissBankPreview() {
+  bankReadSequence++;
+  if (bankSubmission) bankSubmission.cancelled = true;
+  bankSubmission = null;
+  document.querySelector("#confirm-bank").disabled = false;
   pendingBank = null;
   bankPreview.hidden = true;
 }
@@ -947,8 +1004,8 @@ async function previewBankImport() {
   bankFile.value = "";
   if (!file) return;
 
-  const sequence = ++bankReadSequence;
   dismissBankPreview();
+  const sequence = bankReadSequence;
   showBankStatus("正在核對題庫…");
   try {
     const bank = parseBank(await file.text());
@@ -966,17 +1023,27 @@ async function previewBankImport() {
   }
 }
 
-function confirmBankImport() {
-  if (!pendingBank || round || home.hidden) return;
+async function confirmBankImport() {
+  if (!pendingBank || bankSubmission || round || home.hidden) return;
+  const incoming = pendingBank;
+  const pending = bankSubmission = {cancelled:false};
+  const button = document.querySelector("#confirm-bank");
+  button.disabled = true;
+  showBankStatus("等待儲存鎖，可在寫入前取消。");
   try {
-    applyBank(createBankStorage().importBank(activeBank, pendingBank));
+    const saved = await writeBank((storage, bank) => storage.importBank(bank, incoming), pending);
+    if (pending.cancelled) return;
+    applyBank(saved);
     dismissBankPreview();
-    const units = numberFormat.format(activeBank.units.length);
-    const words = numberFormat.format(activeBank.words.length);
-    showBankStatus(`匯入完成，目前有 ${units} 個單元、${words} 個單字。`);
+    showBankStatus(`匯入完成，目前有 ${activeBank.units.length} 個單元、${activeBank.words.length} 個單字。`);
     chooseBank.focus();
   } catch (error) {
-    showBankStatus(`無法匯入。 ${error.message}`, true);
+    if (!pending.cancelled) showBankStatus(`無法匯入。 ${error.message}`, true);
+  } finally {
+    if (bankSubmission === pending) {
+      bankSubmission = null;
+      button.disabled = false;
+    }
   }
 }
 
@@ -996,17 +1063,141 @@ function exportBank() {
   if (activeBank) downloadPrivateJSON(activeBank,"GSAT-Vocabulary-private.json");
 }
 
-function backupLearning() {
+async function backupLearning() {
   try {
-    const study=createStudyStorage();
-    const bank=createBankStorage().read()??activeBank;
-    if(!bank) return;
-    const history={mistakes:study.getMistakes(),quizResults:study.getQuizResults()};
-    downloadPrivateJSON({schemaVersion:1,appVersion:"0.8.6",createdAt:new Date().toISOString(),
-      localStorage:{[BANK_STORAGE_KEY]:bank,[STORAGE_KEY]:history}},"GSAT-Vocabulary-backup.json");
-  } catch(error) {showBankStatus("備份失敗。"+error.message,true);}
+    const {bank,history} = await learning().snapshot(activeBank);
+    downloadPrivateJSON(makeLearningBackup(bank,history),"GSAT-Vocabulary-backup.json");
+  } catch(error) {showRecovery("備份失敗。"+error.message);}
 }
 document.querySelector("#backup-learning").addEventListener("click",backupLearning);
+
+const restoreDialog = document.querySelector("#restore-dialog");
+const restoreFile = document.querySelector("#restore-file");
+const restoreStatus = document.querySelector("#restore-status");
+const restoreApply = document.querySelector("#restore-apply");
+const restoreBackup = document.querySelector("#restore-backup");
+const restoreOrphans = document.querySelector("#restore-orphans");
+const orphanNote = document.querySelector("#restore-orphan-note");
+function updateRestoreApply() {
+  restoreApply.disabled = restoreBusy || !restoreDraft?.backupRequested ||
+    (!orphanNote.hidden && !restoreOrphans.checked);
+}
+restoreOrphans.addEventListener("change",updateRestoreApply);
+let restoreDraft, restoreBusy = false, restoreRead = 0;
+const describeBackup = ({bank,history}) =>
+  `${bank.units.length} 個單元、${bank.words.length} 個單字、${history.mistakes.length} 筆錯題（其中 ${history.mistakes.filter(row=>row.familiar).length} 筆已熟悉）、${history.quizResults.length} 筆成績`;
+
+function chooseRestore() {
+  try {
+    if (activeBank && home.hidden) throw new Error("請先結束目前操作，再回首頁還原備份。");
+    if (!learning().available) throw new Error("此瀏覽器不支援安全的跨分頁還原。請使用新版 Safari 或 Chrome。");
+    restoreFile.click();
+  } catch (error) { showRecovery(error.message); }
+}
+document.querySelector("#choose-restore").addEventListener("click",chooseRestore);
+document.querySelector("#storage-restore").addEventListener("click",chooseRestore);
+document.querySelector("#storage-reload").addEventListener("click",() => location.reload());
+document.querySelector("#storage-rescue").addEventListener("click",async () => {
+  try { downloadPrivateJSON(await learning().rescue(),"GSAT-Vocabulary-private-rescue.json"); }
+  catch (error) { showRecovery(error.message); }
+});
+restoreDialog.addEventListener("cancel", event => {
+  if (restoreBusy) event.preventDefault();
+});
+restoreDialog.addEventListener("close", () => { restoreDraft = null; restoreRead++; });
+document.querySelector("#restore-cancel").addEventListener("click", () => {
+  if (!restoreBusy) restoreDialog.close();
+});
+restoreFile.addEventListener("change", async () => {
+  const [file] = restoreFile.files;
+  restoreFile.value = "";
+  if (!file || restoreBusy) return;
+  const sequence = ++restoreRead;
+  try {
+    const source = await file.text();
+    const incoming = parseLearningBackup(source);
+    const current = await learning().snapshot(activeBank, {allowDamaged:true});
+    if (sequence !== restoreRead || (home.hidden && (activeBank || recoveryPanel.hidden))) return;
+    restoreDraft = {source, current, backupRequested: false};
+    document.querySelector("#restore-current").textContent = current.damaged ?
+      "目前資料損毀，比對筆數不可用。請先下載私人原值，僅能用有效的完整備份復原。" :
+      "目前資料　"+describeBackup(current)+orphanSummary(current.orphaned);
+    restoreOrphans.checked = false;
+    orphanNote.hidden = !orphanSummary(incoming.orphaned);
+    restoreBackup.textContent = current.damaged ? "下載私人原值" : "先備份目前資料";
+    document.querySelector("#restore-incoming").textContent =
+      `備份資料（${incoming.appVersion} · ${incoming.createdAt}）　${describeBackup(incoming)}${orphanSummary(incoming.orphaned)}`;
+    restoreStatus.textContent = "";
+    restoreApply.disabled = true;
+    restoreBackup.disabled = false;
+    if (!restoreDialog.open) restoreDialog.showModal();
+  } catch(error) {
+    if (sequence === restoreRead) (home.hidden ? showRecovery : showBankStatus)("無法預覽還原。 "+error.message,true);
+  }
+});
+function orphanSummary({mistakes,quizResults}) {
+  return mistakes || quizResults ? `。其中 ${mistakes} 筆錯題及 ${quizResults} 筆成績缺少歷史對應` : "";
+}
+
+restoreBackup.addEventListener("click", async () => {
+  const draft = restoreDraft;
+  if (!draft || restoreBusy) return;
+  restoreBusy = true;
+  restoreBackup.disabled = true;
+  try {
+    if (draft.current.damaged) {
+      downloadPrivateJSON(await learning().rescue(),"GSAT-Vocabulary-private-rescue.json");
+    } else {
+      const {bank,history} = draft.current;
+      downloadPrivateJSON(makeLearningBackup(bank,history),"GSAT-Vocabulary-before-restore.json");
+    }
+    draft.backupRequested = true;
+    restoreStatus.textContent = "已啟動下載。請先存妥檔案並關閉同網站舊版頁面，再確認還原。";
+  } catch(error) { restoreStatus.textContent = error.message; }
+  finally {
+    restoreBusy = false;
+    restoreBackup.disabled = false;
+    updateRestoreApply();
+  }
+});
+restoreApply.addEventListener("click", async () => {
+  if (restoreApply.disabled || !restoreDraft?.backupRequested || restoreBusy) return;
+  restoreBusy = true;
+  restoreApply.disabled = restoreBackup.disabled = true;
+  try {
+    const saved = await learning().restore(restoreDraft.source, restoreDraft.current.token, {keepOrphans:restoreOrphans.checked});
+    revision = saved.revision;
+    dismissBankPreview();
+    selectedUnitId = null;
+    applyBank(saved.bank);
+    recoveryPanel.hidden = loadStatus.hidden = true;
+    showScreen(home);
+    reviewTab.disabled = false;
+    restoreDialog.close();
+    showBankStatus("完整備份已還原。");
+  } catch(error) {
+    restoreDraft.backupRequested = false;
+    restoreStatus.textContent = error.message;
+  } finally {
+    restoreBusy = false;
+    restoreBackup.disabled = false;
+    updateRestoreApply();
+  }
+});
+let checkingRevision = false;
+window.addEventListener("storage", async event => {
+  if (event.key !== RESTORE_REVISION && event.key !== RESTORE_JOURNAL) return;
+  if (checkingRevision || !activeBank) return;
+  checkingRevision = true;
+  try {
+    const latest = await learning().open();
+    requireRevision(latest.revision);
+  } catch (error) {
+    reviewRead++;
+    reviewContent.hidden = true;
+    showRecovery(error.message);
+  } finally { checkingRevision = false; }
+});
 
 function waitForOfflineWorker(worker) {
   if (!worker) return Promise.reject(new Error("Service Worker 未安裝。"));
@@ -1076,18 +1267,27 @@ async function openPhotoImport() {
   trigger.disabled=true;
   try {
     const {mountPhotoImport}=await import("./photo-import-ui.js");
+    const initial = await learning().bankSnapshot(activeBank);
+    requireRevision(initial.token[1]);
     if (home.hidden || round) return;
+    applyBank(initial.bank);
     photoSession??=mountPhotoImport({
       readBank:()=>activeBank,
-      readLatest:()=>createBankStorage().read()??activeBank,
-      commit:preview=>createBankStorage().commitBatch(activeBank,preview.expected,preview.bank),
+      async readLatest() {
+        const latest = await learning().bankSnapshot(activeBank);
+        requireRevision(latest.token[1]);
+        return latest;
+      },
+      commit:preview=>learning().writeBank(preview.token[1], null,
+        storage=>storage.commitBatch(JSON.parse(preview.expected),preview.expected,preview.bank),
+        {token:preview.token}),
       close(){
         photoSession.reset();
         window.removeEventListener("beforeunload",warnOnUnload);
         showScreen(home);trigger.focus();
       },
       done(bank,id,summary){
-        applyBank(bank);readMistakes();
+        applyBank(bank);
         showBankStatus("拍照匯入完成，新增 "+summary.added+" 筆，更新 "+summary.updated+" 筆。");
         const target=document.querySelector("#photo-target");
         if(!Array.from(target.options).some(option=>option.value===id)) target.add(new Option(unitNames.get(id),id));
@@ -1161,6 +1361,7 @@ bankFile.addEventListener("change", previewBankImport);
 document.querySelector("#confirm-bank").addEventListener("click", confirmBankImport);
 document.querySelector("#cancel-bank").addEventListener("click", () => {
   dismissBankPreview();
+  showBankStatus("");
   chooseBank.focus();
 });
 document.querySelector("#export-bank").addEventListener("click", exportBank);
@@ -1196,5 +1397,6 @@ window.addEventListener("pagehide", () => {
     showUnitDetail();
   }
 });
+document.querySelector(".app-version").textContent = "v" + APP_VERSION;
 start();
 prepareOffline();

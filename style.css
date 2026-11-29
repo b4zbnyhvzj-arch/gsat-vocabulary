@@ -731,3 +731,15 @@ button .unit-meta {
 .home-summary > div { padding-inline: .55rem; }
 
 .photo-word > .photo-check{justify-content:flex-start;cursor:pointer;overflow-wrap:anywhere;font-weight:700}
+
+#restore-dialog {
+  width: min(30rem, calc(100% - 2rem));
+  max-height: calc(100% - 2rem);
+  padding: 0;
+  border: 1px solid #d8deea;
+  border-radius: 16px;
+  color: inherit;
+}
+
+#restore-dialog::backdrop { background: rgb(18 28 46 / 45%); }
+#restore-dialog .bank-panel { margin: 0; overflow-wrap: anywhere; }

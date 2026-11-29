@@ -1,8 +1,8 @@
 import {isBaseOnlyVerb} from "./verb-lexicon.js";
 import { validateBank, prepareAddedWords, mergeSenses, recordHasSense } from "./bank.js";
 import {errorDetails} from "./ocr-task.js";
-import { candidateBank } from "./ocr-app-v086/entry-candidate.js";
-import { candidateReviewPlan, entryIssues, setEntryConfirmed } from "./ocr-app-v086/entry-review.js";
+import { candidateBank } from "./ocr-app-v088/entry-candidate.js";
+import { candidateReviewPlan, entryIssues, setEntryConfirmed } from "./ocr-app-v088/entry-review.js";
 
 const wordKey=value=>value.trim().normalize("NFC").toLowerCase();
 const union=(a,b)=>[...new Set([...a,...b])];

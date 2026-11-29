@@ -1,3 +1,4 @@
+import {APP_VERSION} from "./learning-data.js";
 import {applyGlossRecovery} from "./photo-gloss-recovery.js";
 import {isBaseOnlyVerb} from "./verb-lexicon.js";
 import {deadline,errorDetails} from "./ocr-task.js";
@@ -7,9 +8,9 @@ import {createQuiz} from "./quiz.js";
 import {createPhotoQueue, groupPhotoWords, duplicatePhotoWords, preparePhotoImport, photoSelectionKey, photoWordSelected, photoWordValid} from "./photo-batch.js";
 import {createPhotoEngine} from "./photo-ocr.js";
 import {photoResources} from "./ocr-assets.js";
-import {parseEntries, PARTS, isVerb} from "./ocr-app-v086/entry-parser.js";
-import {createReview, selectionExport} from "./ocr-app-v086/selection-review.js";
-import {entryIssues, orderedEntries, selectImportable} from "./ocr-app-v086/entry-review.js";
+import {parseEntries, PARTS, isVerb} from "./ocr-app-v088/entry-parser.js";
+import {createReview, selectionExport} from "./ocr-app-v088/selection-review.js";
+import {entryIssues, orderedEntries, selectImportable} from "./ocr-app-v088/entry-review.js";
 
 const el=id=>document.getElementById(id);
 const node=(tag,text)=>{
@@ -61,13 +62,14 @@ export function mountPhotoImport({readBank,readLatest,commit,done,close}) {
     longSide:Number(el("photo-resolution").value)}),log);
   const queue=createPhotoQueue(engine.recognize,preparePage);
   let current=null, imageUrl=null, working=false, cancelDownload=null, statusCheck=null, preview=null;
-  let decisions=Object.create(null), previewScheduled=false;
+  let decisions=Object.create(null), previewScheduled=false, previewVersion=0;
   const pageList=el("photo-pages"), entries=el("photo-entries");
   const status=(message,error=false)=>{
     el("photo-status").textContent=message;
     el("photo-status").classList.toggle("is-error",error);
   };
   function invalidate() {
+    previewVersion++;
     preview=null;
     el("photo-commit").hidden=true;
     el("photo-import-count").textContent="";
@@ -427,21 +429,29 @@ export function mountPhotoImport({readBank,readLatest,commit,done,close}) {
     entries.replaceChildren(...orderedEntries(current?.words??[]).map(wordCard));
     updateCounts();
   }
-  const payload=()=>queue.pages.filter(page=>page.words&&page.state==="done").map(page=>({words:page.words,importSelection:selectionFor(page),
-    material:sourceMaterial(),page:page.page.trim(),image:"第 "+page.id+" 張 · "+page.file.name,
+  const payload=(bank=readBank())=>queue.pages.filter(page=>page.words&&page.state==="done").map(page=>({words:page.words,importSelection:selectionFor(page),
+    material:sourceMaterial(bank),page:page.page.trim(),image:"第 "+page.id+" 張 · "+page.file.name,
     original:page.result.ocr.original}));
-  const sourceMaterial=()=>readBank().units.find(unit=>unit.id===el("photo-target").value)?.textbook||"照片匯入";
-  const target=()=>({id:el("photo-target").value,name:el("photo-unit").value,material:sourceMaterial()});
-  function prepare() {
+  const sourceMaterial=bank=>bank.units.find(unit=>unit.id===el("photo-target").value)?.textbook||"照片匯入";
+  const target=bank=>({id:el("photo-target").value,name:el("photo-unit").value,material:sourceMaterial(bank)});
+  async function prepare() {
     invalidate();
+    const version = previewVersion;
     try {
-      const bank=readLatest(), data=payload();
+      if (!queue.pages.some(page=>page.words&&page.state==="done")) return;
+      const {bank,token}=await readLatest();
+      if(version!==previewVersion||working) return;
+      const selected=el("photo-target").value;
+      el("photo-target").replaceChildren(new Option("新增單元",""),
+        ...bank.units.map(unit=>new Option(unit.name+(unit.textbook?" · "+unit.textbook:""),unit.id)));
+      el("photo-target").value=selected;
+      const data=payload(bank), destination=target(bank);
       const {grouped}=groupPhotoWords(data);
       if(!grouped.size) {el("photo-duplicates").hidden=true;return;}
-      if(!target().id&&!target().name.trim()) {
+      if(!destination.id&&!destination.name.trim()) {
         el("photo-import-count").textContent="請選擇單元或填寫新單元名稱。";return;
       }
-      const duplicates=duplicatePhotoWords(bank,target().id,grouped);
+      const duplicates=duplicatePhotoWords(bank,destination.id,grouped);
       const policy=el("photo-duplicate-policy").value;
       decisions=Object.fromEntries(duplicates.map(({key})=>[key,policy]));
       el("photo-duplicates").hidden=!duplicates.length;
@@ -455,7 +465,7 @@ export function mountPhotoImport({readBank,readLatest,commit,done,close}) {
           node("p","新詞義："+incoming.senses.map(sense=>sense.part+" "+sense.meaning).join("、")));
         return row;
       }));
-      preview=preparePhotoImport(bank,target(),data,decisions);
+      preview={...preparePhotoImport(bank,destination,data,decisions),token};
       const {added,updated,skipped}=preview.summary;
       const pending=queue.pages.reduce((sum,page)=>sum+countsFor(page).pending,0);
       const incomplete=queue.pages.filter(page=>page.state!=="done").length;
@@ -483,7 +493,7 @@ export function mountPhotoImport({readBank,readLatest,commit,done,close}) {
       }
       el("photo-commit").hidden=false;
       el("photo-commit").textContent="匯入 "+(added+updated)+" 筆詞條";
-    } catch(error) {status(error.message,true);}
+    } catch(error) {if(version===previewVersion) status(error.message,true);}
   }
   for (const id of ["photo-album","photo-camera"]) el(id).addEventListener("change",event=>{
     queue.add(event.target.files);event.target.value="";
@@ -520,26 +530,42 @@ export function mountPhotoImport({readBank,readLatest,commit,done,close}) {
   });
   el("photo-unit").addEventListener("input",refreshPreview);
   el("photo-duplicate-policy").addEventListener("change",refreshPreview);
-  el("photo-commit").addEventListener("click",()=>{
+  el("photo-commit").addEventListener("click",async ()=>{
     if (!preview||working) return;
     if(el("photo-duplicate-policy").value==="replace"&&Object.keys(decisions).length&&
         !window.confirm("更新所有重複詞條？既有人工修正的詞義將被新版詞義取代。")) return;
+    working=true;
+    renderProgress();
+    el("photo-commit").disabled=true;
+    const plan=preview, chosen={...decisions};
+    const writtenPages=payload().map(page=>({page:page.page,image:page.image,
+      words:page.words.filter(word=>photoWordSelected(page.importSelection,word)&&photoWordValid(word)).map(word=>word.english)}));
+    let retryPreview=false;
     try {
-      const saved=commit(preview);
-      const oldBank=JSON.parse(preview.expected), summary=preview.summary;
-      imports.push({at:new Date().toISOString(),unitId:preview.unitId,summary,choices:{...decisions},
-        pages:payload().map(page=>({page:page.page,image:page.image,words:page.words.filter(word=>photoWordSelected(page.importSelection,word)&&photoWordValid(word)).map(word=>word.english)})),
-        written:saved.words.filter(word=>word.unitId===preview.unitId&&
+      const saved=await commit(plan);
+      const oldBank=JSON.parse(plan.expected), summary=plan.summary;
+      imports.push({at:new Date().toISOString(),unitId:plan.unitId,summary,choices:chosen,
+        pages:writtenPages,
+        written:saved.words.filter(word=>word.unitId===plan.unitId&&
           JSON.stringify(word)!==JSON.stringify(oldBank.words.find(prior=>prior.id===word.id)))
           .map(word=>({id:word.id,english:word.english})),
       });
-      done(saved,preview.unitId,summary);
+      done(saved,plan.unitId,summary);
       const pending=queue.pages.reduce((sum,page)=>sum+countsFor(page).pending,0);
       const failedPages=queue.pages.filter(page=>page.state!=="done").length;
       status("此輪已寫入 "+(summary.added+summary.updated)+" 筆 · 待確認 "+pending+
         " 筆 · 未完成 "+failedPages+" 頁。可繼續核對或開始下一批。");
       invalidate();
-    } catch(error) {status(error.message,true);invalidate();}
+    } catch(error) {
+      status(error.message,true);
+      invalidate();
+      retryPreview = true;
+    } finally {
+      working=false;
+      el("photo-commit").disabled=false;
+      renderProgress();
+      if (retryPreview) refreshPreview();
+    }
   });
   function pageReport(page){
     const words=(page.words??[]).map(word=>({...word,selectedForImport:photoWordSelected(selectionFor(page),word),issues:entryIssues(word)}));
@@ -549,7 +575,7 @@ export function mountPhotoImport({readBank,readLatest,commit,done,close}) {
       previous:page.previous,uiErrors:page.uiErrors};
   }
   function report(){
-    return {appVersion:"0.8.6",schemaVersion:1,createdAt:new Date().toISOString(),
+    return {appVersion:APP_VERSION,schemaVersion:1,createdAt:new Date().toISOString(),
       model:"PaddleOCR.js 0.4.2 · PP-OCRv5 Mobile · WASM 1 thread",
       pages:[...removed,...queue.pages.map(pageReport)],events,imports};
   }

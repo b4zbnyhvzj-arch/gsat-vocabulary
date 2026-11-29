@@ -16,12 +16,35 @@
     <main class="shell">
       <header class="page-header">
         <h1>學測單字</h1>
-        <p class="app-version">v0.8.6</p>
+        <p class="app-version">v0.8.8</p>
       </header>
 
       <p id="load-status" class="notice" role="status">正在載入單字資料…</p>
       <p id="storage-warning" class="notice storage-warning" role="alert" hidden></p>
 
+      <section id="storage-recovery" class="bank-panel" aria-label="資料救援" hidden>
+        <p id="storage-recovery-status" role="status"></p>
+        <button id="storage-rescue" type="button" class="quiz-button">下載私人原值</button>
+        <button id="storage-restore" type="button" class="quiz-button">選取有效備份復原</button>
+        <button id="storage-reload" type="button" class="quiz-button">重新開啟 App</button>
+      </section>
+      <input id="restore-file" type="file" accept=".json,application/json" hidden>
+      <dialog id="restore-dialog" aria-labelledby="restore-title">
+        <section class="bank-panel">
+          <h2 id="restore-title">還原完整備份</h2>
+          <p>確認後會以備份取代目前的題庫及學習紀錄。備份日期之後新增的資料可能被取代。</p>
+          <p id="restore-current"></p>
+          <p id="restore-incoming"></p>
+          <p>請先存妥下載檔，並關閉同一網站所有舊版頁面。</p>
+          <label id="restore-orphan-note" hidden><input id="restore-orphans" type="checkbox"> 同意原樣保留無對應的歷史紀錄</label>
+          <p id="restore-status" role="status"></p>
+          <div class="bank-actions">
+            <button id="restore-backup" type="button" class="quiz-button">先備份目前資料</button>
+            <button id="restore-apply" type="button" class="quiz-button quiz-button-primary" disabled>確認取代並還原</button>
+            <button id="restore-cancel" type="button" class="quiz-button">取消</button>
+          </div>
+        </section>
+      </dialog>
       <div id="home" hidden>
         <p id="offline-status" class="offline-status" role="status" hidden></p>
         <dl class="summary home-summary">
@@ -44,6 +67,7 @@
             <button id="choose-bank" type="button" class="quiz-button quiz-button-primary">匯入題庫</button>
             <button id="open-photo-import" type="button" class="quiz-button quiz-button-primary">拍照匯入單字</button>
             <button id="backup-learning" type="button" class="quiz-button">備份題庫與學習紀錄</button>
+            <button id="choose-restore" type="button" class="quiz-button">還原完整備份</button>
             <button id="export-bank" type="button" class="quiz-button">匯出私人題庫</button>
           </div>
           <input id="bank-file" type="file" accept=".json,application/json" hidden>

@@ -124,12 +124,27 @@ export function insideRedSeed(entry,crop) {
     Math.abs(centerY-bandY)<Math.max(10,entry.height)*(crop.early?1.65:.8);
 }
 
+// A bare crop can include a bracket mistaken for a letter. A separate printed
+// occurrence supports spelling only; it never supplies POS or a definition.
+export function corroboratedRedSpelling(entry,items) {
+  if(!entry.headPolygon?.length) return false;
+  const top=Math.min(...range(entry.headPolygon,1));
+  const right=Math.max(...range(entry.headPolygon,0));
+  const spelling=entry.word.toLowerCase();
+  return items.some(row=>{
+    if((row.confidence??0)<.9||row.polygon?.length!==4) return false;
+    const [x,y]=row.polygon[0];
+    const tokens=row.text.toLowerCase().match(/[a-z]+(?:[-'][a-z]+)*/g);
+    return x>right&&y>=top&&y<=top+entry.height*9&&tokens?.includes(spelling);
+  });
+}
+
 // Keep the whole row on the first pass. If it is still missed, increase
 // sampling around the heading and adjacent POS/leading gloss as a second pass.
 export function closerRedCrop(crop,original) {
   const h=(crop.rectifiedBottom-crop.rectifiedTop)/2;
   const left=Math.max(0,Math.floor(crop.seed.left-h*2.5));
-  const right=Math.min(original.width,Math.ceil(crop.seed.right+h*9));
+  const right=Math.min(original.width,Math.ceil(crop.seed.right+h*10.8));
   const center=crop.seed.y+(left-crop.left)*crop.slope;
   const slope=crop.slope*.45;
   const rectifiedTop=center-h*1.05;

@@ -1,8 +1,9 @@
-import {parseEntries,fragmentKind,suspectGloss} from "./ocr-app-v086/entry-parser.js";
+import {parseEntries,fragmentKind,suspectGloss} from "./ocr-app-v088/entry-parser.js";
 
 const cjk = /\p{Script=Han}/u;
 const inlineNoise = /\p{Script=Han}\s*[a-z]+\s*\p{Script=Han}/iu;
 const key = text => text.trim().toLowerCase();
+const headingToken = /^(?:\s*\d+[.)、]?\s*)?([a-z]+(?:[-'][a-z]+)*)\s*\[/i;
 const hanLength = text => [...text].filter(char=>cjk.test(char)).length;
 const confidence = ref => Number.isFinite(ref.confidence) ? ref.confidence : 1;
 const refsOf = word => word.senses.flatMap(sense=>sense.sources).filter(ref=>ref.polygon?.length===4);
@@ -13,7 +14,7 @@ function severity(word,sense) {
   return word.senses.length>1&&hanLength(sense.meaning)<=5&&
     sense.sources.some(ref=>confidence(ref)<.92)?1:0;
 }
-export function glossRecoveryRegions(parsed,original) {
+export function glossRecoveryRegions(parsed,original,ocrItems=[]) {
   const candidates=[];
   for(const word of parsed.words) {
     const scores=word.senses.map(sense=>severity(word,sense));
@@ -30,16 +31,26 @@ export function glossRecoveryRegions(parsed,original) {
       right:Math.min(original.width,Math.ceil(Math.max(...xs)+height*(score===1?.7:3))),
       top:Math.max(0,Math.floor(Math.min(...ys)-height*.34)),
       bottom:Math.min(original.height,Math.ceil(Math.max(...ys)+height*.62))};
+    const suspect = word.senses.some(sense=>suspectGloss(sense.meaning));
     if(word.integrateEvidence&&score>=2) {
       const [a,b,c,d]=refs[0].polygon;
       const h=(Math.hypot(d[0]-a[0],d[1]-a[1])+Math.hypot(c[0]-b[0],c[1]-b[1]))/2;
       const slope=(b[1]-a[1])/Math.max(1,b[0]-a[0]);
-      if(h>=10&&Math.abs(slope)>.08&&Math.abs(slope)<.38&&!word.senses.some(sense=>inlineNoise.test(sense.meaning))) {
+      if(h>=10&&(Math.abs(slope)>.08||multiPart)&&Math.abs(slope)<.38&&
+          !word.senses.some(sense=>inlineNoise.test(sense.meaning))) {
         const left=Math.max(0,Math.floor(Math.min(...xs)-h*.64));
-        const right=Math.min(original.width,Math.ceil(Math.max(...xs)+h*(score===2?.85:1.6)));
+        const anchorRight=(b[0]+c[0])/2;
+        const rightColumn=multiPart?ocrItems.flatMap(row=>{
+          const at=sameRowOffset(refs[0].polygon,row.polygon);
+          if(!at||Math.abs(at.y)>h*.85||!/^\s*[a-z]+(?:\s+[a-z]+){2}/i.test(row.text)) return [];
+          const x=(row.polygon[0][0]+row.polygon[3][0])/2;
+          return x>anchorRight+h*.35&&x<anchorRight+h*2.5?[x]:[];
+        }):[];
+        const right=Math.min(original.width,Math.floor(Math.min(
+          Math.max(...xs)+h*(suspect?2:score===2?.85:1.6),...rightColumn.map(x=>x-h*.12))));
         const heights=points.map(([x,y])=>y-slope*(x-left));
-        const rectifiedTop=Math.min(...heights)-h*.25;
-        const rectifiedBottom=Math.max(...heights)+h*1.25;
+        const rectifiedTop=Math.min(...heights)-h*(suspect?.55:.32);
+        const rectifiedBottom=Math.max(...heights)+h*(multiPart?1.15:suspect?.65:1.25);
         const skew=(right-left)*slope;
         Object.assign(candidate,{left,right,slope,rectifiedTop,rectifiedBottom,
           top:Math.max(0,Math.floor(rectifiedTop+Math.min(0,skew))),
@@ -94,16 +105,18 @@ export function applyGlossRecovery(parsed,recovery,standardize) {
     const word=parsed.words.find(item=>key(item.originalEnglish)===attempt.crop.word&&!item.edited);
     if(!word) continue;
     const boxes=attempt.mapped;
-    // Only a parsed entry with the same visible headword can replace a gloss.
-    const head=boxes.find(row=>row.text.toLowerCase().normalize("NFKC").replace(/^\s*\d+[.、]?\s*/,"")
-      .startsWith(attempt.crop.word)&&/\[/.test(row.text.normalize("NFKC")));
+    const anchor=word.sources[0]?.polygon;
+    const heads=boxes.flatMap(row=>{
+      const match=headingToken.exec(row.text.normalize("NFKC").trim());
+      if(match?.[1].toLowerCase()!==attempt.crop.word) return [];
+      const at=sameRowOffset(anchor,row.polygon);
+      if(word.integrateEvidence&&anchor&&(!at||Math.abs(at.x)>at.height*1.1||Math.abs(at.y)>at.height*.8)) return [];
+      return [{row,distance:at?(Math.abs(at.x)+2*Math.abs(at.y))/at.height:0}];
+    }).sort((a,b)=>a.distance-b.distance||confidence(b.row)-confidence(a.row));
+    const head=heads[0]?.row;
     if(!head) continue;
     const readHead=row=>parseEntries({ocr:{items:boxes},selection:{entries:[{...row,id:0,word:word.originalEnglish,status:"selected"}]},
       final:{words:[{id:0,word:word.originalEnglish,source:"ocr"}]}},{strict:true,automaticImport:true,standardize}).words[0];
-    const anchor=word.sources[0]?.polygon;
-    const relative=sameRowOffset(anchor,head.polygon);
-    if(word.integrateEvidence&&relative&&(Math.abs(relative.x)>relative.height*1.1||
-        Math.abs(relative.y)>relative.height*.8)) continue;
     let candidate=readHead(head);
     if(word.integrateEvidence&&!candidate?.senses.some(sense=>sense.meaning&&!fragmentKind(sense.meaning))) {
       const split=splitHeading(head,boxes,anchor);
