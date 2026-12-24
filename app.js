@@ -188,6 +188,29 @@ async function startQuiz(advanced = false) {
   }
 }
 
+let reverseMode=false;
+try {reverseMode=localStorage.getItem("gsat:direction")==="en";} catch {}
+const directions=document.querySelectorAll(".direction input");
+function syncDirections() {
+  for (const radio of directions) radio.checked=radio.value===(reverseMode?"en":"zh");
+}
+syncDirections();
+for (const radio of directions) radio.onchange=()=>{
+  reverseMode=radio.value==="en";
+  syncDirections();
+  try {localStorage.setItem("gsat:direction",radio.value);} catch {}
+  if (activeBank) {
+    applyBank(activeBank);
+    if (!detail.hidden) {
+      const error=unitQuizErrors.get(selectedUnitId);
+      quizError.textContent=error??"";
+      quizError.hidden=!error;
+      startQuizButton.disabled=!!error;
+      detailCount.textContent=unitWordCounts(selectedUnitWords().length,error?0:quizReadyWords(selectedUnitWords()).length);
+    }
+    if (!reviewScreen.hidden) renderReview();
+  }
+};
 const selectedUnits=new Set();
 const mixStart=document.querySelector("#mix-start");
 const mixError=document.querySelector("#mix-error");
@@ -197,7 +220,7 @@ function updateMix() {
   const boxes=[...home.querySelectorAll(".mix-check:not(:disabled)")];
   const chosen=boxes.filter(box=>box.checked);
   const count=chosen.reduce((n,box)=>n+Number(box.dataset.count),0);
-  document.querySelector("#mix-panel").hidden=boxes.length===0;
+  document.querySelector("#mix-panel").hidden=!home.querySelector(".mix-check");
   document.querySelector("#mix-count").textContent=chosen.length ?
     "已選 "+chosen.length+" 單元 · "+count+" 題" : "勾選一個或多個單元";
   mixStart.disabled=chosen.length===0;
@@ -241,13 +264,14 @@ function launchQuiz(unitId, wordIds, advanced = false, examples, mixed=null) {
   if (round) return;
   const isReview = wordIds !== undefined;
 
+  const reverse=!advanced && reverseMode;
   let questions;
   try {
     const words = quizReadyWords(activeBank.words);
     const { quizSettings } = activeBank;
     if (advanced && examples === null) throw new Error("無法讀取已發布例句，請連網更新後重試。");
-    questions = mixed ? createMixedQuiz(words,mixed,{quizSettings,wordIds}) : advanced ? createAdvancedQuiz(words, unitId, { examples, quizSettings }) :
-      createQuiz(words, unitId, { wordIds, quizSettings });
+    questions = mixed ? createMixedQuiz(words,mixed,{quizSettings,wordIds,reverse}) : advanced ? createAdvancedQuiz(words, unitId, { examples, quizSettings }) :
+      createQuiz(words, unitId, { wordIds, quizSettings, reverse });
   } catch (error) {
     if (mixed && !isReview) throw error;
     if (!isReview) showUnitDetail();
@@ -259,14 +283,14 @@ function launchQuiz(unitId, wordIds, advanced = false, examples, mixed=null) {
 
   round = {
     id: (advanced ? ADVANCED_QUESTION_TYPE + ":" : "") + newRoundId(),
-    unitId, isReview, advanced, mixed, scores:new Map(),
+    unitId, isReview, advanced, mixed, reverse, scores:new Map(),
     questions, index: 0, correctCount: 0, mistakes: [], answer: null, timer: null,
   };
   window.addEventListener("beforeunload", warnOnUnload);
   document.querySelector("#quiz-title").textContent = mixed ? mixed.length+" 單元混合測驗" : unitNames.get(unitId);
   const mode = document.querySelector("#quiz-mode");
-  mode.hidden = !isReview && !advanced;
-  mode.textContent = advanced ? "進階學測型測驗 · 選出最適合空格的單字" : "錯題測驗";
+  mode.hidden = false;
+  mode.textContent = advanced ? "進階學測型測驗 · 選出最適合空格的單字" : (isReview?"錯題測驗 · ":"")+(reverse?"英選中":"中選英");
   const unitWords = activeBank.words.filter(word => word.unitId === unitId);
   document.querySelector("#quiz-coverage").textContent = mixed ? "共 "+questions.length+" 題" : advanced ? `已發布例句 · 共 ${questions.length} 題` :
     unitWordCounts(unitWords.length, quizReadyWords(unitWords).length);
@@ -286,7 +310,7 @@ function showQuestion() {
   part.hidden = currentRound.advanced;
   part.textContent = currentRound.advanced ? "" : `詞性 ${question.partOfSpeech}`;
   questionMeaning.textContent = question.prompt ?? question.meaning;
-  questionMeaning.lang = currentRound.advanced ? "en" : "zh-Hant";
+  questionMeaning.lang = currentRound.advanced || currentRound.reverse ? "en" : "zh-Hant";
   feedback.className = "quiz-feedback";
   feedback.textContent = "";
   nextButton.hidden = true;
@@ -300,6 +324,7 @@ function showQuestion() {
     letter.textContent = letters[position];
     const text = document.createElement("span");
     text.className = "quiz-option-text";
+    text.lang=currentRound.reverse?"zh-Hant":"en";
     text.textContent = option.text;
     button.append(letter, text);
     button.addEventListener("click", () => answerQuestion(currentRound, index, position));
@@ -333,7 +358,7 @@ function answerQuestion(currentRound, index, position) {
     round.scores.set(sourceUnit,score);
   }
   const row=[newRoundId(),new Date().toISOString(),Math.round(performance.now()-round.started),
-    round.isReview?(round.mixed?"多單元錯題":"錯題"):round.advanced?"進階":round.mixed?"多單元":"基礎",sourceUnit,aliases.get(correct.wordId)??correct.wordId,
+    (round.isReview?(round.mixed?"多單元錯題":"錯題"):round.advanced?"進階":round.mixed?"多單元":"基礎")+(round.reverse?" · 英選中":""),sourceUnit,aliases.get(correct.wordId)??correct.wordId,
     question.prompt??question.meaning,JSON.stringify(question.options.map(o=>o.text)),
     position+1,question.options[position].text,correctPosition+1,correct.text,isCorrect,false,correct.wordId];
   storeChange("逐題紀錄未儲存。",()=>saveAttempt(row)).then(saved=>{if(saved) {showQueue();flushEvents();}});
@@ -706,7 +731,7 @@ function applyBank(bank) {
   unitQuizErrors.clear();
   for (const unit of bank.units) {
     try {
-      createQuiz(quizReadyWords(bank.words), unit.id, { quizSettings: bank.quizSettings, random: () => 0.5 });
+      createQuiz(quizReadyWords(bank.words), unit.id, { quizSettings: bank.quizSettings, reverse:reverseMode, random: () => 0.5 });
     } catch (error) {
       unitQuizErrors.set(unit.id, error.message);
     }

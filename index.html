@@ -16,7 +16,7 @@
     <main class="shell">
       <header class="page-header">
         <h1>學測單字</h1>
-        <p class="app-version">v0.11.2</p>
+        <p class="app-version">v0.12.0</p>
       </header>
 
       <p id="load-status" class="notice" role="status">正在載入單字資料…</p>
@@ -126,6 +126,11 @@
           </div>
           <p id="empty-bank" class="notice" hidden>目前沒有單元。可以新增單元或匯入私人題庫。</p>
           <div id="mix-panel" hidden>
+            <fieldset class="review-status direction">
+              <legend class="review-visually-hidden">測驗方向</legend>
+              <label><input type="radio" name="home-direction" value="zh" checked><span>中選英</span></label>
+              <label><input type="radio" name="home-direction" value="en"><span>英選中</span></label>
+            </fieldset>
             <div class="mix-line">
               <span id="mix-count" role="status"></span>
               <button id="mix-all" type="button">全選</button>
@@ -220,7 +225,12 @@
             <button id="edit-unit" type="button" class="quiz-button">編輯單元</button>
             <button id="manage-words" type="button" class="quiz-button">管理單字</button>
           </div>
-          <button id="start-quiz" type="button" class="quiz-button quiz-button-primary">開始基礎測驗</button>
+          <fieldset class="review-status direction">
+              <legend class="review-visually-hidden">測驗方向</legend>
+              <label><input type="radio" name="unit-direction" value="zh" checked><span>中選英</span></label>
+              <label><input type="radio" name="unit-direction" value="en"><span>英選中</span></label>
+            </fieldset>
+            <button id="start-quiz" type="button" class="quiz-button quiz-button-primary">開始基礎測驗</button>
           <p id="quiz-error" class="quiz-error" role="alert" hidden></p>
           <button id="start-advanced-quiz" type="button" class="quiz-button">開始進階學測型測驗</button>
           <p id="advanced-quiz-error" class="quiz-error" role="alert" hidden></p>
@@ -421,6 +431,11 @@
           </div>
 
           <div class="review-practice">
+            <fieldset class="review-status direction">
+              <legend class="review-visually-hidden">測驗方向</legend>
+              <label><input type="radio" name="review-direction" value="zh" checked><span>中選英</span></label>
+              <label><input type="radio" name="review-direction" value="en"><span>英選中</span></label>
+            </fieldset>
             <button id="start-review-quiz" class="quiz-button quiz-button-primary" type="button"
               aria-describedby="review-quiz-count review-quiz-note" disabled>開始錯題測驗</button>
             <p id="review-quiz-count"></p>

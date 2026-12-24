@@ -32,7 +32,12 @@ function prepareWord(word, isAnswer, setting) {
   return { word, headword, parts, partOfSpeech, meaning, verbText: hasVerbForms ? forms.join(" / ") : null };
 }
 
-function selectOptions(answer, candidates, exclusions) {
+function meaningKeys(text) {
+  return text.normalize("NFKC").toLowerCase().split(/[;、,／/]/u)
+    .map(part=>part.replace(/\s+/g,"")).filter(Boolean);
+}
+
+function selectOptions(answer, candidates, exclusions, reverse) {
   const selected = [answer];
   let bestSize = 1;
 
@@ -41,6 +46,7 @@ function selectOptions(answer, candidates, exclusions) {
     if (selected.length === 4) return true;
     for (let index = start; index < candidates.length; index++) {
       const candidate = candidates[index];
+      if (reverse && selected.some(option=>candidate.keys.some(k=>option.keys.includes(k)))) continue;
       if (selected.some(option => option.headword === candidate.headword ||
           exclusions.get(candidate.word.id)?.has(option.word.id))) continue;
 
@@ -57,15 +63,18 @@ function selectOptions(answer, candidates, exclusions) {
   return selected;
 }
 
-function createQuestion(answer, pool, random, exclusions) {
-  const isVerb = verbParts.has(answer.partOfSpeech) && !isBaseOnlyVerb(answer.word.english);
+function createQuestion(answer, pool, random, exclusions, reverse) {
+  const isVerb = !reverse && verbParts.has(answer.partOfSpeech) && !isBaseOnlyVerb(answer.word.english);
   if (isVerb && !answer.verbText) {
     throw new Error(`無法出題：${answer.word.english} 缺少完整動詞三態。`);
   }
 
+  const blocked=reverse ? new Set(pool.filter(c=>c.headword===answer.headword)
+    .flatMap(c=>c.word.chineseMeanings.flatMap(meaningKeys))) : null;
   const preferred = [];
   const fallback = [];
   for (const candidate of pool) {
+    if (reverse && (!candidate.keys.length || candidate.keys.some(k=>blocked.has(k)))) continue;
     if (candidate.headword === answer.headword ||
         candidate.word.chineseMeanings?.includes(answer.meaning) ||
         (isVerb && !candidate.verbText)) continue;
@@ -73,32 +82,33 @@ function createQuestion(answer, pool, random, exclusions) {
     tier.push(candidate);
   }
 
-  const selected = selectOptions(answer, [...shuffled(preferred, random), ...shuffled(fallback, random)], exclusions);
+  const selected = selectOptions(answer, [...shuffled(preferred, random), ...shuffled(fallback, random)], exclusions, reverse);
   const options = shuffled(selected, random).map(candidate => {
     // Source headwords provide the singular form for noun options.
     return Object.freeze({
       wordId: candidate.word.id,
       english: candidate.word.english,
-      text: isVerb ? candidate.verbText : candidate.word.english,
+      text: reverse ? candidate.meaning : isVerb ? candidate.verbText : candidate.word.english,
       isCorrect: candidate === answer,
     });
   });
 
   return Object.freeze({
     wordId: answer.word.id,
+    ...(reverse ? {prompt:answer.word.english} : {}),
     meaning: answer.meaning,
     partOfSpeech: answer.partOfSpeech,
     options: Object.freeze(options),
   });
 }
 
-export function createMixedQuiz(words, unitIds, {quizSettings, wordIds, random=Math.random}={}) {
+export function createMixedQuiz(words, unitIds, {quizSettings, wordIds, reverse=false, random=Math.random}={}) {
   if (!Array.isArray(unitIds) || unitIds.length<2 || new Set(unitIds).size!==unitIds.length)
     throw Error("請勾選至少兩個不同單元。");
   const requested=wordIds && new Set(wordIds);
   const questions=unitIds.flatMap(unitId=>{
     const ids=requested ? words.filter(w=>w.unitId===unitId && requested.has(w.id)).map(w=>w.id) : undefined;
-    return createQuiz(words,unitId,{quizSettings,random,wordIds:ids}).map(q=>Object.freeze({...q,unitId}));
+    return createQuiz(words,unitId,{quizSettings,random,reverse,wordIds:ids}).map(q=>Object.freeze({...q,unitId}));
   });
   if (requested && questions.length!==wordIds.length) throw Error("錯題單字與所選單元不符。");
   return Object.freeze(shuffled(questions,random));
@@ -125,7 +135,7 @@ function getRequestedIds(wordIds, words, unitWordIds) {
 }
 
 /** Creates an immutable round. wordIds limits answers only. random returns a number in [0, 1). */
-export function createQuiz(words, unitId, { random = Math.random, wordIds, quizSettings } = {}) {
+export function createQuiz(words, unitId, { random = Math.random, wordIds, quizSettings, reverse=false } = {}) {
   const unitWords = words.filter(word => word.unitId === unitId);
   const unitWordIds = new Set(unitWords.map(word => word.id));
   const requested = wordIds === undefined ? null : getRequestedIds(wordIds, words, unitWordIds);
@@ -147,8 +157,9 @@ export function createQuiz(words, unitId, { random = Math.random, wordIds, quizS
 
   const pool = unitWords.map(word => prepareWord(word, !requested || requested.has(word.id),
     Object.hasOwn(settings, word.id) ? settings[word.id] : undefined));
+  if (reverse) for (const entry of pool) entry.keys=meaningKeys(entry.meaning??"");
   const answers = requested ? pool.filter(candidate => requested.has(candidate.word.id)) : pool;
-  const questions = shuffled(answers, random).map(answer => createQuestion(answer, pool, random, exclusions));
+  const questions = shuffled(answers, random).map(answer => createQuestion(answer, pool, random, exclusions, reverse));
   return Object.freeze(questions);
 }
 
