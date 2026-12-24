@@ -72,9 +72,8 @@ export async function play(text, advance, force=false) {
     if (!ok) status.textContent="無法播放，請確認裝置已安裝美式英文語音。";
   }
   if (advance) {
-    // Finish scoring the current answer before rendering the next question.
-    if (auto.checked || force) await new Promise(resolve=>setTimeout(resolve,400));
-    else await Promise.resolve();
+    // Give the browser time to show answer feedback even when muted.
+    await new Promise(resolve => setTimeout(resolve, 400));
     if (generation===current) advance();
   }
 }
