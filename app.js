@@ -89,7 +89,6 @@ const verbParts = new Set(["v.", "vt.", "vi."]);
 const questionMeaning = document.querySelector("#question-meaning");
 const progressBar = document.querySelector("#quiz-progress-bar");
 const optionList = document.querySelector("#quiz-options");
-const feedback = document.querySelector("#quiz-feedback");
 const nextButton = document.querySelector("#next-question");
 const letters = ["A", "B", "C", "D"];
 
@@ -535,8 +534,6 @@ function showQuestion() {
   part.textContent = currentRound.advanced ? "" : question.partOfSpeech;
   questionMeaning.textContent = question.prompt ?? question.meaning;
   questionMeaning.lang = currentRound.advanced || currentRound.reverse ? "en" : "zh-Hant";
-  feedback.className = "quiz-feedback";
-  feedback.replaceChildren();
   nextButton.hidden = true;
 
   const buttons = question.options.map((option, position) => {
@@ -619,16 +616,12 @@ function answerQuestion(currentRound, index, position) {
 
   if (isCorrect) {
     round.correctCount++;
-    feedback.className = "quiz-feedback is-correct";
-    feedback.replaceChildren(checkIcon("quiz-option-state"), document.createTextNode("答對了！"));
     return;
   }
 
   round.mistakes.push({ english: correct.english, meaning: question.meaning });
   buttons[position].classList.add("is-wrong");
   buttons[position].querySelector(".quiz-option-state-slot")?.replaceWith(crossIcon("quiz-option-state"));
-  feedback.className = "quiz-feedback is-wrong";
-  feedback.replaceChildren(crossIcon("quiz-option-state"), document.createTextNode(`正確答案：${letters[correctPosition]} · ${correct.text}`));
   nextButton.hidden = false;
   nextButton.focus({ preventScroll: true });
 }
@@ -1894,13 +1887,6 @@ document.addEventListener("keydown", event => {
   } else if (round.answer === "wrong" && (key === "enter" || key === " ")) {
     event.preventDefault();
     advanceQuestion();
-  }
-  if (key === "r") {
-    const replayBtn = document.querySelector("#replay");
-    if (!replayBtn.disabled) {
-      event.preventDefault();
-      replayBtn.click();
-    }
   }
 });
 
