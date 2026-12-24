@@ -1650,3 +1650,13 @@ body.is-focus-mode .tab-bar { display: none; }
     animation-duration: 0.01ms !important;
   }
 }
+
+#start-study { width: 100%; margin-bottom: .75rem; }
+.study-row { display: flex; align-items: center; justify-content: space-between; gap: .75rem; }
+.study-row .btn { flex: 1; }
+#study progress { width: 100%; accent-color: var(--accent); }
+#study-word { font-size: 1.8rem; }
+#study-meaning, #study-examples { line-height: 1.6; }
+#study-examples article { border-top: 1px solid var(--separator); padding-block: .65rem; }
+#study-examples button { margin-top: .35rem; }
+#study :is(p, div):empty { display: none; }

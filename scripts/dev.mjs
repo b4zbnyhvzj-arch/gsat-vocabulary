@@ -15,7 +15,7 @@ await verifySource(sheet);
 const files=new Map();
 const mime={html:"text/html",js:"text/javascript",css:"text/css",json:"application/json",png:"image/png",wav:"audio/wav",webmanifest:"application/manifest+json"};
 for(const name of execFileSync("git",["ls-files"],{encoding:"utf8"}).trim().split("\n")){
-  if(!/^(?:(?:app|attempts|bank|device-sync|environment|learning-data|official-bank|pronunciation|quiz|sheets|storage|sw|verb-lexicon)\.js|index\.html|style\.css|manifest\.webmanifest|icons\/[\w-]+\.png|speech\/[\w-]+\.wav|data\/(?:advanced-examples|official-bank-manifest|official-bank|quiz-settings|units|words)\.json)$/.test(name)) continue;
+  if(!/^(?:(?:app|attempts|bank|device-sync|environment|learning-data|official-bank|study|pronunciation|quiz|sheets|storage|sw|verb-lexicon)\.js|index\.html|style\.css|manifest\.webmanifest|icons\/[\w-]+\.png|speech\/[\w-]+\.wav|data\/(?:study-content|advanced-examples|official-bank-manifest|official-bank|quiz-settings|units|words)\.json)$/.test(name)) continue;
   let data=readFileSync(name);
   if(name==="environment.js") data=Buffer.from(data.toString().replace('defaultSheet = ""','defaultSheet = '+JSON.stringify(sheet)));
   files.set("/"+name,data);

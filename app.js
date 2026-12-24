@@ -1,3 +1,4 @@
+import {openStudy} from "./study.js";
 import {production, defaultSheet} from "./environment.js";
 import {deviceStore, registerDevice, syncService} from "./device-sync.js";
 import {play, stopSpeech} from "./pronunciation.js";
@@ -225,7 +226,14 @@ function updateReviewBadge(totalPending) {
   reviewBadge.textContent = totalPending > 99 ? "99+" : String(totalPending);
 }
 
+const studyButton = document.querySelector("#start-study");
+studyButton.onclick = () => openStudy({
+  words: selectedUnitWords(), title: detailTitle.textContent, aliases,
+  settings: activeBank.quizSettings.wordSettings, storage: learning(), revision, loadData
+});
+
 function showUnitDetail() {
+  studyButton.disabled = !selectedUnitWords().length;
   const message = unitQuizErrors.get(selectedUnitId) ?? "";
   detailTitle.textContent = unitNames.get(selectedUnitId);
   const words = selectedUnitWords();

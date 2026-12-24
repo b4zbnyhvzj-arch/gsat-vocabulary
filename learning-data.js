@@ -169,5 +169,9 @@ export function createLearningData(storage, locks) {
       return {bank: incoming, revision};
     }, true);
   }
-  return {open, snapshot, bankSnapshot, rescue, restore, writeBank, writeStudy, assertReadable, available};
+  const cursorKey = id => "gsat-vocabulary:reading:v1:" + id;
+  const readCursor = id => access(() => JSON.parse(storage.getItem(cursorKey(id))));
+  const saveCursor = (revision, id, cursor) => writeStudy(revision,
+    () => put(cursorKey(id), JSON.stringify(cursor)));
+  return {readCursor, saveCursor, open, snapshot, bankSnapshot, rescue, restore, writeBank, writeStudy, assertReadable, available};
 }

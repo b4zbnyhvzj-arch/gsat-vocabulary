@@ -25,7 +25,15 @@ export function stopSpeech() {
   last=null;
 }
 
-function speak(word) {
+export async function readEnglish(text, slow, report) {
+  stopSpeech();
+  const current = generation;
+  report("");
+  const ok = await speak(text, slow ? 0.72 : 1);
+  if (generation === current && !ok) report("無法朗讀，請確認英文語音可用後再點一次。");
+}
+
+function speak(word, rate) {
   return new Promise(resolve=>{
     let player, retry, finished=false;
     const done=ok=>{
@@ -34,25 +42,29 @@ function speak(word) {
       clearTimeout(timer);
       clearTimeout(retry);
       abort=null;
-      if (!ok) globalThis.speechSynthesis?.cancel();
+      if (!ok) { try { globalThis.speechSynthesis?.cancel(); } catch {} }
       resolve(ok);
     };
-    const timer=setTimeout(()=>done(false),7500);
+    const timer=setTimeout(()=>done(false),rate ? Math.max(10000, word.length * 180 / rate) : 7500);
     abort=()=>done(false);
     const deadline=Date.now()+1200;
     function start() {
       if (finished) return;
       try {
-        const voice=speechSynthesis.getVoices().find(v=>v.localService && /^en[-_]US$/i.test(v.lang));
-        if (!voice && Date.now()<deadline) {
+        const voices = speechSynthesis.getVoices();
+        const voice = voices.find(v=>v.localService && /^en[-_]US$/i.test(v.lang))
+          || (rate && voices.find(v=>v.localService && /^en([-_]|$)/i.test(v.lang)));
+        // Keep study playback inside the user gesture on Safari.
+        if (rate && speechSynthesis.paused) speechSynthesis.resume();
+        if (!rate && !voice && Date.now()<deadline) {
           retry=setTimeout(start,80);
           return;
         }
-        if (!voice) return done(false);
+        if (!rate && !voice) return done(false);
         player=new SpeechSynthesisUtterance(word);
-        player.lang="en-US";
-        player.rate=1;
-        player.voice=voice;
+        player.lang=voice?.lang || "en-US";
+        player.rate=rate ?? 1;
+        if (voice) player.voice=voice;
         player.onend=()=>done(true);
         player.onerror=()=>done(false);
         speechSynthesis.speak(player);
@@ -61,7 +73,7 @@ function speak(word) {
     start();
   });
 }
-globalThis.speechSynthesis?.getVoices();
+try { globalThis.speechSynthesis?.getVoices(); } catch {}
 export async function play(text, advance, force=false) {
   stopSpeech();
   last=[text,advance];

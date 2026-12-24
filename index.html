@@ -58,6 +58,33 @@
         </div>
       </dialog>
 
+      <dialog id="study" class="sheet-dialog" aria-label="單字學習">
+        <div class="sheet-body">
+          <div class="study-row"><strong id="study-title"></strong><button id="study-close" class="toolbar-action">關閉</button></div>
+          <div class="study-row">
+            <label><input type="checkbox" id="study-random"> 隨機順序</label>
+            <label><input type="checkbox" id="study-auto"> 自動發音</label>
+          </div>
+          <p class="footnote" id="study-position"></p>
+          <progress id="study-progress"></progress>
+          <h2 id="study-word" lang="en" aria-live="polite"></h2>
+          <div class="study-row">
+            <button class="btn" id="study-speak">朗讀單字</button>
+            <label><input type="checkbox" id="study-slow"> 慢速</label>
+          </div>
+          <p id="study-forms" lang="en"></p>
+          <button id="study-reveal" class="btn btn-plain"></button>
+          <div id="study-meaning"></div>
+          <div id="study-examples"></div>
+          <p class="footnote" id="study-audio" role="status"></p>
+          <p class="footnote" id="study-save" role="status"></p>
+          <div class="study-row">
+            <button class="btn" id="study-prev">上一個</button>
+            <button class="btn btn-primary" id="study-next">下一個</button>
+          </div>
+        </div>
+      </dialog>
+
       <!-- 首頁：直接呈現單元列表 -->
       <section id="home" aria-label="單元列表" hidden>
         <div class="home-toolbar">
@@ -117,6 +144,7 @@
           <div id="detail-progress" class="detail-progress-line" hidden></div>
         </div>
 
+        <button id="start-study" class="btn btn-lg">單字學習</button>
         <div class="action-stack detail-cta">
           <fieldset class="segmented direction" data-active="0">
             <legend class="visually-hidden">測驗方向</legend>
