@@ -1168,9 +1168,9 @@ body.is-selecting .unit-row .row-chevron { display: none; }
   100% { transform: scale(1); }
 }
 
-@keyframes answer-shake {
-  25%, 75% { transform: translateX(-3px); }
-  50% { transform: translateX(3px); }
+@keyframes answer-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 
 .quiz-option.is-correct .quiz-option-state {
@@ -1178,7 +1178,7 @@ body.is-selecting .unit-row .row-chevron { display: none; }
 }
 
 .quiz-option.is-wrong .quiz-option-state {
-  animation: answer-shake 280ms ease-out;
+  animation: answer-fade 180ms ease-out;
 }
 
 .speech-bar {
