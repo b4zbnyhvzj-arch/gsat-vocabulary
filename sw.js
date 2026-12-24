@@ -1,4 +1,4 @@
-const VERSION = "v0.13.1";
+const VERSION = "v0.13.2";
 const CONTENT_REVISION = "unpublished";
 const scope = new URL(self.registration.scope);
 const cachePrefix = `gsat-vocabulary:${scope.href}:`;
