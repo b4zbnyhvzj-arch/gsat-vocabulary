@@ -747,3 +747,17 @@ button .unit-meta {
 .speech-controls {display:flex; flex-wrap:wrap; align-items:center; gap:1rem; margin:1rem 0}
 .speech-controls select, #google-id {font:inherit; padding:.45rem; max-width:100%}
 .speech-controls .quiz-button {width:auto}
+
+#mix-panel {position:sticky;top:0;z-index:2;padding:.65rem 0;background:#f4f5f8}
+.mix-line {display:flex;align-items:center;gap:.3rem;font-size:.88rem;flex-wrap:wrap}
+.mix-line span {margin-right:auto;font-weight:650}
+.mix-line button {color:var(--blue);background:none;border:0;min-height:40px;padding:.3rem;cursor:pointer}
+.mix-line button:disabled {color:var(--muted);opacity:.65}
+#mix-start {width:100%}
+#mix-error {color:#a32525}
+.unit-list li {display:flex;align-items:stretch}
+.mix-label {display:grid;place-items:center;min-width:44px;cursor:pointer}
+.mix-check {width:21px;height:21px;accent-color:var(--blue)}
+.mix-label + .unit-row {min-width:0;flex:1;padding-left:.1rem}
+.unit-list li:has(.mix-check:checked) {background:var(--blue-tint)}
+.mix-label + .unit-row .unit-meta {max-width:50%}

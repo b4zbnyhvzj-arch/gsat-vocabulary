@@ -92,6 +92,18 @@ function createQuestion(answer, pool, random, exclusions) {
   });
 }
 
+export function createMixedQuiz(words, unitIds, {quizSettings, wordIds, random=Math.random}={}) {
+  if (!Array.isArray(unitIds) || unitIds.length<2 || new Set(unitIds).size!==unitIds.length)
+    throw Error("請勾選至少兩個不同單元。");
+  const requested=wordIds && new Set(wordIds);
+  const questions=unitIds.flatMap(unitId=>{
+    const ids=requested ? words.filter(w=>w.unitId===unitId && requested.has(w.id)).map(w=>w.id) : undefined;
+    return createQuiz(words,unitId,{quizSettings,random,wordIds:ids}).map(q=>Object.freeze({...q,unitId}));
+  });
+  if (requested && questions.length!==wordIds.length) throw Error("錯題單字與所選單元不符。");
+  return Object.freeze(shuffled(questions,random));
+}
+
 function getRequestedIds(wordIds, words, unitWordIds) {
   if (!Array.isArray(wordIds) || wordIds.length === 0) {
     throw new Error("無法出題：指定的單字 ID 清單必須是非空陣列。");

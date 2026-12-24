@@ -1,4 +1,4 @@
-const VERSION = "v0.10.3";
+const VERSION = "v0.11.0";
 const CONTENT_REVISION = "unpublished";
 const scope = new URL(self.registration.scope);
 const cachePrefix = `gsat-vocabulary:${scope.href}:`;
@@ -11,20 +11,6 @@ const assets = [
   "./style.css",
   "./app.js",
   "./sheets.js", "./attempts.js", "./pronunciation.js",
-  "./speech/contagious.wav",
-  "./speech/decay.wav",
-  "./speech/decayed.wav",
-  "./speech/framework.wav",
-  "./speech/notified.wav",
-  "./speech/notify.wav",
-  "./speech/novelty.wav",
-  "./speech/outsider.wav",
-  "./speech/salmon.wav",
-  "./speech/tick.wav",
-  "./speech/transparent.wav",
-  "./speech/tuna.wav",
-  "./speech/undergraduate.wav",
-  "./speech/wrongdoing.wav",
 
   "./learning-data.js",
   "./quiz.js",

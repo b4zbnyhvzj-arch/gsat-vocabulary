@@ -2,7 +2,7 @@ import {play,stopSpeech} from "./pronunciation.js";
 import {verifySource,headers,prepareSheets,readSheets,upload,authorize,prepareIdentity} from "./sheets.js";
 import {pendingCount,saveAttempt,pending as pendingEvents,markSent,historyRows} from "./attempts.js";
 import {isBaseOnlyVerb} from "./verb-lexicon.js";
-import { ADVANCED_QUESTION_TYPE, createAdvancedQuiz, createQuiz, scoreAdvancedAnswer } from "./quiz.js";
+import { ADVANCED_QUESTION_TYPE, createAdvancedQuiz, createMixedQuiz, createQuiz, scoreAdvancedAnswer } from "./quiz.js";
 import {loadOfficialBank, planOfficialImport} from "./official-bank.js";
 import {APP_VERSION, RESTORE_JOURNAL, RESTORE_REVISION, createLearningData, makeLearningBackup, parseLearningBackup} from "./learning-data.js";
 import {
@@ -188,7 +188,50 @@ async function startQuiz(advanced = false) {
   }
 }
 
-function launchQuiz(unitId, wordIds, advanced = false, examples) {
+const selectedUnits=new Set();
+const mixStart=document.querySelector("#mix-start");
+const mixError=document.querySelector("#mix-error");
+let lastMix=null;
+
+function updateMix() {
+  const boxes=[...home.querySelectorAll(".mix-check:not(:disabled)")];
+  const chosen=boxes.filter(box=>box.checked);
+  const count=chosen.reduce((n,box)=>n+Number(box.dataset.count),0);
+  document.querySelector("#mix-panel").hidden=boxes.length<2;
+  document.querySelector("#mix-count").textContent=chosen.length ?
+    "已選 "+chosen.length+" 單元 · "+count+" 題" : "勾選至少 2 個單元";
+  mixStart.disabled=chosen.length<2;
+  document.querySelector("#mix-all").disabled=chosen.length===boxes.length;
+  document.querySelector("#mix-clear").disabled=!chosen.length;
+  mixError.hidden=true;
+}
+function chooseAll(checked) {
+  selectedUnits.clear();
+  for (const box of home.querySelectorAll(".mix-check:not(:disabled)")) {
+    box.checked=checked;
+    if (checked) selectedUnits.add(box.value);
+  }
+  updateMix();
+}
+document.querySelector("#mix-all").onclick=()=>chooseAll(true);
+document.querySelector("#mix-clear").onclick=()=>chooseAll(false);
+mixStart.onclick=()=>startMix([...selectedUnits]);
+async function startMix(ids) {
+  if (round) return;
+  try {
+    const latest=await learning().bankSnapshot(activeBank);
+    if (round || (home.hidden && resultScreen.hidden)) return;
+    requireRevision(latest.token[1]);
+    applyBank(latest.bank);
+    launchQuiz(null,undefined,false,undefined,ids);
+  } catch(error) {
+    if (home.hidden) showHome();
+    mixError.textContent=error.message;
+    mixError.hidden=false;
+    mixError.scrollIntoView();
+  }
+}
+function launchQuiz(unitId, wordIds, advanced = false, examples, mixed=null) {
   if (round) return;
   const isReview = wordIds !== undefined;
 
@@ -197,9 +240,10 @@ function launchQuiz(unitId, wordIds, advanced = false, examples) {
     const words = quizReadyWords(activeBank.words);
     const { quizSettings } = activeBank;
     if (advanced && examples === null) throw new Error("無法讀取已發布例句，請連網更新後重試。");
-    questions = advanced ? createAdvancedQuiz(words, unitId, { examples, quizSettings }) :
+    questions = mixed ? createMixedQuiz(words,mixed,{quizSettings,wordIds}) : advanced ? createAdvancedQuiz(words, unitId, { examples, quizSettings }) :
       createQuiz(words, unitId, { wordIds, quizSettings });
   } catch (error) {
+    if (mixed && !isReview) throw error;
     if (!isReview) showUnitDetail();
     const target = advanced ? advancedQuizError : isReview ? reviewQuizError : quizError;
     target.hidden = false;
@@ -209,16 +253,16 @@ function launchQuiz(unitId, wordIds, advanced = false, examples) {
 
   round = {
     id: (advanced ? ADVANCED_QUESTION_TYPE + ":" : "") + newRoundId(),
-    unitId, isReview, advanced,
+    unitId, isReview, advanced, mixed, scores:new Map(),
     questions, index: 0, correctCount: 0, mistakes: [], answer: null, timer: null,
   };
   window.addEventListener("beforeunload", warnOnUnload);
-  document.querySelector("#quiz-title").textContent = unitNames.get(unitId);
+  document.querySelector("#quiz-title").textContent = mixed ? mixed.length+" 單元混合測驗" : unitNames.get(unitId);
   const mode = document.querySelector("#quiz-mode");
   mode.hidden = !isReview && !advanced;
   mode.textContent = advanced ? "進階學測型測驗 · 選出最適合空格的單字" : "錯題測驗";
   const unitWords = activeBank.words.filter(word => word.unitId === unitId);
-  document.querySelector("#quiz-coverage").textContent = advanced ? `已發布例句 · 共 ${questions.length} 題` :
+  document.querySelector("#quiz-coverage").textContent = mixed ? "共 "+questions.length+" 題" : advanced ? `已發布例句 · 共 ${questions.length} 題` :
     unitWordCounts(unitWords.length, quizReadyWords(unitWords).length);
   progressBar.max = questions.length;
   showScreen(quizScreen);
@@ -229,6 +273,7 @@ function showQuestion() {
   const currentRound = round;
   const { index, questions } = currentRound;
   const question = questions[index];
+  if (currentRound.mixed) document.querySelector("#quiz-coverage").textContent=unitNames.get(question.unitId);
   document.querySelector("#question-count").textContent = `第 ${index + 1} 題／共 ${questions.length} 題`;
   progressBar.value = index;
   const part = document.querySelector("#question-pos");
@@ -274,8 +319,15 @@ function answerQuestion(currentRound, index, position) {
   const buttons = optionList.children;
   for (const button of buttons) button.disabled = true;
   buttons[correctPosition].classList.add("is-correct");
+  const sourceUnit=question.unitId??currentRound.unitId;
+  if (round.mixed) {
+    const score=round.scores.get(sourceUnit)??{unitId:sourceUnit,totalQuestions:0,correctCount:0};
+    score.totalQuestions++;
+    if (isCorrect) score.correctCount++;
+    round.scores.set(sourceUnit,score);
+  }
   const row=[newRoundId(),new Date().toISOString(),Math.round(performance.now()-round.started),
-    round.isReview?"錯題":round.advanced?"進階":"基礎",round.unitId,aliases.get(correct.wordId)??correct.wordId,
+    round.isReview?(round.mixed?"多單元錯題":"錯題"):round.advanced?"進階":round.mixed?"多單元":"基礎",sourceUnit,aliases.get(correct.wordId)??correct.wordId,
     question.prompt??question.meaning,JSON.stringify(question.options.map(o=>o.text)),
     position+1,question.options[position].text,correctPosition+1,correct.text,isCorrect,false,correct.wordId];
   storeChange("逐題紀錄未儲存。",()=>saveAttempt(row)).then(saved=>{if(saved) {showQueue();flushEvents();}});
@@ -291,7 +343,7 @@ function answerQuestion(currentRound, index, position) {
 
   round.mistakes.push({ english: correct.english, meaning: question.meaning });
   storeChange("本次錯題未儲存。", storage => {
-    storage.recordMistake({ wordId: correct.wordId, unitId: currentRound.unitId });
+    storage.recordMistake({ wordId: correct.wordId, unitId: sourceUnit });
   });
   buttons[position].classList.add("is-wrong");
   feedback.classList.add("is-wrong");
@@ -311,6 +363,12 @@ function advanceQuestion() {
     discardRound();
     if (!completed.isReview) {
       storeChange("本輪成績未儲存。", storage => {
+        if (completed.mixed) {
+          const completedAt=new Date().toISOString();
+          return storage.saveQuizResults(completed.mixed.map((id,i)=>({
+            ...completed.scores.get(id),id:completed.id+":"+i,completedAt
+          })));
+        }
         storage.saveQuizResult({
           id: completed.id,
           unitId: completed.unitId,
@@ -328,11 +386,15 @@ function advanceQuestion() {
 function showResults(completed) {
   const { unitId, isReview, advanced, questions, correctCount, mistakes } = completed;
   const total = questions.length;
+  lastMix=completed.mixed;
   lastResultWasReview = isReview;
   lastResultWasAdvanced = advanced;
   document.querySelector("#result-title").textContent = isReview ? "錯題測驗完成" :
     advanced ? "進階學測型測驗完成" : "測驗完成";
-  document.querySelector("#result-unit").textContent = unitNames.get(unitId);
+  document.querySelector("#result-unit").textContent = lastMix ? lastMix.map(id=>{
+    const score=completed.scores.get(id);
+    return unitNames.get(id)+" "+score.correctCount+"/"+score.totalQuestions;
+  }).join("　·　") : unitNames.get(unitId);
   resultBack.textContent = isReview ? "返回錯題本" : "返回單元";
   document.querySelector("#correct-total").textContent = `${correctCount} / ${total}`;
   document.querySelector("#wrong-total").textContent = mistakes.length;
@@ -434,11 +496,10 @@ function updateReviewPractice(records) {
   const pending = records.filter(record => !record.familiar);
   const existing=pending.filter(record=>wordsById.get(record.wordId)?.unitId===record.unitId);
   const valid=existing.filter(record=>!wordsById.get(record.wordId)?.pendingVerbForms);
-  const unitIds = new Set(pending.map(record => record.unitId));
+  const unitIds = new Set(valid.map(record => record.unitId));
 
   let note = "";
-  if (unitIds.size > 1) note = "待複習單字分屬多個單元，請先選擇特定單元。";
-  else if (existing.length !== pending.length) note = "部分待複習紀錄找不到題庫單字，無法開始本輪測驗。";
+  if (existing.length !== pending.length) note = "部分待複習紀錄找不到題庫單字，無法開始本輪測驗。";
 
   if(!note&&existing.length&&!valid.length) note="待複習詞條的三態待補，目前無可出題詞條。";
   reviewStart.disabled = valid.length === 0 || Boolean(note);
@@ -448,7 +509,7 @@ function updateReviewPractice(records) {
   reviewQuizError.hidden = true;
   reviewQuizError.textContent = "";
   if (reviewStart.disabled) return null;
-  return { unitId: valid[0].unitId, wordIds: valid.map(record => record.wordId) };
+  return { mixed:unitIds.size>1?[...unitIds]:null, unitId: valid[0].unitId, wordIds: valid.map(record => record.wordId) };
 }
 
 async function renderReview() {
@@ -501,7 +562,7 @@ async function startReviewQuiz() {
   if (round) return;
 
   const practice = await (reviewScreen.hidden ? showReview() : renderReview());
-  if (practice && !reviewScreen.hidden && !round) launchQuiz(practice.unitId, practice.wordIds);
+  if (practice && !reviewScreen.hidden && !round) launchQuiz(practice.unitId, practice.wordIds,false,undefined,practice.mixed);
 }
 
 function createUnitRow(unit, count, ready) {
@@ -524,7 +585,7 @@ function createUnitRow(unit, count, ready) {
   const meta = document.createElement("span");
   meta.className = "unit-meta";
   const total = document.createElement("span");
-  total.textContent = unitWordCounts(count, ready);
+  total.textContent = count === ready ? formatWordCount(count) : unitWordCounts(count, ready);
   meta.append(total);
   if (count === 0) {
     const status = document.createElement("span");
@@ -533,7 +594,23 @@ function createUnitRow(unit, count, ready) {
   }
 
   row.append(name, meta);
-  item.append(row);
+  const box=document.createElement("input");
+  box.type="checkbox";
+  box.className="mix-check";
+  box.value=unit.id;
+  box.dataset.count=ready;
+  box.disabled=!ready;
+  box.checked=!!ready && selectedUnits.has(unit.id);
+  box.setAttribute("aria-label","勾選 "+unit.name);
+  box.onchange=()=>{
+    if (box.checked) selectedUnits.add(unit.id);
+    else selectedUnits.delete(unit.id);
+    updateMix();
+  };
+  const label=document.createElement("label");
+  label.className="mix-label";
+  label.append(box);
+  item.append(label,row);
   return item;
 }
 
@@ -558,6 +635,7 @@ function renderHome(units, words) {
   for (const word of quizReadyWords(words)) {
     if (!unitQuizErrors.has(word.unitId)) readyCounts.set(word.unitId, readyCounts.get(word.unitId) + 1);
   }
+  for (const id of selectedUnits) if (!readyCounts.get(id)) selectedUnits.delete(id);
   const groups = new Map();
   for (const unit of units) {
     const level = Number.isInteger(unit.level) ? `Level ${unit.level}` : "";
@@ -584,6 +662,7 @@ function renderHome(units, words) {
     groupContainer.append(group);
   }
 
+  updateMix();
   const practiceCount = units.length - unitQuizErrors.size;
   document.querySelector("#word-total").textContent = numberFormat.format(words.length);
   document.querySelector("#quiz-word-total").textContent = numberFormat.format([...readyCounts.values()].reduce((sum, count) => sum + count, 0));
@@ -1478,6 +1557,7 @@ startQuizButton.addEventListener("click", () => startQuiz());
 document.querySelector("#start-advanced-quiz").addEventListener("click", () => startQuiz(true));
 document.querySelector("#retry-quiz").addEventListener("click", () => {
   if (lastResultWasReview) startReviewQuiz();
+  else if (lastMix) startMix(lastMix);
   else startQuiz(lastResultWasAdvanced);
 });
 resultBack.addEventListener("click", () => {
@@ -1486,6 +1566,7 @@ resultBack.addEventListener("click", () => {
 });
 document.querySelector("#leave-quiz").addEventListener("click", () => {
   if (round?.isReview) showReview();
+  else if (round?.mixed) showHome();
   else if (confirmLeaveRound()) showUnitDetail();
 });
 nextButton.addEventListener("click", () => {
@@ -1493,9 +1574,10 @@ nextButton.addEventListener("click", () => {
 });
 window.addEventListener("pagehide", () => {
   if (!round) return;
-  const { isReview } = round;
+  const { isReview, mixed } = round;
   discardRound();
-  if (isReview) {
+  if (mixed && !isReview) showScreen(home);
+  else if (isReview) {
     showScreen(reviewScreen);
     renderReview();
   } else {

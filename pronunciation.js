@@ -1,4 +1,3 @@
-const clips = new Set(["salmon","tuna","undergraduate","framework","notify","transparent","novelty","outsider","wrongdoing","contagious","notified","decay","decayed","tick"]);
 const auto = document.querySelector("#auto-speech");
 const rate = document.querySelector("#speech-rate");
 const replay = document.querySelector("#replay");
@@ -24,7 +23,7 @@ export function stopSpeech() {
   last=null;
 }
 
-function speak(word, clip) {
+function speak(word) {
   return new Promise(resolve=>{
     let player, finished=false;
     const done=ok=>{
@@ -32,28 +31,21 @@ function speak(word, clip) {
       finished=true;
       clearTimeout(timer);
       abort=null;
-      if (player && clip) player.pause();
-      if (!clip && !ok) globalThis.speechSynthesis?.cancel();
+      if (!ok) globalThis.speechSynthesis?.cancel();
       resolve(ok);
     };
-    const timer=setTimeout(()=>done(false),clip?4500:7500);
+    const timer=setTimeout(()=>done(false),7500);
     abort=()=>done(false);
     try {
-      if (clip) {
-        player=new Audio("./speech/"+word.toLowerCase()+".wav");
-        player.playbackRate=Number(rate.value);
-      } else {
-        player=new SpeechSynthesisUtterance(word);
-        player.lang="en-US";
-        player.rate=Number(rate.value);
-        const voice=speechSynthesis.getVoices().find(v=>v.localService && /^en[-_]US$/i.test(v.lang));
-        if (!voice) return done(false);
-        player.voice=voice;
-      }
-      player.onended=player.onend=()=>done(true);
+      player=new SpeechSynthesisUtterance(word);
+      player.lang="en-US";
+      player.rate=Number(rate.value);
+      const voice=speechSynthesis.getVoices().find(v=>v.localService && /^en[-_]US$/i.test(v.lang));
+      if (!voice) return done(false);
+      player.voice=voice;
+      player.onend=()=>done(true);
       player.onerror=()=>done(false);
-      if (clip) player.play().catch(()=>done(false));
-      else speechSynthesis.speak(player);
+      speechSynthesis.speak(player);
     } catch {done(false);}
   });
 }
@@ -65,9 +57,7 @@ export async function play(text, advance, force=false) {
   const current=generation;
   if (force || auto.checked) {
     for (const word of text.split(/\s+\/\s+/)) {
-      let ok=clips.has(word.toLowerCase()) && await speak(word,true);
-      if (current!==generation) return;
-      if (!ok) ok=await speak(word,false);
+      const ok=await speak(word);
       if (current!==generation) return;
       if (!ok) {status.textContent="無法播放，請確認裝置已安裝美式英文語音。";break;}
     }

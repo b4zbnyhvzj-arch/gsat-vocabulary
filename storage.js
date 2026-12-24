@@ -124,13 +124,12 @@ export function createStudyStorage(storage) {
 
   // The caller supplies a stable ID for the round so a retry can reuse it.
   // Accuracy is stored as an unrounded fraction from 0 to 1.
-  function saveQuizResult({ id, unitId, completedAt, totalQuestions, correctCount } = {}) {
+  function addResult(state, { id, unitId, completedAt, totalQuestions, correctCount } = {}) {
     if (!isId(id) || !isId(unitId) || !validCounts(totalQuestions, correctCount) ||
         (completedAt !== undefined && !isTimestamp(completedAt))) {
       throw new Error("測驗紀錄的 ID、完成時間或題數不正確。");
     }
 
-    const state = readState();
     const existing = state.quizResults.find(result => result.id === id);
     if (existing) {
       if (existing.unitId !== unitId || existing.totalQuestions !== totalQuestions ||
@@ -146,13 +145,24 @@ export function createStudyStorage(storage) {
       totalQuestions, correctCount, accuracy: correctCount / totalQuestions,
     };
     state.quizResults.push(result);
-    writeState(state);
     return result;
+  }
+
+  function saveQuizResults(entries) {
+    const state=readState();
+    const before=state.quizResults.length;
+    const results=entries.map(entry=>addResult(state,entry));
+    if (before!==state.quizResults.length) writeState(state);
+    return results;
+  }
+
+  function saveQuizResult(entry) {
+    return saveQuizResults([entry])[0];
   }
 
   function getQuizResults() {
     return readState().quizResults;
   }
 
-  return { recordMistake, getMistakes, markFamiliar, saveQuizResult, getQuizResults };
+  return { recordMistake, getMistakes, markFamiliar, saveQuizResults, saveQuizResult, getQuizResults };
 }
