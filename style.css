@@ -1162,21 +1162,6 @@ body.is-selecting .unit-row .row-chevron { display: none; }
 
 .quiz-option.is-wrong .quiz-option-letter { background: var(--red); color: #ffffff; }
 
-.quiz-feedback {
-  display: flex;
-  align-items: center;
-  gap: 0.375rem;
-  min-height: 1.5rem;
-  margin-top: 1rem;
-  font-size: 0.9375rem;
-  font-weight: 600;
-  overflow-wrap: anywhere;
-}
-
-.quiz-feedback:empty { margin-top: 0; min-height: 0; }
-.quiz-feedback.is-correct { color: var(--green); }
-.quiz-feedback.is-wrong { color: var(--red); }
-
 .speech-bar {
   display: flex;
   flex-wrap: wrap;
