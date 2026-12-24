@@ -1923,6 +1923,13 @@ const deviceChannel = typeof BroadcastChannel === "function" ? new BroadcastChan
 
 function setDevice(value) {
   token = value;
+  if (!production) {
+    syncButtonLabel.textContent = "登入 Google 並讀取題庫";
+    connect.textContent = "Google 唯讀授權";
+    connect.closest("details").querySelector(".footnote").textContent = "開發版僅讀取題庫，不上傳作答。";
+    document.querySelector("#auto-state").textContent = "DEV 僅手動同步，關閉網頁後需重新授權。";
+    return;
+  }
   syncButtonLabel.textContent = value ? "立即同步" : "連結並自動同步";
   disconnect.hidden = !value;
   connect.hidden = Boolean(value);
@@ -1943,7 +1950,7 @@ let token, aliases = new Map(), syncing = false, sending = false, connection = 0
 
 async function showQueue() {
   const label = document.querySelector("#queue-status");
-  try { label.textContent = "待上傳作答 " + await pendingCount() + " 筆"; }
+  try { label.textContent = (production ? "待上傳作答 " : "本機待傳紀錄（DEV 不上傳）") + await pendingCount() + " 筆"; }
   catch { label.textContent = "無法讀取逐題紀錄，請確認瀏覽器儲存空間。"; }
 }
 
@@ -1982,8 +1989,11 @@ async function synchronize(snapshot = false, login = false) {
     }
     let devData;
     if (!snapshot && !production) {
+      syncStatus.textContent = "等待 Google 授權…";
       const access = await authorize(clientField.value.trim());
+      syncStatus.textContent = "已取得唯讀授權，正在下載題庫…";
       devData = await readSheets(access);
+      syncStatus.textContent = "已下載，正在核對單字與單元…";
     } else if (!snapshot && (!token || login)) {
       const id = clientField.value.trim();
       syncStatus.textContent = "等待 Google 授權…";
@@ -2033,7 +2043,7 @@ async function synchronize(snapshot = false, login = false) {
     if (!snapshot) nextPull = Date.now() + 300000;
     syncStatus.textContent = (snapshot ? "私人快照" : "Google 題庫") + "已核對 " + aliases.size + " 筆。";
   } catch (e) {
-    syncStatus.textContent = e.message;
+    syncStatus.textContent = production || snapshot ? e.message : syncStatus.textContent + " " + e.message;
     if (e.revoked) await forgetDevice(current);
   } finally {
     syncing = false;
@@ -2061,6 +2071,7 @@ async function setupSync() {
     localStorage.setItem("gsat:sheet", defaultSheet);
   }
   panel.hidden = !!localStorage.getItem("gsat:sheet");
+  if (!production && panel.hidden && navigator.onLine) prepareIdentity().catch(() => {});
   save.onclick = async () => {
     save.disabled = true;
     try {

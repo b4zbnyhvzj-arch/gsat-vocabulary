@@ -23,3 +23,9 @@ test("DEV uses only read-only Sheets scope",async t=>{
   assert.equal(await authorize("123-example.apps.googleusercontent.com"),
     "https://www.googleapis.com/auth/spreadsheets.readonly");
 });
+
+test("DEV ignores empty spacer rows but keeps incomplete entries for validation", async ()=>{
+  const {parseSheetRanges}=await import("../sheets.js");
+  const values=[[["教材類別"]],[["單字 ID",...Array(8),"舊紀錄 ID"],[],["incomplete"]],[[...Array(11),"題目 ID"],[]]];
+  assert.deepEqual(parseSheetRanges(values),[[],[["incomplete"]],[]]);
+});

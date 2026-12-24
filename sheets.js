@@ -85,10 +85,12 @@ async function ranges(token, names) {
   return (await request(token,"/values:batchGet?"+query)).valueRanges.map(r=>r.values||[]);
 }
 export async function readSheets(token) {
-  const [[a,...index],[b,...rows], [c,...legacy]] = await ranges(token,
-    ["'單元索引'!A:D","'單字總表'!A:J","'英文單字庫'!B6:M"]);
+  return parseSheetRanges(await ranges(token,
+    ["'單元索引'!A:D","'單字總表'!A:J","'英文單字庫'!B6:M"]));
+}
+export function parseSheetRanges([[a,...index],[b,...rows],[c,...legacy]]) {
   check(a[0]==="教材類別" && b[0]==="單字 ID" && b[9]==="舊紀錄 ID" && c[11]==="題目 ID");
-  return [index,rows,legacy.map(r=>[r[0],r[2],r[11]])];
+  return [index,rows.filter(row=>row.some(Boolean)),legacy.filter(r=>r[11]).map(r=>[r[0],r[2],r[11]])];
 }
 
 // A unique named range and its row are committed atomically. A concurrent
@@ -139,7 +141,7 @@ export function authorize(clientId) {
     const start=()=>google.accounts.oauth2.initTokenClient({client_id:clientId,
       scope:"https://www.googleapis.com/auth/spreadsheets" + (production ? "" : ".readonly"),include_granted_scopes:false,
       callback:r=>r.access_token?resolve(r.access_token):reject(Error("未取得 Google 授權。")),
-      error_callback:()=>reject(Error("請允許登入視窗並重試。"))}).requestAccessToken();
+      error_callback:e=>reject(Error(e.type==="popup_closed" ? "登入視窗已關閉，未收到授權。請在 Safari 分頁重新同步。" : "請允許登入視窗並重試。"))}).requestAccessToken();
     if (globalThis.google?.accounts?.oauth2) return start();
     prepareIdentity().then(()=>{try {start();} catch(e){reject(e);}},reject);
   });
