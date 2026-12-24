@@ -15,3 +15,11 @@
 現行 GitHub Pages 從 main 根目錄自動發布，任何 main 推送都可能立即上線。取得發布授權前不得合併或變更 Pages。原始 environment.js 的預設 ID 為空，直接合併不會注入來源。
 
 正式預設來源需要先取得允許讓網站訪客看見試算表 ID 的確認。若不可公開，保留原配置並另行評估受控來源。若可公開，先在 develop 的乾淨簽出用 build-prod 產生本機候選包，驗證來源、空題庫、同步失敗、舊版升級、離線快取及 iPhone。取得授權後才能設定僅 main、手動核准的 Pages Actions 工作流程，傳入 GSAT_SHEET_ID，執行 node scripts/dev.mjs build-prod，僅發布 dist。確認 Pages 來源已切換，審核 develop → main PR、合併、核准部署，核對部署 SHA、網址及既有紀錄。維持原 origin、路徑及儲存鍵。回退也需授權，以先前已驗證的正式產物回復，禁止清除網站資料。
+
+## 現行手機 DEV
+
+https://gsat-vocab-dev-ccc8fd7.fizzybasin512.chatgpt.site/ 沿用 Sites 原站。站端 Worker 在請求時查 GitHub 公開 develop 的 SHA，每個執行個體快取 90 秒，GitHub 也可能有延遲。查詢 /dev-version.json 可比對 commit。sw.js 使用 SHA 分隔快取。更新完成後關閉所有同站視窗再開啟。不要清除網站資料。
+
+這是按需同步，推送前必須先測試。公開的 develop 變更會直接影響 DEV。只同步封裝白名單內的 JS、HTML、CSS、webmanifest 和 study-content.json。environment.js、空題庫、其他資料與圖示、音效沿用封裝版本。新路徑、Worker 或以上固定檔案變更需重新打包 Sites。GitHub 版本查詢失敗時保留該執行個體上次版本或封裝基準；單檔抓取失敗回 503，避免快取混版。回退用 git revert 後推 develop。
+
+重新封裝時確認乾淨 develop，執行 node scripts/dev.mjs build，再用版本庫的空 environment.js 取代 dist/environment.js，執行 node scripts/dev-site/package.mjs <Sites獨立簽出路徑>。僅發布到既有 DEV Site。禁止將本機注入的題庫 ID 發布到原站。

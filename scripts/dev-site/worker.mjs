@@ -1,0 +1,55 @@
+// The Site has no GitHub credentials. Only serve explicitly packaged public paths.
+const repo = "b4zbnyhvzj-arch/gsat-vocabulary";
+const types = {js:"text/javascript",html:"text/html",css:"text/css",json:"application/json",
+  webmanifest:"application/manifest+json",png:"image/png",wav:"audio/wav"};
+let until = 0, current, pending;
+async function head() {
+  if (Date.now() < until) return current;
+  if (!pending) pending = (async () => {
+    try {
+      const res = await fetch("https://api.github.com/repos/" + repo + "/git/ref/heads/develop", {
+        headers:{"User-Agent":"gsat-vocabulary-dev"}, redirect:"error", signal:AbortSignal.timeout(5000)
+      });
+      if (!res.ok) throw Error("GitHub " + res.status);
+      const ref = await res.json();
+      if (ref.ref !== "refs/heads/develop" || !/^[0-9a-f]{40}$/.test(ref.object?.sha)) throw Error("Invalid ref");
+      current = ref.object.sha;
+      until = Date.now() + 90000;
+    } catch (error) {
+      console.warn("DEV ref unavailable", error.message);
+      until = Date.now() + 30000;
+    } finally { pending = null; }
+    return current;
+  })();
+  return pending;
+}
+
+export default {
+  async fetch(request) {
+    if (!["GET","HEAD"].includes(request.method)) return new Response(null,{status:405});
+    const path = new URL(request.url).pathname.slice(1) || "index.html";
+    if (!Object.hasOwn(files,path) && path !== "dev-version.json") return new Response(null,{status:404});
+    const sha = await head();
+    const headers = {"Cache-Control":"no-store","X-DEV-Commit":sha || baseline,
+      "Content-Type":types[path.split(".").pop()],"X-Content-Type-Options":"nosniff"};
+    if (path === "dev-version.json") return Response.json({commit:sha || baseline,connected:!!sha},{headers});
+    let body;
+    // Never proxy a private bank or injected environment. Static assets are bundled.
+    if (sha && sha !== baseline && (/\.(js|html|css|webmanifest)$/.test(path) || path === "data/study-content.json")
+        && path !== "environment.js") {
+      try {
+        const response = await fetch("https://raw.githubusercontent.com/" + repo + "/" + sha + "/" + path,
+          {redirect:"error",signal:AbortSignal.timeout(10000)});
+        if (!response.ok) throw Error("Missing asset");
+        body = await response.text();
+      } catch {
+        return new Response("DEV asset unavailable",{status:503,headers:{"Cache-Control":"no-store"}});
+      }
+    } else body = Uint8Array.from(atob(files[path]),c=>c.charCodeAt(0));
+    if (path === "sw.js") {
+      const source = typeof body === "string" ? body : new TextDecoder().decode(body);
+      body = source.replace("cachePrefix + VERSION", 'cachePrefix + "' + (sha || baseline) + ':" + VERSION');
+    }
+    return new Response(request.method === "HEAD" ? null : body,{headers});
+  }
+};

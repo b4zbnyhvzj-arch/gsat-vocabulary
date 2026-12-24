@@ -1776,18 +1776,51 @@ async function prepareOffline() {
   }
 }
 
+function waitForInstall(worker) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => finish("下載尚未完成，請稍後再檢查。"), 45000);
+    function finish(error) {
+      clearTimeout(timer);
+      worker.removeEventListener("statechange", check);
+      if (error) reject(new Error(error));
+      else resolve();
+    }
+    function check() {
+      if (worker.state === "redundant") finish("安裝失敗，仍保留原版。請稍後再試。");
+      else if (["installed", "activated"].includes(worker.state)) finish();
+    }
+    worker.addEventListener("statechange", check);
+    check();
+  });
+}
+
 async function checkAppUpdate() {
   if (round || editor) return;
   const button = document.querySelector("#check-update"), status = document.querySelector("#update-status");
   button.disabled = true;
   status.textContent = "正在檢查更新…";
   try {
-    const registration = await navigator.serviceWorker?.getRegistration();
-    if (!registration) throw new Error("目前無法檢查更新，請使用 HTTPS 或 localhost。");
-    await registration.update();
-    status.textContent = registration.waiting || registration.installing
-      ? "新版正在準備。完成目前操作後，關閉此 App 的所有視窗再開啟。"
-      : "目前已是最新版本。";
+    if (!navigator.serviceWorker || !window.isSecureContext) throw new Error("請使用 HTTPS 或 localhost。");
+    const scope = new URL("./", location.href).href;
+    let registration = await navigator.serviceWorker.getRegistration(scope);
+    if (!registration || registration.scope !== scope) {
+      registration = await navigator.serviceWorker.register("./sw.js", {updateViaCache:"none"});
+    } else if (!registration.installing && !registration.waiting) {
+      await registration.update();
+    }
+    if (registration.installing) {
+      status.textContent = "正在安裝更新…";
+      await waitForInstall(registration.installing);
+    }
+    if (registration.waiting) {
+      status.textContent = "新版已下載。請關閉這個 App 和同網址的所有分頁，再重新開啟。";
+      return;
+    }
+    if (!registration.active || !await hasOfflineCache(registration.active)) {
+      throw new Error("離線資源尚未就緒，無法確認更新。請連網後再試。");
+    }
+    await prepareOffline();
+    status.textContent = "網站目前沒有待安裝的更新。";
   } catch (error) {
     status.textContent = error.message;
   } finally {
