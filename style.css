@@ -1162,6 +1162,25 @@ body.is-selecting .unit-row .row-chevron { display: none; }
 
 .quiz-option.is-wrong .quiz-option-letter { background: var(--red); color: #ffffff; }
 
+@keyframes answer-pop {
+  0% { transform: scale(0.5); }
+  60% { transform: scale(1.2); }
+  100% { transform: scale(1); }
+}
+
+@keyframes answer-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.quiz-option.is-correct .quiz-option-state {
+  animation: answer-pop 280ms ease-out;
+}
+
+.quiz-option.is-wrong .quiz-option-state {
+  animation: answer-fade 180ms ease-out;
+}
+
 .speech-bar {
   display: flex;
   flex-wrap: wrap;
