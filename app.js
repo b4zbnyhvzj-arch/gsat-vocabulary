@@ -111,6 +111,7 @@ let pendingBank = null;
 let bankReadSequence = 0;
 let bankSubmission;
 let reviewRead = 0;
+let reviewLoaded = false;
 let learningData;
 let revision;
 let selectedUnitId = null;
@@ -819,28 +820,24 @@ function updateReviewPractice(records) {
   return { mixed: unitIds.size > 1 ? [...unitIds] : null, unitId: valid[0].unitId, wordIds: valid.map(record => record.wordId) };
 }
 
-async function renderReview() {
-  const sequence = ++reviewRead;
-  reviewContent.hidden = true;
-  reviewStart.disabled = true;
-  let snapshot;
-  try {
-    snapshot = await readMistakes();
-  } catch (error) {
-    if (sequence === reviewRead && !reviewScreen.hidden) showRecovery(error.message);
-    return;
-  }
-  if (sequence !== reviewRead || reviewScreen.hidden) return;
-  if (JSON.stringify(activeBank) !== JSON.stringify(snapshot.bank)) applyBank(snapshot.bank);
-  updateStorageWarning();
-  const records = snapshot.history.mistakes.filter(record => !reviewUnit.value || record.unitId === reviewUnit.value);
-  reviewContent.hidden = false;
+const REVIEW_STATUS_INDEX = { pending: "0", all: "1", familiar: "2" };
 
-  const status = reviewStatus.querySelector(":checked").value;
-  const familiarCount = records.filter(record => record.familiar).length;
-  document.querySelector("#review-pending-count").textContent = numberFormat.format(records.length - familiarCount);
-  document.querySelector("#review-familiar-count").textContent = numberFormat.format(familiarCount);
+function getReviewStatusValue() {
+  return reviewStatus.querySelector(":checked")?.value ?? "pending";
+}
 
+function syncReviewSegment() {
+  const status = getReviewStatusValue();
+  reviewStatus.dataset.active = REVIEW_STATUS_INDEX[status] ?? "0";
+  return status;
+}
+
+function getFilteredReviewRecords(mistakes) {
+  return mistakes.filter(record => !reviewUnit.value || record.unitId === reviewUnit.value);
+}
+
+function renderReviewList(records) {
+  const status = syncReviewSegment();
   const filtered = records.filter(record => status === "all" || record.familiar === (status === "familiar"));
   filtered.sort((a, b) => b.missCount - a.missCount || Date.parse(b.lastMissedAt) - Date.parse(a.lastMissedAt));
   reviewList.replaceChildren(...filtered.map(createReviewRow));
@@ -851,7 +848,38 @@ async function renderReview() {
     familiar: "目前沒有已熟悉的單字。",
   };
   reviewEmpty.textContent = records.length === 0 ? emptyMessages.all : emptyMessages[status];
+}
+
+function renderReviewFromCache() {
+  const records = getFilteredReviewRecords(studyCache.mistakes);
+  const familiarCount = records.filter(record => record.familiar).length;
+  document.querySelector("#review-pending-count").textContent = numberFormat.format(records.length - familiarCount);
+  document.querySelector("#review-familiar-count").textContent = numberFormat.format(familiarCount);
+  renderReviewList(records);
   return updateReviewPractice(records);
+}
+
+async function renderReview() {
+  const sequence = ++reviewRead;
+  syncReviewSegment();
+  if (!reviewLoaded && !studyCache.mistakes.length) {
+    reviewStart.disabled = true;
+  } else {
+    reviewContent.hidden = false;
+  }
+  let snapshot;
+  try {
+    snapshot = await readMistakes();
+  } catch (error) {
+    if (sequence === reviewRead && !reviewScreen.hidden) showRecovery(error.message);
+    return;
+  }
+  if (sequence !== reviewRead || reviewScreen.hidden) return;
+  if (JSON.stringify(activeBank) !== JSON.stringify(snapshot.bank)) applyBank(snapshot.bank);
+  updateStorageWarning();
+  reviewLoaded = true;
+  reviewContent.hidden = false;
+  return renderReviewFromCache();
 }
 
 function showReview() {
@@ -1699,6 +1727,7 @@ window.addEventListener("storage", async event => {
     requireRevision(latest.revision);
   } catch (error) {
     reviewRead++;
+    reviewLoaded = false;
     reviewContent.hidden = true;
     showRecovery(error.message);
   } finally {
