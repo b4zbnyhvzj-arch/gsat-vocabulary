@@ -7,7 +7,14 @@ try {
   auto.checked=localStorage.getItem("gsat:auto")!=="false";
   rate.value=localStorage.getItem("gsat:speed")||"1";
 } catch {}
+const mute=document.querySelector("#quick-mute");
+mute.checked=!auto.checked;
+mute.onchange=()=>{
+  auto.checked=!mute.checked;
+  auto.onchange();
+};
 for (const control of [auto,rate]) control.onchange=()=>{
+  mute.checked=!auto.checked;
   try {
     localStorage.setItem("gsat:auto",String(auto.checked));
     localStorage.setItem("gsat:speed",rate.value);
@@ -71,7 +78,9 @@ export async function play(text, advance, force=false) {
     if (!ok) status.textContent="無法播放，請確認裝置已安裝美式英文語音。";
   }
   if (advance) {
-    await new Promise(resolve=>setTimeout(resolve,400));
+    // Finish scoring the current answer before rendering the next question.
+    if (auto.checked || force) await new Promise(resolve=>setTimeout(resolve,400));
+    else await Promise.resolve();
     if (generation===current) advance();
   }
 }

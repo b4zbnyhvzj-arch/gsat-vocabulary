@@ -16,7 +16,7 @@
     <main class="shell">
       <header class="page-header">
         <h1>學測單字</h1>
-        <p class="app-version">v0.11.1</p>
+        <p class="app-version">v0.11.2</p>
       </header>
 
       <p id="load-status" class="notice" role="status">正在載入單字資料…</p>
@@ -131,7 +131,8 @@
               <button id="mix-all" type="button">全選</button>
               <button id="mix-clear" type="button">清除勾選</button>
             </div>
-            <button id="mix-start" type="button" class="quiz-button quiz-button-primary" disabled>開始多單元測驗</button>
+            <label class="quick-mode"><input type="checkbox" id="quick-mute"> 靜音快答（答對立即換題）</label>
+            <button id="mix-start" type="button" class="quiz-button quiz-button-primary" disabled>開始測驗</button>
             <p id="mix-error" role="alert" hidden></p>
           </div>
           <div id="unit-groups"></div>

@@ -761,3 +761,6 @@ button .unit-meta {
 .mix-label + .unit-row {min-width:0;flex:1;padding-left:.1rem}
 .unit-list li:has(.mix-check:checked) {background:var(--blue-tint)}
 .mix-label + .unit-row .unit-meta {max-width:50%}
+
+.quick-mode {display:flex;align-items:center;gap:.45rem;min-height:40px;font-size:.92rem}
+.quick-mode input {width:19px;height:19px;accent-color:var(--blue)}

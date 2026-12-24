@@ -197,10 +197,11 @@ function updateMix() {
   const boxes=[...home.querySelectorAll(".mix-check:not(:disabled)")];
   const chosen=boxes.filter(box=>box.checked);
   const count=chosen.reduce((n,box)=>n+Number(box.dataset.count),0);
-  document.querySelector("#mix-panel").hidden=boxes.length<2;
+  document.querySelector("#mix-panel").hidden=boxes.length===0;
   document.querySelector("#mix-count").textContent=chosen.length ?
-    "已選 "+chosen.length+" 單元 · "+count+" 題" : "勾選至少 2 個單元";
-  mixStart.disabled=chosen.length<2;
+    "已選 "+chosen.length+" 單元 · "+count+" 題" : "勾選一個或多個單元";
+  mixStart.disabled=chosen.length===0;
+  mixStart.textContent=chosen.length>1?"開始多單元測驗":chosen.length===1?"開始單元測驗":"開始測驗";
   document.querySelector("#mix-all").disabled=chosen.length===boxes.length;
   document.querySelector("#mix-clear").disabled=!chosen.length;
   mixError.hidden=true;
@@ -223,7 +224,12 @@ async function startMix(ids) {
     if (round || (home.hidden && resultScreen.hidden)) return;
     requireRevision(latest.token[1]);
     applyBank(latest.bank);
-    launchQuiz(null,undefined,false,undefined,ids);
+    if (ids.length===1) {
+      const id=ids[0];
+      if (!unitNames.has(id) || unitQuizErrors.has(id)) throw Error("單元已更新，請重新勾選。");
+      selectedUnitId=id;
+      launchQuiz(id);
+    } else launchQuiz(null,undefined,false,undefined,ids);
   } catch(error) {
     if (home.hidden) showHome();
     mixError.textContent=error.message;
