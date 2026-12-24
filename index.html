@@ -16,7 +16,7 @@
     <main class="shell">
       <header class="page-header">
         <h1>學測單字</h1>
-        <p class="app-version">v0.12.0</p>
+        <p class="app-version">v0.13.0</p>
       </header>
 
       <p id="load-status" class="notice" role="status">正在載入單字資料…</p>
@@ -87,18 +87,19 @@
           <p id="sync-status" role="status">未連線，可使用本機題庫。逐題紀錄另存於本機。</p>
           <p id="upload-status" role="status" hidden></p>
           <p id="queue-status" role="status"></p>
+          <p class="management-note" id="auto-state">首次連結後會記住此裝置，開啟時更新題庫並上傳待傳作答。僅限私人裝置使用。</p>
           <div id="pair-panel" hidden>
             <label for="pair-source">首次使用此裝置，請貼上試算表 ID 或私人連結</label>
             <input id="pair-source" style="box-sizing:border-box;width:100%;padding:.6rem;font-size:16px" autocapitalize="none" spellcheck="false" autocomplete="off">
             <button class="quiz-button" type="button" id="pair-save">連結題庫</button>
           </div>
-          <button class="quiz-button" id="sync-now">同步題庫與作答紀錄</button>
+          <button class="quiz-button" id="sync-now">連結並自動同步</button>
           <button class="quiz-button" id="snapshot">從檔案載入私人題庫</button><input hidden type="file" id="snapshot-file" accept=".json,application/json">
           <details><summary>授權與紀錄</summary>
             <p>連線後會將這台裝置的待傳作答（含私人題目與選項）傳至指定試算表。僅在信任的裝置啟用。</p>
             <label>Google OAuth 網頁用戶端 ID <input id="google-id" value="97852976867-ggkg81177m42slqlcgv5ai7i3ols1cg2.apps.googleusercontent.com" autocomplete="off"></label>
-            <button class="quiz-button" id="connect">Google 授權並同步</button>
-            <button class="quiz-button" id="disconnect">停止自動連線</button>
+            <button class="quiz-button" id="connect">Google 授權並啟用自動同步</button>
+            <button class="quiz-button" id="disconnect">停止同步並撤銷此裝置</button>
             <button class="quiz-button" id="export-events">下載逐題紀錄 JSON</button>
           </details>
         </section>

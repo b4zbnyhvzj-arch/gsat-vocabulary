@@ -1,5 +1,6 @@
+import {deviceStore,registerDevice,syncService} from "./device-sync.js";
 import {play,stopSpeech} from "./pronunciation.js";
-import {verifySource,headers,prepareSheets,readSheets,upload,authorize,prepareIdentity} from "./sheets.js";
+import {verifySource,headers,prepareSheets,authorize,prepareIdentity} from "./sheets.js";
 import {pendingCount,saveAttempt,pending as pendingEvents,markSent,historyRows} from "./attempts.js";
 import {isBaseOnlyVerb} from "./verb-lexicon.js";
 import { ADVANCED_QUESTION_TYPE, createAdvancedQuiz, createMixedQuiz, createQuiz, scoreAdvancedAnswer } from "./quiz.js";
@@ -1624,6 +1625,27 @@ const syncStatus=document.querySelector("#sync-status");
 const clientField=document.querySelector("#google-id");
 const clientKey="gsat:sheets-client";
 const aliasKey="gsat:sheets-aliases";
+let nextPull=0;
+const syncButton=document.querySelector("#sync-now");
+const disconnect=document.querySelector("#disconnect");
+const connect=document.querySelector("#connect");
+const deviceChannel=typeof BroadcastChannel==="function"?new BroadcastChannel("gsat-device-sync"):null;
+function setDevice(value) {
+  token=value;
+  syncButton.textContent=value?"立即同步":"連結並自動同步";
+  disconnect.hidden=!value;
+  connect.hidden=!!value;
+  if (value) document.querySelector("#auto-state").textContent="已啟用自動同步 · 開啟、回到前景或恢復連線時更新。";
+  else document.querySelector("#auto-state").textContent="連結後會記住此裝置並上傳待傳作答。僅限私人裝置使用。";
+}
+async function forgetDevice(old) {
+  if (!old || old!==token) return;
+  connection++;
+  setDevice(null);
+  await navigator.locks.request("gsat:enroll",async()=>{if (await deviceStore()===old) await deviceStore(null);});
+  localStorage.removeItem(clientKey);
+  deviceChannel?.postMessage("changed");
+}
 let token, aliases=new Map(), syncing=false, sending=false, connection=0;
 async function showQueue() {
   const label=document.querySelector("#queue-status");
@@ -1631,19 +1653,20 @@ async function showQueue() {
   catch {label.textContent="無法讀取逐題紀錄，請確認瀏覽器儲存空間。";}
 }
 async function flushEvents() {
-  if (!token || !navigator.onLine || sending) return;
+  if (!token || !navigator.onLine || sending || disconnect.disabled) return;
   const status=document.querySelector("#upload-status");
   status.hidden=true;
+  const key=token;
   sending=true;
   try {
-    while (token) {
+    while (token===key && !disconnect.disabled) {
       const batch=await pendingEvents();
-      if (!batch.length || !token) break;
-      await upload(token,batch.map(e=>e.row));
+      if (!batch.length || token!==key) break;
+      await syncService(token,"append",batch.map(e=>e.row));
       await learning().writeStudy(revision,()=>markSent(batch));
     }
   } catch (e) {
-    if (e.message.includes("授權已到期")) token=null;
+    if (e.revoked) await forgetDevice(key);
     status.hidden=false;
     status.textContent="作答紀錄待重送。"+e.message;
   } finally {sending=false;showQueue();}
@@ -1652,6 +1675,7 @@ async function flushEvents() {
 async function synchronize(snapshot=false,login=false) {
   if (syncing || !activeBank) return;
   const generation=connection;
+  let current=token;
   syncing=true;
   try {
     syncStatus.textContent="正在核對題庫…";
@@ -1661,14 +1685,32 @@ async function synchronize(snapshot=false,login=false) {
       syncStatus.textContent="等待 Google 授權…";
       const access=await authorize(id);
       if (generation!==connection) return;
-      token=access;
+      const key=await navigator.locks.request("gsat:enroll",async()=>{
+        const existing=await deviceStore();
+        if (existing) return existing;
+        const issued=await registerDevice(access);
+        try {await deviceStore(issued);}
+        catch(error) {
+          await syncService(issued,"disconnect").catch(()=>{});
+          throw error;
+        }
+        return issued;
+      });
+      if (generation!==connection) return;
+      setDevice(key);
+      current=key;
+      deviceChannel?.postMessage("changed");
       localStorage.setItem(clientKey,id);
       syncStatus.textContent="已登入，正在讀取 Google 題庫…";
     }
     if (snapshot) await verifySource(snapshot.sheet);
-    const data=snapshot?snapshot.data:await readSheets(token);
+    const data=snapshot?snapshot.data:await syncService(token,"read");
     if (generation!==connection) return;
-    if (round || home.hidden || editor || pendingBank) throw Error("請回首頁再同步，測驗內容已保留。");
+    if (round || home.hidden || editor || pendingBank || !document.querySelector("#storage-recovery").hidden) {
+      nextPull=0;
+      syncStatus.textContent="回到首頁後更新題庫，作答會繼續同步。";
+      return;
+    }
     const baselineKey="gsat:sheets-imported";
     const baseline=new Map(JSON.parse(localStorage.getItem(baselineKey)||"[]"));
     const result=prepareSheets(activeBank,data,baseline);
@@ -1681,10 +1723,11 @@ async function synchronize(snapshot=false,login=false) {
     aliases=result.aliases;
     localStorage.setItem(aliasKey,JSON.stringify([...aliases]));
     localStorage.setItem(baselineKey,JSON.stringify([...result.imported]));
+    if (!snapshot) nextPull=Date.now()+300000;
     syncStatus.textContent=(snapshot?"私人快照":"Google 題庫")+"已核對 "+aliases.size+" 筆。";
   } catch(e) {
     syncStatus.textContent=e.message;
-    if (e.message.includes("授權已到期")) token=null;
+    if (e.revoked) await forgetDevice(current);
   } finally {
     syncing=false;
     if (!snapshot) await flushEvents();
@@ -1731,6 +1774,8 @@ async function setupSync() {
     aliases=new Map(JSON.parse(localStorage.getItem(aliasKey)||"[]"));
     clientField.value=localStorage.getItem(clientKey)||clientField.defaultValue;
   } catch {}
+  try {setDevice(await deviceStore());}
+  catch {syncStatus.textContent="無法讀取裝置授權，請檢查網站儲存空間。";}
   const picker=document.querySelector("#snapshot-file");
   document.querySelector("#snapshot").onclick=()=>picker.click();
   picker.onchange=async()=>{
@@ -1746,12 +1791,18 @@ async function setupSync() {
   };
   document.querySelector("#sync-now").onclick=()=>synchronize();
   document.querySelector("#connect").onclick=()=>synchronize(false,true);
-  document.querySelector("#disconnect").onclick=()=>{
-    connection++;
-    token=null;
-    clientField.value=clientField.defaultValue;
-    localStorage.removeItem(clientKey);
-    syncStatus.textContent="已停止自動連線，待傳紀錄保留於本機。";
+  disconnect.onclick=async()=>{
+    const old=token;
+    if (!old) return;
+    disconnect.disabled=true;
+    try {
+      await syncService(old,"disconnect");
+      await forgetDevice(old);
+      syncStatus.textContent="已撤銷此裝置，待傳作答保留在本機。";
+    } catch(error) {
+      if (error.revoked) await forgetDevice(old);
+      syncStatus.textContent=error.revoked?error.message:"撤銷未確認，請連網後再試。";
+    } finally {disconnect.disabled=false;}
   };
   document.querySelector("#export-events").onclick=async()=>{
     try {
@@ -1760,19 +1811,31 @@ async function setupSync() {
     } catch(e) { syncStatus.textContent=e.message; }
   };
   showQueue();
-  const standalone=window.navigator.standalone===true || matchMedia("(display-mode: standalone)").matches;
-  const resume=()=>{
-    if (!navigator.onLine) return;
-    if (standalone && !token) {
-      if (localStorage.getItem(clientKey)) {
-        syncStatus.textContent="請按同步重新授權，離線作答會保留。";
-        prepareIdentity().catch(()=>{});
-      }
-      return;
+  const resume=(force=false)=>{
+    if (!navigator.onLine || !token || document.hidden) return;
+    if (force && !syncing) nextPull=0;
+    if (!home.hidden && !editor && !pendingBank && !syncing && Date.now()>=nextPull) {
+      nextPull=Date.now()+60000;
+      synchronize();
     }
-    if (token || localStorage.getItem(clientKey)) synchronize();
+    flushEvents();
   };
-  window.setInterval(()=>{if (!document.hidden && token) flushEvents();},60000);
-  window.addEventListener("online",resume);
-  resume();
+  if (deviceChannel) deviceChannel.onmessage=async()=>{
+    const saved=await deviceStore();
+    if (saved===token) return;
+    connection++;
+    setDevice(saved);
+    if (!saved) syncStatus.textContent="已停止自動同步。";
+    else resume(true);
+  };
+  window.setInterval(()=>resume(),60000);
+  window.addEventListener("online",()=>resume(true));
+  window.addEventListener("pageshow",e=>{if(e.persisted)resume(true);});
+  document.addEventListener("visibilitychange",()=>{if(!document.hidden)resume(true);});
+  new MutationObserver(()=>{if(!home.hidden)resume();}).observe(home,{attributes:true,attributeFilter:["hidden"]});
+  if (token) resume(true);
+  else if (localStorage.getItem(clientKey)) {
+    syncStatus.textContent="請再登入一次，啟用這台裝置的長期自動同步。";
+    if (navigator.onLine) prepareIdentity().catch(()=>{});
+  }
 }

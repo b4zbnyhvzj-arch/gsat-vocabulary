@@ -1,4 +1,4 @@
-const VERSION = "v0.12.0";
+const VERSION = "v0.13.0";
 const CONTENT_REVISION = "unpublished";
 const scope = new URL(self.registration.scope);
 const cachePrefix = `gsat-vocabulary:${scope.href}:`;
@@ -10,7 +10,7 @@ const assets = [
   "./index.html",
   "./style.css",
   "./app.js",
-  "./sheets.js", "./attempts.js", "./pronunciation.js",
+  "./device-sync.js", "./sheets.js", "./attempts.js", "./pronunciation.js",
 
   "./learning-data.js",
   "./quiz.js",
