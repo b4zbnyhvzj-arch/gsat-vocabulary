@@ -1,0 +1,25 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {production,defaultSheet} from "../environment.js";
+import {authorize,request,verifySource} from "../sheets.js";
+import {registerDevice,syncService} from "../device-sync.js";
+
+test("unknown origins cannot enroll, write or contact the production service",async t=>{
+  assert.equal(production,false);
+  assert.equal(defaultSheet,"");
+  await assert.rejects(verifySource("other"),/正確/);
+  const network=t.mock.method(globalThis,"fetch",()=>{throw Error("network")});
+  await assert.rejects(registerDevice("test"),/DEV/);
+  await assert.rejects(request("test",":batchUpdate",{}),/DEV/);
+  for(const op of ["append","disconnect","read"])
+    await assert.rejects(syncService("a".repeat(64),op,[]),/DEV/);
+  assert.equal(network.mock.callCount(),0);
+});
+test("DEV uses only read-only Sheets scope",async t=>{
+  t.after(()=>delete globalThis.google);
+  globalThis.google={accounts:{oauth2:{initTokenClient:options=>({
+    requestAccessToken:()=>options.callback({access_token:options.scope})
+  })}}};
+  assert.equal(await authorize("123-example.apps.googleusercontent.com"),
+    "https://www.googleapis.com/auth/spreadsheets.readonly");
+});

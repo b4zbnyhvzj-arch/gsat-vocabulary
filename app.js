@@ -1,6 +1,7 @@
+import {production, defaultSheet} from "./environment.js";
 import {deviceStore, registerDevice, syncService} from "./device-sync.js";
 import {play, stopSpeech} from "./pronunciation.js";
-import {verifySource, headers, prepareSheets, authorize, prepareIdentity} from "./sheets.js";
+import {readSheets, verifySource, headers, prepareSheets, authorize, prepareIdentity} from "./sheets.js";
 import {pendingCount, saveAttempt, pending as pendingEvents, markSent, historyRows} from "./attempts.js";
 import {isBaseOnlyVerb} from "./verb-lexicon.js";
 import {ADVANCED_QUESTION_TYPE, createAdvancedQuiz, createMixedQuiz, createQuiz, scoreAdvancedAnswer} from "./quiz.js";
@@ -1961,7 +1962,7 @@ async function showQueue() {
 }
 
 async function flushEvents() {
-  if (!token || !navigator.onLine || sending || disconnect.disabled) return;
+  if (!production || !token || !navigator.onLine || sending || disconnect.disabled) return;
   const status = document.querySelector("#upload-status");
   status.hidden = true;
   const key = token;
@@ -1993,7 +1994,11 @@ async function synchronize(snapshot = false, login = false) {
     if (!snapshot && !localStorage.getItem("gsat:sheet")) {
       throw Error("請用私人連結或試算表 ID 連結題庫，也可以載入私人題庫 JSON。");
     }
-    if (!snapshot && (!token || login)) {
+    let devData;
+    if (!snapshot && !production) {
+      const access = await authorize(clientField.value.trim());
+      devData = await readSheets(access);
+    } else if (!snapshot && (!token || login)) {
       const id = clientField.value.trim();
       syncStatus.textContent = "等待 Google 授權…";
       const access = await authorize(id);
@@ -2017,7 +2022,7 @@ async function synchronize(snapshot = false, login = false) {
       syncStatus.textContent = "已登入，正在讀取 Google 題庫…";
     }
     if (snapshot) await verifySource(snapshot.sheet);
-    const data = snapshot ? snapshot.data : await syncService(token, "read");
+    const data = snapshot ? snapshot.data : devData ?? await syncService(token, "read");
     if (generation !== connection) return;
     if (round || (home.hidden && settingsScreen.hidden) || editor || pendingBank || !recoveryPanel.hidden) {
       nextPull = 0;
@@ -2065,6 +2070,10 @@ async function setupSync() {
       syncStatus.textContent = "無法連結私人試算表，請確認連結或載入私人題庫檔。";
     }
   }
+  if (defaultSheet && !localStorage.getItem("gsat:sheet")) {
+    await verifySource(defaultSheet);
+    localStorage.setItem("gsat:sheet", defaultSheet);
+  }
   panel.hidden = !!localStorage.getItem("gsat:sheet");
   save.onclick = async () => {
     save.disabled = true;
@@ -2093,7 +2102,7 @@ async function setupSync() {
     aliases = new Map(JSON.parse(localStorage.getItem(aliasKey) || "[]"));
     clientField.value = localStorage.getItem(clientKey) || clientField.defaultValue;
   } catch {}
-  try { setDevice(await deviceStore()); }
+  try { setDevice(production ? await deviceStore() : null); }
   catch { syncStatus.textContent = "無法讀取裝置授權，請檢查網站儲存空間。"; }
   const picker = document.querySelector("#snapshot-file");
   document.querySelector("#snapshot").onclick = () => picker.click();
@@ -2145,7 +2154,7 @@ async function setupSync() {
     }
     flushEvents();
   };
-  if (deviceChannel) {
+  if (production && deviceChannel) {
     deviceChannel.onmessage = async () => {
       const saved = await deviceStore();
       if (saved === token) return;

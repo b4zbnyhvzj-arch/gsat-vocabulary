@@ -1,3 +1,4 @@
+import {production} from "./environment.js";
 import {request} from "./sheets.js";
 const service="https://script.google.com/macros/s/AKfycbxyAJJa04bETXZzVEGjataFuP75ggQgN7J02WoQNi_IvLbcq5WJEkNtNrKHXxf5NvzA/exec";
 const hex=bytes=>Array.from(bytes,b=>b.toString(16).padStart(2,"0")).join("");
@@ -29,6 +30,7 @@ export function deviceStore(value) {
 }
 
 export async function syncService(key,op,events) {
+  if (!production) throw Error("DEV 不使用正式同步服務。");
   if (!/^[a-f0-9]{64}$/.test(key)) throw Error("裝置尚未連結。");
   const controller=new AbortController();
   const timeout=setTimeout(()=>controller.abort(),45000);

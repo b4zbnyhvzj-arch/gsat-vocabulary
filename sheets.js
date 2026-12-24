@@ -1,3 +1,4 @@
+import {production} from "./environment.js";
 import {validateBank} from "./bank.js";
 
 const endpoint = "https://sheets.googleapis.com/v4/spreadsheets/";
@@ -59,6 +60,7 @@ export function prepareSheets(bank, [index, rows, legacy], baseline=new Map()) {
 }
 
 export async function request(token, path, body) {
+  if (!production && body) throw Error("DEV 僅可讀取題庫。");
   const id=localStorage.getItem("gsat:sheet");
   if (!id) throw Error("請用私人連結或試算表 ID 連結題庫，也可以載入 GSAT-984.json。");
   await verifySource(id);
@@ -135,7 +137,7 @@ export function authorize(clientId) {
     const resolve=value=>{clearTimeout(timer);accept(value);};
     const reject=error=>{clearTimeout(timer);fail(error);};
     const start=()=>google.accounts.oauth2.initTokenClient({client_id:clientId,
-      scope:"https://www.googleapis.com/auth/spreadsheets",include_granted_scopes:false,
+      scope:"https://www.googleapis.com/auth/spreadsheets" + (production ? "" : ".readonly"),include_granted_scopes:false,
       callback:r=>r.access_token?resolve(r.access_token):reject(Error("未取得 Google 授權。")),
       error_callback:()=>reject(Error("請允許登入視窗並重試。"))}).requestAccessToken();
     if (globalThis.google?.accounts?.oauth2) return start();
