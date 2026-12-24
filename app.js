@@ -238,12 +238,7 @@ function showUnitDetail() {
   const stat = best.get(selectedUnitId);
   const miss = pendingMistakes.get(selectedUnitId) ?? 0;
   detailProgress.replaceChildren();
-  if (stat?.passed) {
-    const badge = document.createElement("span");
-    badge.className = "badge badge-pass";
-    badge.append(checkIcon(), document.createTextNode(`最佳 ${accuracyFormat.format(stat.accuracy)} · 已達標`));
-    detailProgress.append(badge);
-  } else if (stat) {
+  if (stat) {
     const badge = document.createElement("span");
     badge.className = "badge badge-neutral";
     badge.textContent = `最佳 ${accuracyFormat.format(stat.accuracy)}`;
@@ -356,7 +351,6 @@ function discardRound() {
 }
 
 function confirmLeaveRound() {
-  if (round && !window.confirm("要離開測驗嗎？已作答的紀錄會保留，未答題目不計分。")) return false;
   discardRound();
   return true;
 }
@@ -495,7 +489,6 @@ function launchQuiz(unitId, wordIds, advanced = false, examples, mixed = null) {
     unitId, isReview, advanced, mixed, reverse, scores: new Map(),
     questions, index: 0, correctCount: 0, mistakes: [], answer: null, timer: null,
   };
-  window.addEventListener("beforeunload", warnOnUnload);
   document.querySelector("#quiz-title").textContent = mixed ? `${mixed.length} 單元混合測驗` : unitNames.get(unitId);
   const mode = document.querySelector("#quiz-mode");
   mode.hidden = false;
@@ -685,8 +678,6 @@ function showResults(completed) {
   ring.setAttribute("stroke-dashoffset", (circumference * (1 - accuracy)).toFixed(2));
   ring.classList.toggle("is-pass", passed || accuracy === 1);
 
-  document.querySelector("#quiz-passed").hidden = !passed;
-
   const items = mistakes.map(({ english, meaning }) => {
     const item = document.createElement("li");
     const word = document.createElement("strong");
@@ -823,7 +814,7 @@ function updateReviewPractice(records) {
   return { mixed: unitIds.size > 1 ? [...unitIds] : null, unitId: valid[0].unitId, wordIds: valid.map(record => record.wordId) };
 }
 
-const REVIEW_STATUS_INDEX = { pending: "0", all: "1", familiar: "2" };
+const REVIEW_STATUS_INDEX = { pending: "0", familiar: "1" };
 
 function getReviewStatusValue() {
   return reviewStatus.querySelector(":checked")?.value ?? "pending";
@@ -841,16 +832,15 @@ function getFilteredReviewRecords(mistakes) {
 
 function renderReviewList(records) {
   const status = syncReviewSegment();
-  const filtered = records.filter(record => status === "all" || record.familiar === (status === "familiar"));
+  const filtered = records.filter(record => record.familiar === (status === "familiar"));
   filtered.sort((a, b) => b.missCount - a.missCount || Date.parse(b.lastMissedAt) - Date.parse(a.lastMissedAt));
   reviewList.replaceChildren(...filtered.map(createReviewRow));
   reviewEmpty.hidden = filtered.length > 0;
   const emptyMessages = {
     pending: "目前沒有待複習的單字。",
-    all: "目前沒有錯題紀錄。",
     familiar: "目前沒有已熟悉的單字。",
   };
-  reviewEmpty.textContent = records.length === 0 ? emptyMessages.all : emptyMessages[status];
+  reviewEmpty.textContent = records.length === 0 ? "目前沒有錯題紀錄。" : emptyMessages[status];
 }
 
 function renderReviewFromCache() {
@@ -971,12 +961,7 @@ function createUnitRow(unit, count, ready, stats) {
   meta.append(countSpan);
 
   const best = stats.best.get(unit.id);
-  if (best?.passed) {
-    const passTag = document.createElement("span");
-    passTag.className = "status-tag is-pass";
-    passTag.append(checkIcon(), document.createTextNode(`${accuracyFormat.format(best.accuracy)} 已達標`));
-    meta.append(passTag);
-  } else if (best) {
+  if (best) {
     const scoreTag = document.createElement("span");
     scoreTag.className = "status-tag";
     scoreTag.textContent = `最佳 ${accuracyFormat.format(best.accuracy)}`;
