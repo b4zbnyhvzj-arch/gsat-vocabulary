@@ -79,8 +79,9 @@
 
         <div id="mix-panel" class="mix-dock" hidden>
           <div class="mix-dock-inner">
-            <fieldset class="segmented direction">
+            <fieldset class="segmented direction" data-active="0">
               <legend class="visually-hidden">測驗方向</legend>
+              <span class="segmented-thumb" aria-hidden="true"></span>
               <label><input type="radio" name="home-direction" value="zh" checked><span>中選英</span></label>
               <label><input type="radio" name="home-direction" value="en"><span>英選中</span></label>
             </fieldset>
@@ -117,8 +118,9 @@
         </div>
 
         <div class="action-stack detail-cta">
-          <fieldset class="segmented direction">
+          <fieldset class="segmented direction" data-active="0">
             <legend class="visually-hidden">測驗方向</legend>
+            <span class="segmented-thumb" aria-hidden="true"></span>
             <label><input type="radio" name="unit-direction" value="zh" checked><span>中選英</span></label>
             <label><input type="radio" name="unit-direction" value="en"><span>英選中</span></label>
           </fieldset>
@@ -422,7 +424,7 @@
         </div>
 
         <div id="review-content">
-          <fieldset id="review-status" class="segmented review-segmented" data-active="0">
+          <fieldset id="review-status" class="segmented" data-active="0">
             <legend class="visually-hidden">熟悉狀態</legend>
             <span class="segmented-thumb" aria-hidden="true"></span>
             <label><input type="radio" name="review-status" value="pending" checked><span>待複習</span></label>
@@ -434,8 +436,9 @@
             <select id="review-unit" aria-label="篩選單元">
               <option value="">全部單元</option>
             </select>
-            <fieldset class="segmented direction">
+            <fieldset class="segmented direction" data-active="0">
               <legend class="visually-hidden">測驗方向</legend>
+              <span class="segmented-thumb" aria-hidden="true"></span>
               <label><input type="radio" name="review-direction" value="zh" checked><span>中選英</span></label>
               <label><input type="radio" name="review-direction" value="en"><span>英選中</span></label>
             </fieldset>

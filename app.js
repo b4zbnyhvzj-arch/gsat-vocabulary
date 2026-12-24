@@ -387,6 +387,9 @@ try { reverseMode = localStorage.getItem("gsat:direction") === "en"; } catch {}
 const directions = document.querySelectorAll(".direction input");
 function syncDirections() {
   for (const radio of directions) radio.checked = radio.value === (reverseMode ? "en" : "zh");
+  for (const group of document.querySelectorAll(".segmented.direction")) {
+    group.dataset.active = reverseMode ? "1" : "0";
+  }
 }
 syncDirections();
 for (const radio of directions) {
