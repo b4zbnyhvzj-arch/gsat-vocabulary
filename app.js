@@ -1575,7 +1575,7 @@ function setupSync() {
   if (!activeBank) return;
   try {
     aliases=new Map(JSON.parse(localStorage.getItem(aliasKey)||"[]"));
-    clientField.value=localStorage.getItem(clientKey)||"";
+    clientField.value=localStorage.getItem(clientKey)||clientField.defaultValue;
   } catch {}
   const picker=document.querySelector("#snapshot-file");
   document.querySelector("#snapshot").onclick=()=>picker.click();
@@ -1595,7 +1595,7 @@ function setupSync() {
   document.querySelector("#disconnect").onclick=()=>{
     connection++;
     token=null;
-    clientField.value="";
+    clientField.value=clientField.defaultValue;
     localStorage.removeItem(clientKey);
     syncStatus.textContent="已停止自動連線，待傳紀錄保留於本機。";
   };

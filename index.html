@@ -16,7 +16,7 @@
     <main class="shell">
       <header class="page-header">
         <h1>學測單字</h1>
-        <p class="app-version">v0.10.0</p>
+        <p class="app-version">v0.10.1</p>
       </header>
 
       <p id="load-status" class="notice" role="status">正在載入單字資料…</p>
@@ -90,7 +90,7 @@
           <button class="quiz-button" id="snapshot">從檔案載入私人題庫</button><input hidden type="file" id="snapshot-file" accept=".json,application/json">
           <details><summary>授權與紀錄</summary>
             <p>連線後會將這台裝置的待傳作答（含私人題目與選項）傳至指定試算表。僅在信任的裝置啟用。</p>
-            <label>Google OAuth 網頁用戶端 ID <input id="google-id" autocomplete="off"></label>
+            <label>Google OAuth 網頁用戶端 ID <input id="google-id" value="97852976867-ggkg81177m42slqlcgv5ai7i3ols1cg2.apps.googleusercontent.com" autocomplete="off"></label>
             <button class="quiz-button" id="connect">Google 授權並同步</button>
             <button class="quiz-button" id="disconnect">停止自動連線</button>
             <button class="quiz-button" id="export-events">下載逐題紀錄 JSON</button>
