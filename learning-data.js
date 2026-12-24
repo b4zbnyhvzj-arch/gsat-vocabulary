@@ -1,7 +1,7 @@
 import {BANK_STORAGE_KEY, createBankStorage, validateBank} from "./bank.js";
 import {STORAGE_KEY, createStudyStorage} from "./storage.js";
 
-export const APP_VERSION = "0.8.8";
+export const APP_VERSION = "0.10.0";
 export const RESTORE_JOURNAL = "gsat-vocabulary:restore-undo:v1";
 export const RESTORE_REVISION = "gsat-vocabulary:restore-revision:v1";
 const keys = [BANK_STORAGE_KEY, STORAGE_KEY, RESTORE_REVISION];
@@ -66,7 +66,9 @@ export function createLearningData(storage, locks) {
           !Array.isArray(journal.order) || journal.order.length !== 3 ||
           ![0, 1, 2].every(index => journal.order.includes(index))) fail("復原日誌格式無效。");
       for (const i of [...journal.order].reverse()) put(keys[i], journal.before[i]);
+      if (raw().some((value, i) => value !== journal.before[i])) fail("復原原值讀回不符。");
       storage.removeItem(RESTORE_JOURNAL);
+      if (storage.getItem(RESTORE_JOURNAL) !== null) fail("無法清除已復原的日誌。");
     } catch (cause) {
       throw new Error("未完成的還原尚未復原。請保留網站資料，確認儲存可用後重新開啟。", {cause});
     }
@@ -149,11 +151,17 @@ export function createLearningData(storage, locks) {
       // so a partial write can fit back into the space reserved by the journal.
       const order = [0, 1, 2].sort((a, b) =>
         (after[a].length - (before[a]?.length ?? 0)) - (after[b].length - (before[b]?.length ?? 0)));
-      try { storage.setItem(RESTORE_JOURNAL, JSON.stringify({version: 1, before, order})); }
+      const journal = JSON.stringify({version: 1, before, order});
+      try {
+        storage.setItem(RESTORE_JOURNAL, journal);
+        if (storage.getItem(RESTORE_JOURNAL) !== journal) fail("日誌讀回不符。");
+      }
       catch (cause) { throw new Error("無法保存還原日誌，可能是空間不足。原始資料尚未變更。", {cause}); }
       try {
         for (const i of order) put(keys[i], after[i]);
+        if (raw().some((value, i) => value !== after[i])) fail("還原資料讀回不符。");
         storage.removeItem(RESTORE_JOURNAL);
+        if (storage.getItem(RESTORE_JOURNAL) !== null) fail("無法完成還原提交。");
       } catch (error) {
         recover();
         throw new Error("還原寫入失敗，已復原原始資料。", {cause: error});

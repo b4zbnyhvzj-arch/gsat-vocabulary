@@ -139,3 +139,67 @@ export function createQuiz(words, unitId, { random = Math.random, wordIds, quizS
   const questions = shuffled(answers, random).map(answer => createQuestion(answer, pool, random, exclusions));
   return Object.freeze(questions);
 }
+
+export const ADVANCED_QUESTION_TYPE = "authored-cloze:v1";
+
+const blank = "{{blank}}";
+const normalizedText = text => text.normalize("NFKC").toLowerCase().replace(/\s+/g, " ").trim();
+
+export function validateAdvancedExamples(source) {
+  if (source?.schemaVersion !== 1 || !Array.isArray(source.questions)) {
+    throw new Error("已發布例句格式不正確，需使用 schemaVersion 1。");
+  }
+  const isId = id => typeof id === "string" && id.trim() && id === id.trim();
+  const questionIds = new Set();
+  for (const [index, example] of source.questions.entries()) {
+    const { id, unitId, sentence, wordId, distractorIds, choices } = example ?? {};
+    const prefix = "例句第 " + (index + 1) + " 題：";
+    if (!isId(id) || questionIds.has(id)) {
+      throw new Error(prefix + "題目 ID 缺漏或重複。");
+    }
+    questionIds.add(id);
+    if (typeof sentence !== "string" || sentence.split(blank).length !== 2 ||
+        !/[a-z]/i.test(sentence.replace(blank, ""))) {
+      throw new Error(prefix + "請提供英文例句，並以一個 {{blank}} 標記挖空位置。");
+    }
+    if (!isId(unitId) || !isId(wordId) || !Array.isArray(distractorIds) || distractorIds.length !== 3 ||
+        !distractorIds.every(isId) || new Set([wordId, ...distractorIds]).size !== 4) {
+      throw new Error(prefix + "請指定單元 ID 與四個不同的單字 ID。");
+    }
+    if (!Array.isArray(choices) || choices.length !== 4 || choices.some(choice => typeof choice !== "string" || !choice.trim()) ||
+        new Set(choices.map(normalizedText)).size !== 4) throw new Error(prefix + "請提供四個不同的選項文字。");
+  }
+  return source;
+}
+
+export function createAdvancedQuiz(words, unitId, { examples, random = Math.random, quizSettings } = {}) {
+  const source = validateAdvancedExamples(examples);
+  const pool = new Map(words.filter(word => word.unitId === unitId).map(word => [word.id, word]));
+  const exclusions = quizSettings?.excludedPairs ?? [];
+  const settings = quizSettings?.wordSettings ?? {};
+  const questions = [];
+  for (const { id, sentence, wordId, distractorIds, choices } of source.questions.filter(row => row.unitId === unitId)) {
+    const ids = [wordId, ...distractorIds];
+    const selected = ids.map(id => pool.get(id));
+    if (selected.some(word => !word) || exclusions.some(pair => pair.every(id => ids.includes(id)))) continue;
+    const [answer] = selected;
+    const { meaning } = prepareWord(answer, true, Object.hasOwn(settings, wordId) ? settings[wordId] : undefined);
+    const options = shuffled(ids.map((id, index) => Object.freeze({
+      wordId: id, english: choices[index], text: choices[index], isCorrect: index === 0,
+    })), random);
+    questions.push(Object.freeze({ type: ADVANCED_QUESTION_TYPE,
+      questionId: ADVANCED_QUESTION_TYPE + ":" + id, wordId, meaning,
+      prompt: sentence.trim().replace(blank, "＿＿＿"), options: Object.freeze(options) }));
+  }
+  if (!questions.length) throw new Error("此單元目前沒有可使用的已發布例句。");
+  return Object.freeze(shuffled(questions, random));
+}
+
+export function scoreAdvancedAnswer(question, position) {
+  if (question.type !== ADVANCED_QUESTION_TYPE) throw new Error("不支援此進階題型。");
+  if (!Number.isInteger(position) || position < 0 || position >= question.options.length) {
+    throw new RangeError("無效的作答位置。");
+  }
+  const correctPosition = question.options.findIndex(option => option.isCorrect);
+  return { correctPosition, isCorrect: position === correctPosition };
+}

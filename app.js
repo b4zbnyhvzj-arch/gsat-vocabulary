@@ -1,5 +1,9 @@
+import {play,stopSpeech} from "./pronunciation.js";
+import {verifySource,headers,prepareSheets,readSheets,upload,authorize} from "./sheets.js";
+import {pendingCount,saveAttempt,pending as pendingEvents,markSent,historyRows} from "./attempts.js";
 import {isBaseOnlyVerb} from "./verb-lexicon.js";
-import { createQuiz } from "./quiz.js";
+import { ADVANCED_QUESTION_TYPE, createAdvancedQuiz, createQuiz, scoreAdvancedAnswer } from "./quiz.js";
+import {loadOfficialBank, planOfficialImport} from "./official-bank.js";
 import {APP_VERSION, RESTORE_JOURNAL, RESTORE_REVISION, createLearningData, makeLearningBackup, parseLearningBackup} from "./learning-data.js";
 import {
   BANK_SCHEMA_VERSION, DuplicateWordError, mergeBanks, parseBank, validateBank, quizReadyWords,
@@ -36,6 +40,7 @@ const bankStatus = document.querySelector("#bank-status");
 const chooseBank = document.querySelector("#choose-bank");
 const quizError = document.querySelector("#quiz-error");
 const startQuizButton = document.querySelector("#start-quiz");
+const advancedQuizError = document.querySelector("#advanced-quiz-error");
 const unitEditor = document.querySelector("#unit-editor");
 const unitForm = document.querySelector("#unit-form");
 const wordManager = document.querySelector("#word-manager");
@@ -45,7 +50,7 @@ const wordForm = document.querySelector("#word-form");
 const wordAdvanced = document.querySelector("#word-advanced");
 const wordDuplicate = document.querySelector("#word-duplicate");
 const formParts = ["n.", "v.", "vt.", "vi.", "a.", "adj.", "adv.", "pron.", "prep.", "conj.",
-  "interj.", "art.", "det.", "aux.", "phr."];
+  "interj.", "art.", "det.", "aux.", "phr.", "未標示"];
 const verbParts = new Set(["v.", "vt.", "vi."]);
 const questionMeaning = document.querySelector("#question-meaning");
 const progressBar = document.querySelector("#quiz-progress-bar");
@@ -87,6 +92,7 @@ let editor = null;
 let duplicateDraft = null;
 let round = null;
 let lastResultWasReview = false;
+let lastResultWasAdvanced = false;
 const photoScreen = document.querySelector("#photo-import");
 let photoSession;
 
@@ -125,6 +131,8 @@ function showUnitDetail() {
   startQuizButton.disabled = Boolean(message);
   quizError.hidden = !message;
   quizError.textContent = message;
+  advancedQuizError.hidden = true;
+  advancedQuizError.textContent = "";
   showScreen(detail);
   window.scrollTo(0, 0);
   detailTitle.focus();
@@ -146,6 +154,7 @@ function warnOnUnload(event) {
 }
 
 function discardRound() {
+  stopSpeech();
   if (!round) return;
   window.clearTimeout(round.timer);
   window.removeEventListener("beforeunload", warnOnUnload);
@@ -164,45 +173,53 @@ function newRoundId() {
   return Array.from(values, value => value.toString(16).padStart(8, "0")).join("");
 }
 
-async function startQuiz() {
+async function startQuiz(advanced = false) {
   const unitId = selectedUnitId;
   if (unitId === null || round) return;
   try {
+    const examples = advanced ? await loadData("./data/advanced-examples.json").catch(() => null) : undefined;
     const latest = await learning().bankSnapshot(activeBank);
     if (round || selectedUnitId !== unitId || (detail.hidden && resultScreen.hidden)) return;
     requireRevision(latest.token[1]);
     applyBank(latest.bank);
-    launchQuiz(unitId);
+    launchQuiz(unitId, undefined, advanced, examples);
   } catch (error) {
     showRecovery(error.message);
   }
 }
 
-function launchQuiz(unitId, wordIds) {
+function launchQuiz(unitId, wordIds, advanced = false, examples) {
   if (round) return;
   const isReview = wordIds !== undefined;
 
   let questions;
   try {
-    questions = createQuiz(quizReadyWords(activeBank.words), unitId, { wordIds, quizSettings: activeBank.quizSettings });
+    const words = quizReadyWords(activeBank.words);
+    const { quizSettings } = activeBank;
+    if (advanced && examples === null) throw new Error("無法讀取已發布例句，請連網更新後重試。");
+    questions = advanced ? createAdvancedQuiz(words, unitId, { examples, quizSettings }) :
+      createQuiz(words, unitId, { wordIds, quizSettings });
   } catch (error) {
     if (!isReview) showUnitDetail();
-    const target = isReview ? reviewQuizError : quizError;
+    const target = advanced ? advancedQuizError : isReview ? reviewQuizError : quizError;
     target.hidden = false;
     target.textContent = error.message;
     return;
   }
 
   round = {
-    id: newRoundId(),
-    unitId, isReview,
+    id: (advanced ? ADVANCED_QUESTION_TYPE + ":" : "") + newRoundId(),
+    unitId, isReview, advanced,
     questions, index: 0, correctCount: 0, mistakes: [], answer: null, timer: null,
   };
   window.addEventListener("beforeunload", warnOnUnload);
   document.querySelector("#quiz-title").textContent = unitNames.get(unitId);
-  document.querySelector("#quiz-mode").hidden = !isReview;
+  const mode = document.querySelector("#quiz-mode");
+  mode.hidden = !isReview && !advanced;
+  mode.textContent = advanced ? "進階學測型測驗 · 選出最適合空格的單字" : "錯題測驗";
   const unitWords = activeBank.words.filter(word => word.unitId === unitId);
-  document.querySelector("#quiz-coverage").textContent = unitWordCounts(unitWords.length, quizReadyWords(unitWords).length);
+  document.querySelector("#quiz-coverage").textContent = advanced ? `已發布例句 · 共 ${questions.length} 題` :
+    unitWordCounts(unitWords.length, quizReadyWords(unitWords).length);
   progressBar.max = questions.length;
   showScreen(quizScreen);
   showQuestion();
@@ -214,8 +231,11 @@ function showQuestion() {
   const question = questions[index];
   document.querySelector("#question-count").textContent = `第 ${index + 1} 題／共 ${questions.length} 題`;
   progressBar.value = index;
-  document.querySelector("#question-pos").textContent = `詞性 ${question.partOfSpeech}`;
-  questionMeaning.textContent = question.meaning;
+  const part = document.querySelector("#question-pos");
+  part.hidden = currentRound.advanced;
+  part.textContent = currentRound.advanced ? "" : `詞性 ${question.partOfSpeech}`;
+  questionMeaning.textContent = question.prompt ?? question.meaning;
+  questionMeaning.lang = currentRound.advanced ? "en" : "zh-Hant";
   feedback.className = "quiz-feedback";
   feedback.textContent = "";
   nextButton.hidden = true;
@@ -235,6 +255,7 @@ function showQuestion() {
     return button;
   });
   optionList.replaceChildren(...buttons);
+  currentRound.started=performance.now();
   window.scrollTo(0, 0);
   questionMeaning.focus({ preventScroll: true });
 }
@@ -243,22 +264,28 @@ function answerQuestion(currentRound, index, position) {
   if (round !== currentRound || round.index !== index || round.answer !== null) return;
 
   const question = round.questions[index];
-  const correctPosition = question.options.findIndex(option => option.isCorrect);
+  const scoring = currentRound.advanced ? scoreAdvancedAnswer(question, position) : null;
+  const correctPosition = scoring?.correctPosition ?? question.options.findIndex(option => option.isCorrect);
   const correct = question.options[correctPosition];
-  const isCorrect = position === correctPosition;
+  const isCorrect = scoring?.isCorrect ?? position === correctPosition;
   round.answer = isCorrect ? "correct" : "wrong";
   progressBar.value = index + 1;
 
   const buttons = optionList.children;
   for (const button of buttons) button.disabled = true;
   buttons[correctPosition].classList.add("is-correct");
+  const row=[newRoundId(),new Date().toISOString(),Math.round(performance.now()-round.started),
+    round.isReview?"錯題":round.advanced?"進階":"基礎",round.unitId,aliases.get(correct.wordId)??correct.wordId,
+    question.prompt??question.meaning,JSON.stringify(question.options.map(o=>o.text)),
+    position+1,question.options[position].text,correctPosition+1,correct.text,isCorrect,false,correct.wordId];
+  storeChange("逐題紀錄未儲存。",()=>saveAttempt(row)).then(saved=>{if(saved) {showQueue();flushEvents();}});
+  play(correct.text,isCorrect?()=>{
+    if (round===currentRound && round.index===index) advanceQuestion();
+  }:null);
   if (isCorrect) {
     round.correctCount++;
     feedback.classList.add("is-correct");
     feedback.textContent = "答對了！";
-    round.timer = window.setTimeout(() => {
-      if (round === currentRound && round.index === index) advanceQuestion();
-    }, 400);
     return;
   }
 
@@ -274,6 +301,7 @@ function answerQuestion(currentRound, index, position) {
 }
 
 function advanceQuestion() {
+  stopSpeech();
   window.clearTimeout(round.timer);
   round.timer = null;
   round.index++;
@@ -298,16 +326,18 @@ function advanceQuestion() {
 }
 
 function showResults(completed) {
-  const { unitId, isReview, questions, correctCount, mistakes } = completed;
+  const { unitId, isReview, advanced, questions, correctCount, mistakes } = completed;
   const total = questions.length;
   lastResultWasReview = isReview;
-  document.querySelector("#result-title").textContent = isReview ? "錯題測驗完成" : "測驗完成";
+  lastResultWasAdvanced = advanced;
+  document.querySelector("#result-title").textContent = isReview ? "錯題測驗完成" :
+    advanced ? "進階學測型測驗完成" : "測驗完成";
   document.querySelector("#result-unit").textContent = unitNames.get(unitId);
   resultBack.textContent = isReview ? "返回錯題本" : "返回單元";
   document.querySelector("#correct-total").textContent = `${correctCount} / ${total}`;
   document.querySelector("#wrong-total").textContent = mistakes.length;
   document.querySelector("#accuracy").textContent = accuracyFormat.format(correctCount / total);
-  document.querySelector("#quiz-passed").hidden = isReview || correctCount * 100 < total * 96;
+  document.querySelector("#quiz-passed").hidden = isReview || advanced || correctCount * 100 < total * 96;
 
   const items = mistakes.map(({ english, meaning }) => {
     const item = document.createElement("li");
@@ -999,22 +1029,33 @@ function dismissBankPreview() {
   bankPreview.hidden = true;
 }
 
-async function previewBankImport() {
-  const [file] = bankFile.files;
-  bankFile.value = "";
-  if (!file) return;
+function previewBankImport(event) {
+  const input = event.currentTarget;
+  const [file] = input.files;
+  input.value = "";
+  if (file) void previewBankSource(() => file.text(), input.id === "official-bank-file", file.name);
+}
 
+async function previewBankSource(read, officialPurpose, filename = "") {
   dismissBankPreview();
   const sequence = bankReadSequence;
   showBankStatus("正在核對題庫…");
   try {
-    const bank = parseBank(await file.text());
+    const source = await read();
+    const bank = parseBank(source);
     if (sequence !== bankReadSequence) return;
-    mergeBanks(activeBank, bank);
-    pendingBank = bank;
+    const currentOfficial = officialRelease && source === new TextDecoder().decode(officialRelease.bytes);
+    const official = officialPurpose || currentOfficial || /^GSAT-Vocabulary-official-v[\d.]+(?: \(\d+\))?\.json$/i.test(filename);
+    const plan = official ? planOfficialImport(activeBank, bank) : null;
+    if (!plan) mergeBanks(activeBank, bank);
+    pendingBank = { bank, plan, expected:JSON.stringify(activeBank) };
     const units = numberFormat.format(bank.units.length);
     const words = numberFormat.format(bank.words.length);
-    bankPreviewSummary.textContent = `此檔案包含 ${units} 個單元、${words} 個單字。`;
+    const touchesExisting = bank.units.some(unit => activeBank.units.some(local => local.id === unit.id));
+    bankPreviewSummary.textContent = official ?
+      `官方題庫將新增 ${plan.addedUnits} 個單元、${plan.addedWords} 個單字。保留本機 ${plan.keptUnits} 個同 ID 單元、${plan.keptWords} 個同 ID 單字及既有出題設定。` :
+      `此檔案包含 ${units} 個單元、${words} 個單字。${touchesExisting ? "確認私人匯入會依 ID 更新既有單元、單字或出題設定。" : ""}`;
+    document.querySelector("#confirm-bank").disabled = Boolean(plan && !plan.addedUnits && !plan.addedWords);
     showBankStatus("");
     bankPreview.hidden = false;
     bankPreviewSummary.focus();
@@ -1025,13 +1066,14 @@ async function previewBankImport() {
 
 async function confirmBankImport() {
   if (!pendingBank || bankSubmission || round || home.hidden) return;
-  const incoming = pendingBank;
+  const {bank:incoming, plan, expected} = pendingBank;
+  if (plan && !plan.addedWords && !plan.addedUnits) return;
   const pending = bankSubmission = {cancelled:false};
   const button = document.querySelector("#confirm-bank");
   button.disabled = true;
   showBankStatus("等待儲存鎖，可在寫入前取消。");
   try {
-    const saved = await writeBank((storage, bank) => storage.importBank(bank, incoming), pending);
+    const saved = await writeBank((storage, bank) => plan ? storage.commitBatch(bank, expected, plan.candidate) : storage.importBank(bank, incoming), pending);
     if (pending.cancelled) return;
     applyBank(saved);
     dismissBankPreview();
@@ -1048,7 +1090,10 @@ async function confirmBankImport() {
 }
 
 function downloadPrivateJSON(value,filename) {
-  const blob = new Blob([JSON.stringify(value, null, 2) + "\n"], { type: "application/json" });
+  downloadJSONBlob(new Blob([JSON.stringify(value, null, 2) + "\n"], { type: "application/json" }), filename);
+}
+
+function downloadJSONBlob(blob, filename) {
   const url = URL.createObjectURL(blob);
   const download = document.createElement("a");
   download.href = url;
@@ -1062,6 +1107,59 @@ function downloadPrivateJSON(value,filename) {
 function exportBank() {
   if (activeBank) downloadPrivateJSON(activeBank,"GSAT-Vocabulary-private.json");
 }
+
+const officialStatus = document.querySelector("#official-bank-status");
+const officialDownload = document.querySelector("#official-bank-download");
+const officialImport = document.querySelector("#official-bank-import");
+const officialFile = document.querySelector("#official-bank-file");
+const officialRetry = document.querySelector("#official-bank-retry");
+const officialContents = document.querySelector("#official-bank-contents");
+let officialRelease;
+async function showOfficialBank() {
+  officialRetry.hidden = true;
+  officialDownload.disabled = officialImport.disabled = true;
+  officialStatus.textContent = "正在讀取發布資訊…";
+  try {
+    officialRelease = await loadOfficialBank();
+    officialContents.hidden = !officialRelease;
+    if (!officialRelease) {
+      officialStatus.textContent = "目前尚未發布官方題庫。";
+      return;
+    }
+    const {version, bank} = officialRelease;
+    const byUnit = new Map(bank.units.map(unit => [unit.id, []]));
+    for (const word of bank.words) byUnit.get(word.unitId).push(word.english);
+    const sections = bank.units.map(unit => {
+      const section = document.createElement("details");
+      const title = document.createElement("summary");
+      title.textContent = unit.name + " · " + formatWordCount(byUnit.get(unit.id).length);
+      const words = document.createElement("p");
+      words.textContent = byUnit.get(unit.id).join("、");
+      section.append(title, words);
+      return section;
+    });
+    document.querySelector("#official-bank-list").replaceChildren(...sections);
+    officialStatus.textContent = `v${version} · ${bank.units.length} 個單元 · ${formatWordCount(bank.words.length)}`;
+    officialDownload.disabled = officialImport.disabled = false;
+  } catch (error) {
+    officialRelease = null;
+    officialContents.hidden = true;
+    officialRetry.hidden = false;
+    officialStatus.textContent = error.message;
+  }
+}
+officialRetry.addEventListener("click", showOfficialBank);
+officialImport.addEventListener("click", () => {
+  const release = officialRelease;
+  if (release) void previewBankSource(() => new TextDecoder().decode(release.bytes), true);
+});
+document.querySelector("#choose-official-file").addEventListener("click", () => officialFile.click());
+officialFile.addEventListener("change", previewBankImport);
+officialDownload.addEventListener("click", () => {
+  if (!officialRelease) return;
+  const {version, bytes} = officialRelease;
+  downloadJSONBlob(new Blob([bytes], {type:"application/json"}), `GSAT-Vocabulary-official-v${version}.json`);
+});
 
 async function backupLearning() {
   try {
@@ -1101,12 +1199,18 @@ document.querySelector("#storage-rescue").addEventListener("click",async () => {
   try { downloadPrivateJSON(await learning().rescue(),"GSAT-Vocabulary-private-rescue.json"); }
   catch (error) { showRecovery(error.message); }
 });
+function closeRestoreDialog() {
+  restoreDraft = null;
+  restoreRead++;
+  restoreDialog.close();
+}
+
 restoreDialog.addEventListener("cancel", event => {
-  if (restoreBusy) event.preventDefault();
+  event.preventDefault();
+  if (!restoreBusy) closeRestoreDialog();
 });
-restoreDialog.addEventListener("close", () => { restoreDraft = null; restoreRead++; });
 document.querySelector("#restore-cancel").addEventListener("click", () => {
-  if (!restoreBusy) restoreDialog.close();
+  if (!restoreBusy) closeRestoreDialog();
 });
 restoreFile.addEventListener("change", async () => {
   const [file] = restoreFile.files;
@@ -1173,7 +1277,7 @@ restoreApply.addEventListener("click", async () => {
     recoveryPanel.hidden = loadStatus.hidden = true;
     showScreen(home);
     reviewTab.disabled = false;
-    restoreDialog.close();
+    closeRestoreDialog();
     showBankStatus("完整備份已還原。");
   } catch(error) {
     restoreDraft.backupRequested = false;
@@ -1370,10 +1474,11 @@ reviewTab.addEventListener("click", showReview);
 reviewUnit.addEventListener("change", renderReview);
 reviewStatus.addEventListener("change", renderReview);
 reviewStart.addEventListener("click", startReviewQuiz);
-document.querySelector("#start-quiz").addEventListener("click", startQuiz);
+startQuizButton.addEventListener("click", () => startQuiz());
+document.querySelector("#start-advanced-quiz").addEventListener("click", () => startQuiz(true));
 document.querySelector("#retry-quiz").addEventListener("click", () => {
   if (lastResultWasReview) startReviewQuiz();
-  else startQuiz();
+  else startQuiz(lastResultWasAdvanced);
 });
 resultBack.addEventListener("click", () => {
   if (lastResultWasReview) showReview();
@@ -1398,5 +1503,111 @@ window.addEventListener("pagehide", () => {
   }
 });
 document.querySelector(".app-version").textContent = "v" + APP_VERSION;
-start();
+start().then(setupSync);
 prepareOffline();
+showOfficialBank();
+
+const syncStatus=document.querySelector("#sync-status");
+const clientField=document.querySelector("#google-id");
+const clientKey="gsat:sheets-client";
+const aliasKey="gsat:sheets-aliases";
+let token, aliases=new Map(), syncing=false, sending=false, connection=0;
+async function showQueue() {
+  const label=document.querySelector("#queue-status");
+  try {label.textContent="待上傳作答 "+await pendingCount()+" 筆";}
+  catch {label.textContent="無法讀取逐題紀錄，請確認瀏覽器儲存空間。";}
+}
+async function flushEvents() {
+  if (!token || !navigator.onLine || sending) return;
+  sending=true;
+  try {
+    while (token) {
+      const batch=await pendingEvents();
+      if (!batch.length || !token) break;
+      await upload(token,batch.map(e=>e.row));
+      await learning().writeStudy(revision,()=>markSent(batch));
+    }
+  } catch (e) {
+    if (e.message.includes("授權已到期")) token=null;
+    syncStatus.textContent="作答紀錄待重送。"+e.message;
+  } finally {sending=false;showQueue();}
+}
+
+async function synchronize(snapshot=false,login=false) {
+  if (syncing || !activeBank) return;
+  const generation=connection;
+  syncing=true;
+  try {
+    syncStatus.textContent="正在核對題庫…";
+    if (!snapshot && (!token || login)) {
+      const id=clientField.value.trim();
+      const access=await authorize(id);
+      if (generation!==connection) return;
+      token=access;
+      localStorage.setItem(clientKey,id);
+    }
+    if (snapshot) await verifySource(snapshot.sheet);
+    const data=snapshot?snapshot.data:await readSheets(token);
+    if (generation!==connection) return;
+    if (round || home.hidden || editor || pendingBank) throw Error("請回首頁再同步，測驗內容已保留。");
+    const baselineKey="gsat:sheets-imported";
+    const baseline=new Map(JSON.parse(localStorage.getItem(baselineKey)||"[]"));
+    const result=prepareSheets(activeBank,data,baseline);
+    const expected=JSON.stringify(activeBank);
+    if (JSON.stringify(result.bank)!==expected) {
+      const saved=await writeBank((storage,bank)=>storage.commitBatch(bank,expected,result.bank),{});
+      applyBank(saved);
+    }
+    if (snapshot) localStorage.setItem("gsat:sheet",snapshot.sheet);
+    aliases=result.aliases;
+    localStorage.setItem(aliasKey,JSON.stringify([...aliases]));
+    localStorage.setItem(baselineKey,JSON.stringify([...result.imported]));
+    syncStatus.textContent=(snapshot?"私人快照":"Google 題庫")+"已核對 "+aliases.size+" 筆。";
+  } catch(e) {
+    syncStatus.textContent=e.message;
+    if (e.message.includes("授權已到期")) token=null;
+  } finally {
+    syncing=false;
+    if (!snapshot) await flushEvents();
+  }
+}
+function setupSync() {
+  if (!activeBank) return;
+  try {
+    aliases=new Map(JSON.parse(localStorage.getItem(aliasKey)||"[]"));
+    clientField.value=localStorage.getItem(clientKey)||"";
+  } catch {}
+  const picker=document.querySelector("#snapshot-file");
+  document.querySelector("#snapshot").onclick=()=>picker.click();
+  picker.onchange=async()=>{
+    const file=picker.files[0];
+    picker.value="";
+    if (!file) return;
+    try {
+      if (file.size>5000000) throw Error();
+      const snapshot=JSON.parse(await file.text());
+      if (!snapshot?.sheet || !Array.isArray(snapshot.data)) throw Error();
+      await synchronize(snapshot);
+    } catch {syncStatus.textContent="請選取 GSAT-984.json 私人題庫檔。";}
+  };
+  document.querySelector("#sync-now").onclick=()=>synchronize();
+  document.querySelector("#connect").onclick=()=>synchronize(false,true);
+  document.querySelector("#disconnect").onclick=()=>{
+    connection++;
+    token=null;
+    clientField.value="";
+    localStorage.removeItem(clientKey);
+    syncStatus.textContent="已停止自動連線，待傳紀錄保留於本機。";
+  };
+  document.querySelector("#export-events").onclick=async()=>{
+    try {
+      const rows=await historyRows();
+      downloadJSONBlob(new Blob([JSON.stringify({headers,rows})],{type:"application/json"}),"GSAT-attempts.json");
+    } catch(e) { syncStatus.textContent=e.message; }
+  };
+  showQueue();
+  const resume=()=>{if (navigator.onLine && (token || localStorage.getItem(clientKey))) synchronize();};
+  window.setInterval(()=>{if (!document.hidden && token) flushEvents();},60000);
+  window.addEventListener("online",resume);
+  resume();
+}

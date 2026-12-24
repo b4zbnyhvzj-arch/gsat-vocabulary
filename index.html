@@ -16,7 +16,7 @@
     <main class="shell">
       <header class="page-header">
         <h1>學測單字</h1>
-        <p class="app-version">v0.8.8</p>
+        <p class="app-version">v0.10.0</p>
       </header>
 
       <p id="load-status" class="notice" role="status">正在載入單字資料…</p>
@@ -82,6 +82,32 @@
           </div>
         </section>
 
+        <section class="bank-panel" aria-labelledby="google-title">
+          <h2 id="google-title">Google Sheets 題庫</h2>
+          <p id="sync-status" role="status">未連線，可使用本機題庫。逐題紀錄另存於本機。</p>
+          <p id="queue-status" role="status"></p>
+          <button class="quiz-button" id="sync-now">同步題庫與作答紀錄</button>
+          <button class="quiz-button" id="snapshot">從檔案載入私人題庫</button><input hidden type="file" id="snapshot-file" accept=".json,application/json">
+          <details><summary>授權與紀錄</summary>
+            <p>連線後會將這台裝置的待傳作答（含私人題目與選項）傳至指定試算表。僅在信任的裝置啟用。</p>
+            <label>Google OAuth 網頁用戶端 ID <input id="google-id" autocomplete="off"></label>
+            <button class="quiz-button" id="connect">Google 授權並同步</button>
+            <button class="quiz-button" id="disconnect">停止自動連線</button>
+            <button class="quiz-button" id="export-events">下載逐題紀錄 JSON</button>
+          </details>
+        </section>
+        <section class="bank-panel" aria-labelledby="official-bank-title">
+          <h2 id="official-bank-title">官方單字庫</h2>
+          <p id="official-bank-status" role="status">正在讀取發布資訊…</p>
+          <details id="official-bank-contents" hidden><summary>查看單元與單字</summary><div id="official-bank-list"></div></details>
+          <div class="bank-actions">
+            <button id="official-bank-import" type="button" class="quiz-button" disabled>匯入至我的題庫</button>
+            <button id="choose-official-file" type="button" class="quiz-button">選取已下載的官方題庫</button>
+            <input id="official-bank-file" type="file" accept=".json,application/json" hidden>
+            <button id="official-bank-download" type="button" class="quiz-button" disabled>下載官方題庫 JSON</button>
+            <button id="official-bank-retry" type="button" class="quiz-button" hidden>重試讀取</button>
+          </div>
+        </section>
         <div class="app-update">
           <button id="check-update" type="button" class="quiz-button">檢查更新</button>
           <p id="update-status" role="status"></p>
@@ -180,6 +206,8 @@
           </div>
           <button id="start-quiz" type="button" class="quiz-button quiz-button-primary">開始基礎測驗</button>
           <p id="quiz-error" class="quiz-error" role="alert" hidden></p>
+          <button id="start-advanced-quiz" type="button" class="quiz-button">開始進階學測型測驗</button>
+          <p id="advanced-quiz-error" class="quiz-error" role="alert" hidden></p>
         </div>
       </section>
 
@@ -307,6 +335,12 @@
 
         <div id="quiz-options" class="quiz-options" role="group" aria-labelledby="question-meaning"></div>
         <p id="quiz-feedback" class="quiz-feedback" role="status"></p>
+        <div class="speech-controls">
+          <label><input type="checkbox" id="auto-speech" checked> 自動發音</label>
+          <label>語速 <select id="speech-rate"><option value="0.75">0.75×</option><option value="1" selected>1×</option><option value="1.25">1.25×</option></select></label>
+          <button class="quiz-button" id="replay" disabled>重播</button>
+          <small id="speech-status" role="status"></small>
+        </div>
         <button id="next-question" type="button" class="quiz-button quiz-button-primary" hidden>下一題</button>
       </section>
 

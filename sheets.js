@@ -1,0 +1,126 @@
+import {validateBank} from "./bank.js";
+
+const endpoint = "https://sheets.googleapis.com/v4/spreadsheets/";
+export const headers = ["事件 ID","作答時間 UTC","耗時毫秒","測驗模式","單元 ID","單字 ID","題目","選項 JSON","選取序號","作答","正解序號","正確答案","答對","使用提示","本機單字 ID"];
+const check = condition => { if (!condition) throw Error("試算表欄位、ID 或筆數不符，已停止同步。"); };
+const key = (book, unit) => JSON.stringify([book, unit]);
+const normal = s => s.trim().toLowerCase();
+
+export function prepareSheets(bank, [index, rows, legacy], baseline=new Map()) {
+  const next = structuredClone(bank);
+  const imported=new Map();
+  const old = new Map(legacy.map(([english, forms, id]) => [id, {english, forms}]));
+  const units = new Map(), ids = new Set(), aliases = new Map();
+  const existing = new Map(bank.words.map(w => [w.id,w]));
+  for (const [book, label, count] of index) {
+    if (book === "合計" || book === "操作規則" || !book) continue;
+    check(label && Number.isInteger(+count) && !units.has(key(book,label)));
+    const name = book+" "+label;
+    const id = "gsheet-"+encodeURIComponent(name);
+    let unit = next.units.find(u => u.id===id || u.name===name || (u.textbook===book && u.name===label));
+    if (!unit && +count) {
+      unit = {id,name,textbook:book};
+      next.units.push(unit);
+    }
+    units.set(key(book,label), {unit,left:+count});
+  }
+  for (const [id,book,label,english,meaning,raw,kind,,,oldId] of rows) {
+    const group = units.get(key(book,label));
+    check(id && !ids.has(id) && english && meaning && group?.unit && group.left-- > 0);
+    ids.add(id);
+    const unitId = group.unit.id;
+    if (oldId) check(old.get(oldId)?.english === english);
+    const forms = raw || old.get(oldId)?.forms || "";
+    const prior = existing.get(id) || (oldId && existing.get(oldId)) ||
+      bank.words.find(w => w.unitId===unitId && normal(w.english)===normal(english));
+    if (prior) {
+      check(prior.unitId===unitId && normal(prior.english)===normal(english) && !aliases.has(prior.id));
+      aliases.set(prior.id,id);
+      // Only refresh unedited imports. Local edits and quiz settings win.
+      if (prior.id!==id || baseline.get(id)!==JSON.stringify(prior) || prior.source.material !== "Sheets "+id || prior.verificationStatus!=="unverified" ||
+          prior.senses || Object.hasOwn(bank.quizSettings.wordSettings,prior.id)) continue;
+    }
+    const triple = forms.split(/[；：]/).at(-1).split(/\s+\/\s+/);
+    const verb = triple.length===3 && triple[0]===english;
+    const partOfSpeech = verb || forms.includes("通常用原形") ? "v." :
+      kind==="片語" ? "phr." : /^(n\.|名詞)/.test(forms) ? "n." :
+      /^(adj\.|形容詞)/.test(forms) ? "adj." : forms==="副詞" ? "adv." :
+      forms==="介系詞" ? "prep." : "未標示";
+    const word = {id,unitId,english,chineseMeanings:[meaning],partOfSpeech,
+      source:{material:"Sheets "+id,page:forms||null},verificationStatus:"unverified"};
+    if (verb) word.verbForms={base:english,past:triple[1],pastParticiple:triple[2]};
+    imported.set(id,JSON.stringify(word));
+    if (prior) next.words[next.words.findIndex(w=>w.id===id)] = word;
+    else next.words.push(word);
+    aliases.set(id,id);
+  }
+  check(ids.size && [...units.values()].every(g=>g.left===0));
+  return {bank:validateBank(next), aliases, imported};
+}
+
+export async function request(token, path, body) {
+  const id=localStorage.getItem("gsat:sheet");
+  if (!id) throw Error("請先從檔案載入私人題庫。");
+  await verifySource(id);
+  const response = await fetch(endpoint+id+path,{headers:{Authorization:"Bearer "+token,
+    "Content-Type":"application/json"},method:body?"POST":"GET",redirect:"error",
+    cache:"no-store",signal:AbortSignal.timeout(20000),body:body && JSON.stringify(body)});
+  if (!response.ok) throw Error(response.status===401?"Google 授權已到期，請重新登入。":"Google 同步失敗 "+response.status);
+  return response.json();
+}
+
+async function ranges(token, names) {
+  const query = new URLSearchParams();
+  for (const name of names) query.append("ranges",name);
+  return (await request(token,"/values:batchGet?"+query)).valueRanges.map(r=>r.values||[]);
+}
+export async function readSheets(token) {
+  const [[a,...index],[b,...rows], [c,...legacy]] = await ranges(token,
+    ["'單元索引'!A:D","'單字總表'!A:J","'英文單字庫'!B6:M"]);
+  check(a[0]==="教材類別" && b[0]==="單字 ID" && b[9]==="舊紀錄 ID" && c[11]==="題目 ID");
+  return [index,rows,legacy.map(r=>[r[0],r[2],r[11]])];
+}
+
+// A unique named range and its row are committed atomically. A concurrent
+// retry cannot append the same UUID even if the first response was lost.
+export async function upload(token, events) {
+  if (!events.length) return;
+  const [[header],ids] = await ranges(token,["'作答紀錄'!A1:O1","'作答紀錄'!A2:A"]);
+  check(JSON.stringify(header)===JSON.stringify(headers));
+  const known = new Set(ids.map(row=>row[0]));
+  const requests=[];
+  for (const event of events) {
+    if (known.has(event[0])) continue;
+    known.add(event[0]);
+    requests.push({addNamedRange:{namedRange:{name:"evt_"+event[0].replaceAll("-","_"),
+      range:{sheetId:21002503,startRowIndex:0,endRowIndex:1,startColumnIndex:0,endColumnIndex:1}}}});
+    requests.push({appendCells:{sheetId:21002503,fields:"userEnteredValue",rows:[{
+      values:event.map(value=>({userEnteredValue:{[typeof value==="boolean"?"boolValue":typeof value==="number"?"numberValue":"stringValue"]:value}}))
+    }]}});
+  }
+  if (requests.length) await request(token,":batchUpdate",{requests});
+}
+
+export function authorize(clientId) {
+  checkClient(clientId);
+  return new Promise((resolve,reject)=>{
+    const start=()=>google.accounts.oauth2.initTokenClient({client_id:clientId,
+      scope:"https://www.googleapis.com/auth/spreadsheets",include_granted_scopes:false,
+      callback:r=>r.access_token?resolve(r.access_token):reject(Error("未取得 Google 授權。")),
+      error_callback:()=>reject(Error("請允許登入視窗並重試。"))}).requestAccessToken();
+    if (globalThis.google?.accounts) return start();
+    const script=document.createElement("script");
+    script.src="https://accounts.google.com/gsi/client";
+    script.onload=()=>{try {start();} catch(e){reject(e);}};
+    script.onerror=()=>reject(Error("無法載入 Google 登入服務。"));
+    document.head.append(script);
+  });
+}
+function checkClient(id) {
+  if (!/^\d+-[a-z0-9_-]+\.apps\.googleusercontent\.com$/i.test(id)) throw Error("請先設定 Google OAuth 網頁用戶端 ID。");
+}
+
+export async function verifySource(id) {
+  const bytes=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(id));
+  if (Array.from(new Uint8Array(bytes),n=>n.toString(16).padStart(2,"0")).join("")!=="7f3aa9f3ffd82b0a4ffac45b3548cb32c216bdb0b1f840f7c6ccd7d71cf7c3bb") throw Error("請選取正確的私人題庫檔。");
+}

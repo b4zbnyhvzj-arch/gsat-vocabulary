@@ -5,7 +5,7 @@ export const BANK_STORAGE_KEY = "gsat-vocabulary:bank:v1";
 
 const verbParts = new Set(["v.", "vt.", "vi."]);
 const partsOfSpeech = new Set([
-  ...verbParts, "n.", "a.", "adj.", "adv.", "pron.", "prep.", "conj.", "interj.", "art.", "det.", "aux.", "phr.",
+  ...verbParts, "n.", "a.", "adj.", "adv.", "pron.", "prep.", "conj.", "interj.", "art.", "det.", "aux.", "phr.", "未標示",
 ]);
 const unitFields = ["name", "textbook", "level", "unitNumber", "expectedWordCount"];
 const wordFields = ["english", "chineseMeanings", "partOfSpeech", "source", "verificationStatus", "verbForms", "senses", "pendingVerbForms"];
