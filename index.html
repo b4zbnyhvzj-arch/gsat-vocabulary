@@ -3,8 +3,11 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-    <meta name="theme-color" content="#f4f5f8">
+    <meta name="color-scheme" content="light dark">
+    <meta name="theme-color" content="#f2f2f7" media="(prefers-color-scheme: light)">
+    <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
     <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="default">
     <title>學測單字</title>
     <link rel="manifest" href="./manifest.webmanifest">
     <link rel="icon" href="./icons/icon-192.png" type="image/png">
@@ -14,451 +17,639 @@
   </head>
   <body>
     <main class="shell">
-      <header class="page-header">
-        <h1>學測單字</h1>
-        <p class="app-version">v0.13.2</p>
-      </header>
+      <p id="load-status" class="status-banner" role="status">正在載入單字資料…</p>
+      <p id="storage-warning" class="status-banner is-warning" role="alert" hidden></p>
 
-      <p id="load-status" class="notice" role="status">正在載入單字資料…</p>
-      <p id="storage-warning" class="notice storage-warning" role="alert" hidden></p>
-
-      <section id="storage-recovery" class="bank-panel" aria-label="資料救援" hidden>
-        <p id="storage-recovery-status" role="status"></p>
-        <button id="storage-rescue" type="button" class="quiz-button">下載私人原值</button>
-        <button id="storage-restore" type="button" class="quiz-button">選取有效備份復原</button>
-        <button id="storage-reload" type="button" class="quiz-button">重新開啟 App</button>
+      <section id="storage-recovery" class="group-section recovery-section" aria-label="資料救援" hidden>
+        <p class="group-header">資料救援</p>
+        <div class="group-list recovery-box">
+          <p id="storage-recovery-status" class="recovery-message" role="status"></p>
+          <div class="action-stack">
+            <button id="storage-rescue" type="button" class="btn">下載私人原值</button>
+            <button id="storage-restore" type="button" class="btn">選取有效備份復原</button>
+            <button id="storage-reload" type="button" class="btn btn-primary">重新開啟 App</button>
+          </div>
+        </div>
       </section>
+
       <input id="restore-file" type="file" accept=".json,application/json" hidden>
-      <dialog id="restore-dialog" aria-labelledby="restore-title">
-        <section class="bank-panel">
+      <input id="bank-file" type="file" accept=".json,application/json" hidden>
+      <input id="snapshot-file" type="file" accept=".json,application/json" hidden>
+
+      <dialog id="restore-dialog" class="sheet-dialog" aria-labelledby="restore-title">
+        <div class="sheet-body">
           <h2 id="restore-title">還原完整備份</h2>
-          <p>確認後會以備份取代目前的題庫及學習紀錄。備份日期之後新增的資料可能被取代。</p>
-          <p id="restore-current"></p>
-          <p id="restore-incoming"></p>
-          <p>請先存妥下載檔，並關閉同一網站所有舊版頁面。</p>
-          <label id="restore-orphan-note" hidden><input id="restore-orphans" type="checkbox"> 同意原樣保留無對應的歷史紀錄</label>
-          <p id="restore-status" role="status"></p>
-          <div class="bank-actions">
-            <button id="restore-backup" type="button" class="quiz-button">先備份目前資料</button>
-            <button id="restore-apply" type="button" class="quiz-button quiz-button-primary" disabled>確認取代並還原</button>
-            <button id="restore-cancel" type="button" class="quiz-button">取消</button>
+          <p class="sheet-desc">確認後會以備份取代目前的題庫及學習紀錄。備份日期之後新增的資料可能被取代。</p>
+          <div class="sheet-info">
+            <p id="restore-current"></p>
+            <p id="restore-incoming"></p>
           </div>
-        </section>
+          <p class="sheet-desc">請先存妥下載檔，並關閉同一網站所有舊版頁面。</p>
+          <label id="restore-orphan-note" class="check-row" hidden>
+            <input id="restore-orphans" type="checkbox">
+            <span>同意原樣保留無對應的歷史紀錄</span>
+          </label>
+          <p id="restore-status" class="footnote" role="status"></p>
+          <div class="action-stack">
+            <button id="restore-backup" type="button" class="btn">先備份目前資料</button>
+            <button id="restore-apply" type="button" class="btn btn-destructive" disabled>確認取代並還原</button>
+            <button id="restore-cancel" type="button" class="btn btn-plain">取消</button>
+          </div>
+        </div>
       </dialog>
-      <div id="home" hidden>
-        <p id="offline-status" class="offline-status" role="status" hidden></p>
-        <dl class="summary home-summary">
-          <div>
-            <dt>收錄單字</dt>
-            <dd id="word-total"></dd>
-          </div>
-          <div>
-            <dt>可出題單字</dt>
-            <dd id="quiz-word-total"></dd>
-          </div>
-          <div>
-            <dt>可練習單元</dt>
-            <dd id="unit-total"></dd>
-          </div>
-        </dl>
 
-        <section class="bank-panel" aria-label="私人題庫">
-          <div class="bank-actions">
-            <button id="choose-bank" type="button" class="quiz-button quiz-button-primary">匯入題庫</button>
-            <button id="open-photo-import" type="button" class="quiz-button quiz-button-primary">拍照匯入單字</button>
-            <button id="backup-learning" type="button" class="quiz-button">備份題庫與學習紀錄</button>
-            <button id="choose-restore" type="button" class="quiz-button">還原完整備份</button>
-            <button id="export-bank" type="button" class="quiz-button">匯出私人題庫</button>
-          </div>
-          <input id="bank-file" type="file" accept=".json,application/json" hidden>
-          <p id="bank-status" role="status" hidden></p>
-          <div id="bank-preview" class="bank-preview" hidden>
-            <p id="bank-preview-summary" tabindex="-1"></p>
-            <p>確認後會依 ID 合併到這部裝置，並保留原有單字及錯題紀錄。</p>
-            <div class="bank-actions">
-              <button id="confirm-bank" type="button" class="quiz-button quiz-button-primary">確認匯入</button>
-              <button id="cancel-bank" type="button" class="quiz-button">取消</button>
-            </div>
-          </div>
-        </section>
-
-        <section class="bank-panel" aria-labelledby="google-title">
-          <h2 id="google-title">Google Sheets 題庫</h2>
-          <p id="sync-status" role="status">未連線，可使用本機題庫。逐題紀錄另存於本機。</p>
-          <p id="upload-status" role="status" hidden></p>
-          <p id="queue-status" role="status"></p>
-          <p class="management-note" id="auto-state">首次連結後會記住此裝置，開啟時更新題庫並上傳待傳作答。僅限私人裝置使用。</p>
-          <div id="pair-panel" hidden>
-            <label for="pair-source">首次使用此裝置，請貼上試算表 ID 或私人連結</label>
-            <input id="pair-source" style="box-sizing:border-box;width:100%;padding:.6rem;font-size:16px" autocapitalize="none" spellcheck="false" autocomplete="off">
-            <button class="quiz-button" type="button" id="pair-save">連結題庫</button>
-          </div>
-          <button class="quiz-button" id="sync-now">連結並自動同步</button>
-          <button class="quiz-button" id="snapshot">從檔案載入私人題庫</button><input hidden type="file" id="snapshot-file" accept=".json,application/json">
-          <details><summary>授權與紀錄</summary>
-            <p>連線後會將這台裝置的待傳作答（含私人題目與選項）傳至指定試算表。僅在信任的裝置啟用。</p>
-            <label>Google OAuth 網頁用戶端 ID <input id="google-id" value="97852976867-ggkg81177m42slqlcgv5ai7i3ols1cg2.apps.googleusercontent.com" autocomplete="off"></label>
-            <button class="quiz-button" id="connect">Google 授權並啟用自動同步</button>
-            <button class="quiz-button" id="disconnect">停止同步並撤銷此裝置</button>
-            <button class="quiz-button" id="export-events">下載逐題紀錄 JSON</button>
-          </details>
-        </section>
-        <section class="bank-panel" aria-labelledby="official-bank-title">
-          <h2 id="official-bank-title">官方單字庫</h2>
-          <p id="official-bank-status" role="status">正在讀取發布資訊…</p>
-          <details id="official-bank-contents" hidden><summary>查看單元與單字</summary><div id="official-bank-list"></div></details>
-          <div class="bank-actions">
-            <button id="official-bank-import" type="button" class="quiz-button" disabled>匯入至我的題庫</button>
-            <button id="choose-official-file" type="button" class="quiz-button">選取已下載的官方題庫</button>
-            <input id="official-bank-file" type="file" accept=".json,application/json" hidden>
-            <button id="official-bank-download" type="button" class="quiz-button" disabled>下載官方題庫 JSON</button>
-            <button id="official-bank-retry" type="button" class="quiz-button" hidden>重試讀取</button>
-          </div>
-        </section>
-        <div class="app-update">
-          <button id="check-update" type="button" class="quiz-button">檢查更新</button>
-          <p id="update-status" role="status"></p>
+      <!-- 首頁：直接呈現單元列表 -->
+      <section id="home" aria-label="單元列表" hidden>
+        <div class="home-toolbar">
+          <p id="home-summary" class="home-summary-line"></p>
+          <button id="mix-toggle" type="button" class="toolbar-action" hidden>選取</button>
         </div>
 
-        <section class="catalog" aria-labelledby="catalog-title">
-          <div class="management-heading">
-            <h2 id="catalog-title">單元</h2>
-            <button id="add-unit" type="button" class="quiz-button">新增單元</button>
-          </div>
-          <p id="empty-bank" class="notice" hidden>目前沒有單元。可以新增單元或匯入私人題庫。</p>
-          <div id="mix-panel" hidden>
-            <fieldset class="review-status direction">
-              <legend class="review-visually-hidden">測驗方向</legend>
+        <div id="empty-bank" class="empty-state" hidden>
+          <svg class="empty-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path>
+            <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path>
+          </svg>
+          <p class="empty-title">尚無單字單元</p>
+          <p class="empty-desc">請前往設定新增單元、匯入題庫或同步 Google 試算表。</p>
+          <button id="empty-go-settings" type="button" class="btn btn-primary">前往設定</button>
+        </div>
+
+        <div id="unit-groups"></div>
+
+        <div id="mix-panel" class="mix-dock" hidden>
+          <div class="mix-dock-inner">
+            <fieldset class="segmented direction">
+              <legend class="visually-hidden">測驗方向</legend>
               <label><input type="radio" name="home-direction" value="zh" checked><span>中選英</span></label>
               <label><input type="radio" name="home-direction" value="en"><span>英選中</span></label>
             </fieldset>
-            <div class="mix-line">
-              <span id="mix-count" role="status"></span>
-              <button id="mix-all" type="button">全選</button>
-              <button id="mix-clear" type="button">清除勾選</button>
+            <div class="mix-meta-row">
+              <span id="mix-count" class="mix-count" role="status"></span>
+              <div class="mix-links">
+                <button id="mix-all" type="button" class="text-btn">全選</button>
+                <button id="mix-clear" type="button" class="text-btn">清除</button>
+              </div>
             </div>
-            <label class="quick-mode"><input type="checkbox" id="quick-mute"> 靜音快答（答對立即換題）</label>
-            <button id="mix-start" type="button" class="quiz-button quiz-button-primary" disabled>開始測驗</button>
-            <p id="mix-error" role="alert" hidden></p>
-          </div>
-          <div id="unit-groups"></div>
-        </section>
-      </div>
-
-      <section id="photo-import" aria-labelledby="photo-title" hidden>
-        <button id="photo-back" type="button" class="back-button">返回單元</button>
-        <div class="management-card photo-panel">
-          <h2 id="photo-title" tabindex="-1">拍照匯入單字</h2>
-          <p>照片在這部裝置處理。完成核對後才會寫入題庫。</p>
-          <label>目標單元 <select id="photo-target"></select></label>
-          <div id="photo-new-unit"><label>新單元名稱 <input id="photo-unit"></label></div>
-          <div class="photo-pickers">
-            <label class="quiz-button">拍照<input id="photo-camera" type="file" accept="image/*" capture="environment"></label>
-            <label class="quiz-button">選取照片並辨識<input id="photo-album" type="file" accept="image/*" multiple></label>
-          </div>
-          <label>辨識尺寸 <select id="photo-resolution"><option value="2048">2048 px</option><option value="1600">1600 px（低記憶體）</option></select></label>
-          <div class="management-actions">
-            <button id="photo-download" type="button" class="quiz-button">下載離線模型</button>
-            <button id="photo-run" type="button" class="quiz-button quiz-button-primary" disabled>開始辨識</button>
-            <button id="photo-retry" type="button" class="quiz-button" disabled>重試失敗／停止頁面</button>
-            <button id="photo-stop" type="button" class="quiz-button" disabled>停止處理</button>
-          </div>
-          <p id="photo-model-status" role="status"></p>
-          <progress id="photo-progress" value="0" max="1" aria-label="照片處理進度"></progress>
-          <p id="photo-progress-text"></p>
-          <p id="photo-status" role="alert"></p>
-          <div class="management-actions">
-            <button id="photo-new-batch" type="button" class="quiz-button">開始下一批</button>
-            <button id="photo-diagnostics" type="button" class="quiz-button">匯出 OCR 診斷報告</button>
-          </div>
-          <ol id="photo-pages"></ol>
-        </div>
-        <div class="management-card photo-panel">
-          <h2>預覽詞條</h2>
-          <p id="photo-counts" role="status"></p>
-          <div class="management-actions">
-            <button id="photo-select-all" type="button" class="quiz-button" disabled>全選可匯入詞條</button>
-            <button id="photo-clear-selection" type="button" class="quiz-button" disabled>取消全選</button>
-          </div>
-          <div id="photo-page-review" hidden>
-            <h3 id="photo-page-title" tabindex="-1"></h3>
-            <p id="photo-page-mode"></p>
-            <label>本頁預期主單字（選填） <input id="photo-expected" type="number" min="1" max="300"></label>
-            <p id="photo-page-comparison" role="status"></p>
-            <details id="photo-old-result" hidden><summary>上次結果與人工修正</summary><ul id="photo-old-words"></ul></details>
-            <label>本頁教材頁碼 <input id="photo-page-label"></label>
-            <details id="photo-view">
-              <summary>原圖對照</summary>
-              <div class="photo-original"><img id="photo-image" alt="本頁教材照片"><svg id="photo-mark" aria-hidden="true"></svg></div>
-              <p id="photo-raw"></p>
-            </details>
-            <details><summary>調整要收錄的主單字</summary><div id="photo-heads"></div></details>
-            <label>人工補入漏辨單字 <input id="photo-manual-word" lang="en" autocapitalize="off"></label>
-            <button id="photo-add-word" type="button" class="quiz-button">補入單字</button>
-            <div id="photo-entries"></div>
-          </div>
-        </div>
-        <div class="management-card photo-panel">
-          <h2>批次匯入</h2>
-          <div id="photo-duplicates" hidden>
-            <label>重複詞條（整批）
-              <select id="photo-duplicate-policy">
-                <option value="keep">保留既有資料</option>
-                <option value="merge">合併新舊詞義</option>
-                <option value="replace">使用新辨識結果更新</option>
-              </select>
+            <label class="switch-row">
+              <span>靜音快答（答對立即換題）</span>
+              <input type="checkbox" id="quick-mute" class="ios-switch">
             </label>
-            <p id="photo-duplicate-warning" hidden></p>
-            <details id="photo-duplicate-diff"><summary>查看新舊詞義差異</summary><div id="photo-duplicate-rows"></div></details>
+            <button id="mix-start" type="button" class="btn btn-primary btn-block" disabled>開始測驗</button>
+            <p id="mix-error" class="form-error" role="alert" hidden></p>
           </div>
-          <p id="photo-import-count" role="alert"></p>
-          <p id="photo-quiz-note" role="status"></p>
-          <button id="photo-commit" type="button" class="quiz-button quiz-button-primary" hidden>匯入已選詞條</button>
         </div>
       </section>
 
-      <section id="unit-detail" class="detail" aria-labelledby="detail-title" hidden>
-        <button id="back-button" type="button" class="back-button">返回單元</button>
-        <div class="detail-card">
-          <h2 id="detail-title" tabindex="-1"></h2>
-          <p id="detail-count"></p>
-          <div class="management-actions detail-actions">
-            <button id="edit-unit" type="button" class="quiz-button">編輯單元</button>
-            <button id="manage-words" type="button" class="quiz-button">管理單字</button>
+      <!-- 單元詳情 -->
+      <section id="unit-detail" aria-labelledby="detail-title" hidden>
+        <div class="nav-bar">
+          <button id="back-button" type="button" class="nav-back">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"></path></svg>
+            <span>單元</span>
+          </button>
+        </div>
+
+        <div class="detail-hero">
+          <h1 id="detail-title" class="page-title" tabindex="-1"></h1>
+          <p id="detail-count" class="detail-subtitle"></p>
+          <div id="detail-progress" class="detail-progress-line" hidden></div>
+        </div>
+
+        <div class="action-stack detail-cta">
+          <fieldset class="segmented direction">
+            <legend class="visually-hidden">測驗方向</legend>
+            <label><input type="radio" name="unit-direction" value="zh" checked><span>中選英</span></label>
+            <label><input type="radio" name="unit-direction" value="en"><span>英選中</span></label>
+          </fieldset>
+          <button id="start-quiz" type="button" class="btn btn-primary btn-lg">開始基礎測驗</button>
+          <p id="quiz-error" class="form-error" role="alert" hidden></p>
+          <button id="start-advanced-quiz" type="button" class="btn btn-lg">開始進階學測型測驗</button>
+          <p id="advanced-quiz-error" class="form-error" role="alert" hidden></p>
+        </div>
+
+        <div class="group-section">
+          <p class="group-header">管理此單元</p>
+          <div class="group-list">
+            <button id="manage-words" type="button" class="list-row list-row-button">
+              <span class="row-label">管理單字</span>
+              <span id="detail-word-badge" class="row-value"></span>
+              <svg class="row-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18l6-6-6-6"></path></svg>
+            </button>
+            <button id="edit-unit" type="button" class="list-row list-row-button">
+              <span class="row-label">編輯單元資訊</span>
+              <svg class="row-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18l6-6-6-6"></path></svg>
+            </button>
           </div>
-          <fieldset class="review-status direction">
-              <legend class="review-visually-hidden">測驗方向</legend>
-              <label><input type="radio" name="unit-direction" value="zh" checked><span>中選英</span></label>
-              <label><input type="radio" name="unit-direction" value="en"><span>英選中</span></label>
-            </fieldset>
-            <button id="start-quiz" type="button" class="quiz-button quiz-button-primary">開始基礎測驗</button>
-          <p id="quiz-error" class="quiz-error" role="alert" hidden></p>
-          <button id="start-advanced-quiz" type="button" class="quiz-button">開始進階學測型測驗</button>
-          <p id="advanced-quiz-error" class="quiz-error" role="alert" hidden></p>
         </div>
       </section>
 
+      <!-- 單元編輯器 -->
       <section id="unit-editor" aria-labelledby="unit-editor-title" hidden>
-        <button type="button" class="back-button" data-cancel-editor>返回</button>
-        <form id="unit-form" class="management-card">
-          <h2 id="unit-editor-title" tabindex="-1"></h2>
-          <label>單元名稱 <input name="name" required></label>
-          <label>教材分類 <input name="textbook"></label>
-          <div class="field-columns">
-            <label>Level <input name="level" type="number" min="1" step="1" inputmode="numeric"></label>
-            <label>單元編號 <input name="unitNumber" type="number" min="1" step="1" inputmode="numeric"></label>
+        <div class="nav-bar">
+          <button type="button" class="nav-back" data-cancel-editor>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"></path></svg>
+            <span>返回</span>
+          </button>
+        </div>
+        <form id="unit-form" class="form-page">
+          <h1 id="unit-editor-title" class="page-title" tabindex="-1"></h1>
+          <div class="group-section">
+            <div class="group-list form-list">
+              <label class="field-row">
+                <span class="field-label">單元名稱</span>
+                <input name="name" placeholder="必填" required>
+              </label>
+              <label class="field-row">
+                <span class="field-label">教材分類</span>
+                <input name="textbook" placeholder="選填">
+              </label>
+              <label class="field-row">
+                <span class="field-label">Level</span>
+                <input name="level" type="number" min="1" step="1" inputmode="numeric" placeholder="選填">
+              </label>
+              <label class="field-row">
+                <span class="field-label">單元編號</span>
+                <input name="unitNumber" type="number" min="1" step="1" inputmode="numeric" placeholder="選填">
+              </label>
+            </div>
           </div>
-          <p class="management-error" role="alert" hidden></p>
-          <div class="management-actions">
-            <button type="submit" class="quiz-button quiz-button-primary">儲存單元</button>
-            <button type="button" class="quiz-button" data-cancel-editor>取消</button>
+          <p class="form-error management-error" role="alert" hidden></p>
+          <div class="action-stack">
+            <button type="submit" class="btn btn-primary btn-block">儲存單元</button>
+            <button type="button" class="btn btn-block" data-cancel-editor>取消</button>
           </div>
         </form>
       </section>
 
+      <!-- 單字管理 -->
       <section id="word-manager" aria-labelledby="word-manager-title" hidden>
-        <button id="back-from-words" type="button" class="back-button">返回單元詳情</button>
-        <div class="management-heading">
-          <h2 id="word-manager-title" tabindex="-1">管理單字</h2>
-          <button id="add-word" type="button" class="quiz-button quiz-button-primary">新增單字</button>
+        <div class="nav-bar nav-bar-split">
+          <button id="back-from-words" type="button" class="nav-back">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"></path></svg>
+            <span>返回</span>
+          </button>
+          <button id="add-word" type="button" class="toolbar-action toolbar-action-strong">新增單字</button>
         </div>
-        <p id="word-manager-unit" class="management-note"></p>
-        <label class="word-search">搜尋英文或中文
-          <input id="word-search" type="search" autocomplete="off">
-        </label>
-        <p id="word-list-empty" class="notice" role="status" hidden></p>
-        <ul id="managed-words" class="managed-words" role="list"></ul>
+
+        <h1 id="word-manager-title" class="page-title" tabindex="-1">管理單字</h1>
+        <p id="word-manager-unit" class="section-subtitle"></p>
+
+        <div class="search-field">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="M20 20l-3.5-3.5"></path></svg>
+          <input id="word-search" type="search" placeholder="搜尋英文或中文" aria-label="搜尋英文或中文" autocomplete="off">
+        </div>
+
+        <p id="word-list-empty" class="empty-inline" role="status" hidden></p>
+        <ul id="managed-words" class="group-list managed-words" role="list"></ul>
       </section>
 
+      <!-- 單字編輯器 -->
       <section id="word-editor" aria-labelledby="word-editor-title" hidden>
-        <button type="button" class="back-button" data-cancel-editor>返回單字管理</button>
-        <form id="word-form" class="management-card">
-          <h2 id="word-editor-title" tabindex="-1"></h2>
-          <label>英文單字 <input name="english" lang="en" autocapitalize="off" autocomplete="off" spellcheck="false" required></label>
-          <label>中文意思（每行一個） <textarea name="meanings" rows="3" required></textarea></label>
-          <fieldset>
-            <legend>詞性（可複選）</legend>
-            <div id="word-parts" class="word-parts"></div>
-          </fieldset>
-          <details id="word-senses" hidden>
-            <summary>逐義詞性與詞義</summary>
-            <p class="management-note">在這裡修改已有來源的義項。上方中文欄供其餘義項使用。</p>
-            <div id="word-sense-rows"></div>
-          </details>
-          <label>教材來源 <input name="material" required></label>
-          <div class="field-columns">
-            <label>頁碼 <input name="page" placeholder="已核對時必填"></label>
-            <label>核對狀態
-              <select name="verification">
-                <option value="unverified">待核對</option>
-                <option value="verified">已核對</option>
-              </select>
-            </label>
-          </div>
-          <details id="word-advanced">
-            <summary>進階出題設定</summary>
-            <p class="management-note">多詞性單字須指定出題詞性與詞義。動詞題必須填寫完整三態。</p>
-            <div class="field-columns">
-              <label>出題詞性 <select name="quizPart"></select></label>
-              <label>出題詞義 <select name="quizMeaning"></select></label>
+        <div class="nav-bar">
+          <button type="button" class="nav-back" data-cancel-editor>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"></path></svg>
+            <span>單字管理</span>
+          </button>
+        </div>
+        <form id="word-form" class="form-page">
+          <h1 id="word-editor-title" class="page-title" tabindex="-1"></h1>
+
+          <div class="group-section">
+            <p class="group-header">基本資料</p>
+            <div class="group-list form-list">
+              <label class="field-row">
+                <span class="field-label">英文單字</span>
+                <input name="english" lang="en" autocapitalize="off" autocomplete="off" spellcheck="false" placeholder="必填" required>
+              </label>
+              <label class="field-row field-row-stack">
+                <span class="field-label">中文意思（每行一個）</span>
+                <textarea name="meanings" rows="3" placeholder="輸入中文解釋" required></textarea>
+              </label>
             </div>
-            <fieldset>
-              <legend>動詞三態</legend>
-              <label>原形 <input name="base" lang="en" autocapitalize="off" autocomplete="off" spellcheck="false"></label>
-              <label>過去式 <input name="past" lang="en" autocapitalize="off" autocomplete="off" spellcheck="false"></label>
-              <label>過去分詞 <input name="pastParticiple" lang="en" autocapitalize="off" autocomplete="off" spellcheck="false"></label>
-              <label>三態來源
-                <select name="formsSource">
-                  <option value="supplemental">出題補充</option>
-                  <option value="original">教材記載</option>
+          </div>
+
+          <div class="group-section">
+            <p class="group-header">詞性（可複選）</p>
+            <div class="group-list form-pad">
+              <div id="word-parts" class="word-parts"></div>
+            </div>
+          </div>
+
+          <details id="word-senses" class="disclosure-card" hidden>
+            <summary>逐義詞性與詞義</summary>
+            <p class="footnote">在這裡修改已有來源的義項。上方中文欄供其餘義項使用。</p>
+            <div id="word-sense-rows" class="sense-rows"></div>
+          </details>
+
+          <div class="group-section">
+            <p class="group-header">教材來源與核對</p>
+            <div class="group-list form-list">
+              <label class="field-row">
+                <span class="field-label">教材來源</span>
+                <input name="material" placeholder="必填" required>
+              </label>
+              <label class="field-row">
+                <span class="field-label">頁碼</span>
+                <input name="page" placeholder="已核對時必填">
+              </label>
+              <label class="field-row">
+                <span class="field-label">核對狀態</span>
+                <select name="verification">
+                  <option value="unverified">待核對</option>
+                  <option value="verified">已核對</option>
                 </select>
               </label>
-            </fieldset>
-            <fieldset>
-              <legend>同單元歧義排除</legend>
-              <p class="management-note">勾選不應與這個單字同時出現在選項中的詞條。</p>
-              <div id="word-exclusions"></div>
-            </fieldset>
+            </div>
+          </div>
+
+          <details id="word-advanced" class="disclosure-card">
+            <summary>進階出題設定</summary>
+            <p class="footnote">多詞性單字須指定出題詞性與詞義。動詞題必須填寫完整三態。</p>
+            <div class="advanced-fields">
+              <div class="field-columns">
+                <label class="stacked-label">
+                  <span>出題詞性</span>
+                  <select name="quizPart"></select>
+                </label>
+                <label class="stacked-label">
+                  <span>出題詞義</span>
+                  <select name="quizMeaning"></select>
+                </label>
+              </div>
+              <fieldset class="inner-fieldset">
+                <legend>動詞三態</legend>
+                <div class="fieldset-stack">
+                  <label class="stacked-label"><span>原形</span><input name="base" lang="en" autocapitalize="off" autocomplete="off" spellcheck="false"></label>
+                  <label class="stacked-label"><span>過去式</span><input name="past" lang="en" autocapitalize="off" autocomplete="off" spellcheck="false"></label>
+                  <label class="stacked-label"><span>過去分詞</span><input name="pastParticiple" lang="en" autocapitalize="off" autocomplete="off" spellcheck="false"></label>
+                  <label class="stacked-label">
+                    <span>三態來源</span>
+                    <select name="formsSource">
+                      <option value="supplemental">出題補充</option>
+                      <option value="original">教材記載</option>
+                    </select>
+                  </label>
+                </div>
+              </fieldset>
+              <fieldset class="inner-fieldset">
+                <legend>同單元歧義排除</legend>
+                <p class="footnote">勾選不應與這個單字同時出現在選項中的詞條。</p>
+                <div id="word-exclusions" class="exclusions-list"></div>
+              </fieldset>
+            </div>
           </details>
-          <p class="management-error" role="alert" hidden></p>
-          <section id="word-duplicate" aria-labelledby="duplicate-title" class="duplicate-panel" hidden>
+
+          <p class="form-error management-error" role="alert" hidden></p>
+
+          <section id="word-duplicate" class="duplicate-panel" aria-labelledby="duplicate-title" hidden>
             <h3 id="duplicate-title" tabindex="-1">確認合併重複單字</h3>
-            <p>合併會保留原有單字 ID、拼字及教材來源，並整合詞性和詞義。</p>
+            <p class="footnote">合併會保留原有單字 ID、拼字及教材來源，並整合詞性和詞義。</p>
             <dl>
               <dt>原有內容</dt><dd id="duplicate-existing"></dd>
               <dt>新增內容</dt><dd id="duplicate-incoming"></dd>
             </dl>
-            <div class="management-actions">
-              <button id="confirm-word-merge" type="button" class="quiz-button quiz-button-primary">確認合併</button>
-              <button id="cancel-word-merge" type="button" class="quiz-button">取消合併</button>
+            <div class="action-row">
+              <button id="confirm-word-merge" type="button" class="btn btn-primary">確認合併</button>
+              <button id="cancel-word-merge" type="button" class="btn">取消合併</button>
             </div>
           </section>
-          <div class="management-actions">
-            <button type="submit" class="quiz-button quiz-button-primary">儲存單字</button>
-            <button type="button" class="quiz-button" data-cancel-editor>取消</button>
+
+          <div class="action-stack">
+            <button type="submit" class="btn btn-primary btn-block">儲存單字</button>
+            <button type="button" class="btn btn-block" data-cancel-editor>取消</button>
           </div>
         </form>
       </section>
 
+      <!-- 測驗作答（專注模式） -->
       <section id="quiz-screen" aria-labelledby="quiz-title" hidden>
-        <div class="quiz-heading">
-          <div>
-            <p id="quiz-mode" class="quiz-mode" hidden>錯題測驗</p>
-            <h2 id="quiz-title"></h2>
+        <div class="quiz-topbar">
+          <button id="leave-quiz" type="button" class="nav-back" aria-label="離開測驗">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"></path></svg>
+            <span>離開</span>
+          </button>
+          <div class="quiz-topbar-center">
+            <p id="quiz-mode" class="quiz-mode-label"></p>
+            <h2 id="quiz-title" class="quiz-unit-title"></h2>
           </div>
-          <button id="leave-quiz" type="button" class="quiz-button">離開測驗</button>
+          <span id="question-count" class="quiz-counter"></span>
         </div>
 
-        <p id="quiz-coverage" class="quiz-mode"></p>
-        <div class="quiz-progress">
-          <label id="question-count" for="quiz-progress-bar"></label>
-          <progress id="quiz-progress-bar" value="0" max="1"></progress>
-        </div>
+        <progress id="quiz-progress-bar" class="quiz-progress-bar" value="0" max="1" aria-label="測驗進度"></progress>
+        <p id="quiz-coverage" class="quiz-coverage-label"></p>
 
-        <div class="quiz-prompt-card">
-          <p id="question-pos" class="quiz-pos"></p>
+        <div class="quiz-prompt">
+          <p id="question-pos" class="pos-pill"></p>
           <h3 id="question-meaning" tabindex="-1" aria-describedby="question-count question-pos"></h3>
         </div>
 
         <div id="quiz-options" class="quiz-options" role="group" aria-labelledby="question-meaning"></div>
+
         <p id="quiz-feedback" class="quiz-feedback" role="status"></p>
-        <div class="speech-controls">
-          <label><input type="checkbox" id="auto-speech" checked> 自動發音</label>
-          <label>語速 <select id="speech-rate"><option value="0.75">0.75×</option><option value="1" selected>1×</option><option value="1.25">1.25×</option></select></label>
-          <button class="quiz-button" id="replay" disabled>重播</button>
-          <small id="speech-status" role="status"></small>
+
+        <div class="speech-bar">
+          <label class="speech-toggle">
+            <input type="checkbox" id="auto-speech" checked>
+            <span>自動發音</span>
+          </label>
+          <label class="speech-rate">
+            <span>語速</span>
+            <select id="speech-rate">
+              <option value="0.75">0.75×</option>
+              <option value="1" selected>1×</option>
+              <option value="1.25">1.25×</option>
+            </select>
+          </label>
+          <button id="replay" type="button" class="icon-pill-btn" disabled>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5L6 9H2v6h4l5 4V5z"></path><path d="M15.5 8.5a5 5 0 0 1 0 7"></path></svg>
+            <span>重播</span>
+          </button>
+          <small id="speech-status" class="speech-status" role="status"></small>
         </div>
-        <button id="next-question" type="button" class="quiz-button quiz-button-primary" hidden>下一題</button>
+
+        <button id="next-question" type="button" class="btn btn-primary btn-lg btn-block" hidden>下一題</button>
       </section>
 
+      <!-- 測驗結果 -->
       <section id="result-screen" aria-labelledby="result-title" hidden>
-        <div class="quiz-result-card">
-          <h2 id="result-title" tabindex="-1">測驗完成</h2>
-          <p id="result-unit" class="result-unit"></p>
-          <dl class="result-stats">
-            <div>
-              <dt>答對題數</dt>
-              <dd id="correct-total"></dd>
-            </div>
-            <div>
-              <dt>答錯題數</dt>
-              <dd id="wrong-total"></dd>
-            </div>
-            <div>
-              <dt>正確率</dt>
-              <dd id="accuracy"></dd>
-            </div>
-          </dl>
-          <p id="quiz-passed" class="result-pass" hidden>基礎測驗達標</p>
+        <div class="result-hero">
+          <div class="accuracy-ring-wrap" aria-hidden="true">
+            <svg class="accuracy-ring" viewBox="0 0 120 120">
+              <circle class="ring-track" cx="60" cy="60" r="52"></circle>
+              <circle id="accuracy-ring-fill" class="ring-fill" cx="60" cy="60" r="52" stroke-dasharray="326.73" stroke-dashoffset="326.73"></circle>
+            </svg>
+            <span id="accuracy" class="ring-value"></span>
+          </div>
+          <h1 id="result-title" class="page-title" tabindex="-1">測驗完成</h1>
+          <p id="result-unit" class="section-subtitle"></p>
+          <p id="quiz-passed" class="badge badge-pass" hidden>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6L9 17l-5-5"></path></svg>
+            <span>基礎測驗達標（≥ 96%）</span>
+          </p>
         </div>
 
-        <section class="quiz-mistakes" aria-labelledby="mistakes-title">
-          <h3 id="mistakes-title">本輪答錯的單字</h3>
-          <p id="no-mistakes">本輪沒有答錯的單字。</p>
-          <ul id="mistake-list" class="mistake-list" role="list" hidden></ul>
-        </section>
+        <dl class="stat-strip">
+          <div>
+            <dt>答對題數</dt>
+            <dd id="correct-total"></dd>
+          </div>
+          <div>
+            <dt>答錯題數</dt>
+            <dd id="wrong-total"></dd>
+          </div>
+        </dl>
 
-        <div class="result-actions">
-          <button id="retry-quiz" type="button" class="quiz-button quiz-button-primary">重新測驗</button>
-          <button id="result-back" type="button" class="quiz-button">返回單元</button>
+        <div class="group-section">
+          <p id="mistakes-title" class="group-header">本輪答錯的單字</p>
+          <p id="no-mistakes" class="group-list empty-inline-row">本輪沒有答錯的單字。</p>
+          <ul id="mistake-list" class="group-list mistake-list" role="list" hidden></ul>
+        </div>
+
+        <div class="action-stack result-actions">
+          <button id="retry-quiz" type="button" class="btn btn-primary btn-lg btn-block">重新測驗</button>
+          <button id="result-back" type="button" class="btn btn-lg btn-block">返回單元</button>
         </div>
       </section>
 
+      <!-- 錯題本 -->
       <section id="review-screen" aria-labelledby="review-title" hidden>
-        <h2 id="review-title" tabindex="-1">錯題本</h2>
-        <div id="review-content">
-          <dl class="summary review-summary" aria-live="polite">
-            <div>
-              <dt>待複習單字</dt>
-              <dd id="review-pending-count"></dd>
-            </div>
-            <div>
-              <dt>已熟悉單字</dt>
-              <dd id="review-familiar-count"></dd>
-            </div>
-          </dl>
+        <div class="page-head">
+          <h1 id="review-title" class="page-title" tabindex="-1">錯題本</h1>
+          <p id="review-summary-line" class="section-subtitle">
+            待複習 <strong id="review-pending-count">0</strong> · 已熟悉 <strong id="review-familiar-count">0</strong>
+          </p>
+        </div>
 
-          <div class="review-filters">
-            <label for="review-unit">單元</label>
-            <select id="review-unit">
+        <div id="review-content">
+          <fieldset id="review-status" class="segmented">
+            <legend class="visually-hidden">熟悉狀態</legend>
+            <label><input type="radio" name="review-status" value="pending" checked><span>待複習</span></label>
+            <label><input type="radio" name="review-status" value="all"><span>全部</span></label>
+            <label><input type="radio" name="review-status" value="familiar"><span>已熟悉</span></label>
+          </fieldset>
+
+          <div class="review-controls">
+            <select id="review-unit" aria-label="篩選單元">
               <option value="">全部單元</option>
             </select>
-            <fieldset id="review-status" class="review-status">
-              <legend class="review-visually-hidden">熟悉狀態</legend>
-              <label><input type="radio" name="review-status" value="pending" checked><span>待複習</span></label>
-              <label><input type="radio" name="review-status" value="all"><span>全部</span></label>
-              <label><input type="radio" name="review-status" value="familiar"><span>已熟悉</span></label>
-            </fieldset>
-          </div>
-
-          <div class="review-practice">
-            <fieldset class="review-status direction">
-              <legend class="review-visually-hidden">測驗方向</legend>
+            <fieldset class="segmented direction">
+              <legend class="visually-hidden">測驗方向</legend>
               <label><input type="radio" name="review-direction" value="zh" checked><span>中選英</span></label>
               <label><input type="radio" name="review-direction" value="en"><span>英選中</span></label>
             </fieldset>
-            <button id="start-review-quiz" class="quiz-button quiz-button-primary" type="button"
+            <button id="start-review-quiz" class="btn btn-primary btn-block" type="button"
               aria-describedby="review-quiz-count review-quiz-note" disabled>開始錯題測驗</button>
-            <p id="review-quiz-count"></p>
-            <p id="review-quiz-note" role="status" hidden></p>
-            <p id="review-quiz-error" role="alert" hidden></p>
+            <p id="review-quiz-count" class="footnote"></p>
+            <p id="review-quiz-note" class="inline-alert" role="status" hidden></p>
+            <p id="review-quiz-error" class="inline-alert is-error" role="alert" hidden></p>
           </div>
 
-          <p id="review-empty" class="notice review-empty" role="status" hidden></p>
-          <ul id="review-list" class="review-list" role="list"></ul>
+          <p id="review-empty" class="empty-inline" role="status" hidden></p>
+          <ul id="review-list" class="group-list review-list" role="list"></ul>
         </div>
+      </section>
+
+      <!-- 設定（iOS Grouped List） -->
+      <section id="settings-screen" aria-labelledby="settings-title" hidden>
+        <div class="page-head">
+          <h1 id="settings-title" class="page-title" tabindex="-1">設定</h1>
+        </div>
+
+        <!-- 題庫管理 -->
+        <div class="group-section">
+          <p class="group-header">題庫管理</p>
+          <div class="group-list">
+            <button id="settings-manage-units" type="button" class="list-row list-row-button">
+              <svg class="row-icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M4 6h16M4 12h16M4 18h10"></path>
+              </svg>
+              <span class="row-label">單元與單字管理</span>
+              <span id="settings-bank-count" class="row-value"></span>
+              <svg class="row-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18l6-6-6-6"></path></svg>
+            </button>
+            <button id="add-unit" type="button" class="list-row list-row-button">
+              <svg class="row-icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M12 5v14M5 12h14"></path>
+              </svg>
+              <span class="row-label">新增單元</span>
+              <svg class="row-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18l6-6-6-6"></path></svg>
+            </button>
+            <button id="choose-bank" type="button" class="list-row list-row-button">
+              <svg class="row-icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                <polyline points="7 10 12 15 17 10"></polyline>
+                <line x1="12" y1="15" x2="12" y2="3"></line>
+              </svg>
+              <span class="row-label">匯入題庫 JSON</span>
+              <svg class="row-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18l6-6-6-6"></path></svg>
+            </button>
+            <button id="export-bank" type="button" class="list-row list-row-button">
+              <svg class="row-icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                <polyline points="17 8 12 3 7 8"></polyline>
+                <line x1="12" y1="3" x2="12" y2="15"></line>
+              </svg>
+              <span class="row-label">匯出私人題庫 JSON</span>
+              <svg class="row-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18l6-6-6-6"></path></svg>
+            </button>
+          </div>
+          <p id="bank-status" class="footnote group-footer" role="status" hidden></p>
+          <div id="bank-preview" class="confirm-box" hidden>
+            <p id="bank-preview-summary" class="confirm-summary" tabindex="-1"></p>
+            <p class="footnote">確認後會依 ID 合併到這部裝置，並保留原有單字及錯題紀錄。</p>
+            <div class="action-row">
+              <button id="confirm-bank" type="button" class="btn btn-primary">確認匯入</button>
+              <button id="cancel-bank" type="button" class="btn">取消</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 題庫同步 -->
+        <div class="group-section" aria-labelledby="google-title">
+          <p id="google-title" class="group-header">Google Sheets 同步</p>
+          <div class="group-list">
+            <div class="list-row list-row-static list-row-stack">
+              <span class="row-label">連線狀態</span>
+              <p id="sync-status" class="row-detail" role="status">未連線，可使用本機題庫。逐題紀錄另存於本機。</p>
+              <p id="upload-status" class="row-detail is-warning-text" role="status" hidden></p>
+              <p id="queue-status" class="row-detail" role="status"></p>
+              <p id="auto-state" class="row-detail">首次連結後會記住此裝置，開啟時更新題庫並上傳待傳作答。僅限私人裝置使用。</p>
+            </div>
+            <div id="pair-panel" class="list-row list-row-static list-row-stack" hidden>
+              <label for="pair-source" class="field-label-sm">首次使用此裝置，請貼上試算表 ID 或私人連結</label>
+              <input id="pair-source" class="inset-input" autocapitalize="none" spellcheck="false" autocomplete="off" placeholder="試算表 ID 或連結">
+              <button class="btn btn-primary" type="button" id="pair-save">連結題庫</button>
+            </div>
+            <button id="sync-now" type="button" class="list-row list-row-button">
+              <svg class="row-icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M21 2v6h-6"></path><path d="M3 12a9 9 0 0 1 15-6.7L21 8"></path>
+                <path d="M3 22v-6h6"></path><path d="M21 12a9 9 0 0 1-15 6.7L3 16"></path>
+              </svg>
+              <span class="row-label row-accent">連結並自動同步</span>
+            </button>
+            <button id="snapshot" type="button" class="list-row list-row-button">
+              <svg class="row-icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+                <polyline points="14 2 14 8 20 8"></polyline>
+              </svg>
+              <span class="row-label">從檔案載入私人題庫</span>
+              <svg class="row-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18l6-6-6-6"></path></svg>
+            </button>
+          </div>
+          <details class="disclosure-card settings-disclosure">
+            <summary>授權與進階選項</summary>
+            <p class="footnote">連線後會將這台裝置的待傳作答（含私人題目與選項）傳至指定試算表。僅在信任的裝置啟用。</p>
+            <label class="stacked-label">
+              <span>Google OAuth 網頁用戶端 ID</span>
+              <input id="google-id" value="97852976867-ggkg81177m42slqlcgv5ai7i3ols1cg2.apps.googleusercontent.com" autocomplete="off">
+            </label>
+            <div class="action-stack">
+              <button class="btn btn-primary btn-block" type="button" id="connect">Google 授權並啟用自動同步</button>
+              <button class="btn btn-danger-outline btn-block" type="button" id="disconnect" hidden>停止同步並撤銷此裝置</button>
+            </div>
+          </details>
+        </div>
+
+        <!-- 資料管理 -->
+        <div class="group-section">
+          <p class="group-header">資料管理</p>
+          <div class="group-list">
+            <button id="backup-learning" type="button" class="list-row list-row-button">
+              <svg class="row-icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"></path>
+                <polyline points="17 21 17 13 7 13 7 21"></polyline>
+                <polyline points="7 3 7 8 15 8"></polyline>
+              </svg>
+              <span class="row-label">備份題庫與學習紀錄</span>
+              <svg class="row-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18l6-6-6-6"></path></svg>
+            </button>
+            <button id="choose-restore" type="button" class="list-row list-row-button">
+              <svg class="row-icon" viewBox="0 0 24 24" aria-hidden="true">
+                <polyline points="1 4 1 10 7 10"></polyline>
+                <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"></path>
+              </svg>
+              <span class="row-label">還原完整備份</span>
+              <svg class="row-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18l6-6-6-6"></path></svg>
+            </button>
+            <button id="export-events" type="button" class="list-row list-row-button">
+              <svg class="row-icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+                <polyline points="14 2 14 8 20 8"></polyline>
+                <line x1="8" y1="13" x2="16" y2="13"></line>
+                <line x1="8" y1="17" x2="12" y2="17"></line>
+              </svg>
+              <span class="row-label">下載逐題紀錄 JSON</span>
+              <svg class="row-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18l6-6-6-6"></path></svg>
+            </button>
+          </div>
+          <p class="footnote group-footer">完整備份包含題庫、錯題紀錄與測驗成績；逐題作答紀錄另存於本機 IndexedDB，可獨立下載。</p>
+        </div>
+
+        <!-- 關於 -->
+        <div class="group-section">
+          <p class="group-header">關於</p>
+          <div class="group-list">
+            <div class="list-row list-row-static">
+              <span class="row-label">應用程式</span>
+              <span class="row-value">學測單字</span>
+            </div>
+            <div class="list-row list-row-static">
+              <span class="row-label">版本</span>
+              <span class="row-value app-version">v0.13.2</span>
+            </div>
+            <div class="list-row list-row-static">
+              <span class="row-label">離線狀態</span>
+              <span id="offline-status" class="row-value" role="status">檢查中…</span>
+            </div>
+            <button id="check-update" type="button" class="list-row list-row-button">
+              <span class="row-label row-accent">檢查更新</span>
+            </button>
+          </div>
+          <p id="update-status" class="footnote group-footer" role="status"></p>
+        </div>
+      </section>
+
+      <!-- 設定子頁：單元與單字管理 -->
+      <section id="settings-units-screen" aria-labelledby="settings-units-title" hidden>
+        <div class="nav-bar nav-bar-split">
+          <button id="settings-units-back" type="button" class="nav-back">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"></path></svg>
+            <span>設定</span>
+          </button>
+          <button id="settings-units-add" type="button" class="toolbar-action toolbar-action-strong">新增單元</button>
+        </div>
+        <h1 id="settings-units-title" class="page-title" tabindex="-1">單元與單字管理</h1>
+        <p class="section-subtitle">選擇單元即可新增或編輯單字與單元設定。</p>
+        <p id="settings-units-empty" class="empty-inline" hidden>目前沒有單元。</p>
+        <div id="settings-units-list"></div>
       </section>
     </main>
 
-    <nav class="tab-bar" aria-label="主要導覽">
+    <nav id="tab-bar" class="tab-bar" aria-label="主要導覽">
       <div class="tab-bar-inner">
         <button id="units-tab" class="tab tab-active" type="button" aria-current="page">
-          <span class="tab-icon icon-book" aria-hidden="true"></span>
-          單元
+          <svg class="tab-svg" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path>
+            <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path>
+          </svg>
+          <span>單元</span>
         </button>
         <button id="review-tab" class="tab" type="button" disabled>
-          <span class="tab-icon icon-bookmark" aria-hidden="true"></span>
-          錯題本
+          <span class="tab-icon-wrap">
+            <svg class="tab-svg" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path>
+            </svg>
+            <span id="review-badge" class="tab-badge" hidden></span>
+          </span>
+          <span>錯題本</span>
+        </button>
+        <button id="settings-tab" class="tab" type="button" disabled>
+          <svg class="tab-svg" viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+          </svg>
+          <span>設定</span>
         </button>
       </div>
     </nav>

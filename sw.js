@@ -2,45 +2,22 @@ const VERSION = "v0.13.2";
 const CONTENT_REVISION = "unpublished";
 const scope = new URL(self.registration.scope);
 const cachePrefix = `gsat-vocabulary:${scope.href}:`;
-const cacheName = cachePrefix + VERSION + ":shell-r3:official:" + CONTENT_REVISION;
-const ocrRuntime=new URL("./ocr-runtime/",scope);
-const ocrCache="gsat-photo-ocr:"+ocrRuntime.href+":paddle-0.4.2-r1";
+const cacheName = cachePrefix + VERSION + ":shell-r4:official:" + CONTENT_REVISION;
 const index = new URL("./index.html", scope);
 const assets = [
   "./index.html",
   "./style.css",
   "./app.js",
-  "./device-sync.js", "./sheets.js", "./attempts.js", "./pronunciation.js",
-
+  "./device-sync.js",
+  "./sheets.js",
+  "./attempts.js",
+  "./pronunciation.js",
   "./learning-data.js",
   "./quiz.js",
   "./official-bank.js",
   "./verb-lexicon.js",
   "./storage.js",
   "./bank.js",
-  "./photo-import-ui.js",
-  "./photo-batch.js",
-  "./photo-ocr.js",
-  "./ocr-assets.js",
-  "./ocr-task.js",
-  "./photo-engine-session.js",
-  "./photo-parser-worker.js",
-  "./photo-traditional.js",
-  "./vendor/opencc/STCharacters.txt",
-  "./vendor/opencc/STPhrases.txt",
-  "./photo-red-recovery.js",
-  "./photo-gloss-recovery.js",
-  "./ocr-app-v088/selection.js",
-  "./ocr-app-v088/black-selection.js",
-  "./ocr-app-v088/entry-bands.js",
-  "./ocr-app-v088/local-recovery.js",
-  "./ocr-app-v088/page-records.js",
-  "./ocr-app-v088/entry-parser.js",
-  "./ocr-app-v088/entry-evidence.js",
-  "./ocr-app-v088/entry-forms.js",
-  "./ocr-app-v088/entry-review.js",
-  "./ocr-app-v088/entry-candidate.js",
-  "./ocr-app-v088/selection-review.js",
   "./data/units.json",
   "./data/words.json",
   "./data/quiz-settings.json",
@@ -82,7 +59,7 @@ async function checkOfficialContent(read) {
 self.addEventListener("install", event => {
   // An incomplete release must fail installation and leave the active worker intact.
   event.waitUntil((async () => {
-    const request = url => new Request(url, {cache:"reload", redirect:"error"});
+    const request = url => new Request(url, { cache: "reload", redirect: "error" });
     const staged = new Map(await Promise.all(officialFiles.map(async name => {
       const response = await fetch(request(officialURL(name)));
       if (!response.ok) throw new Error("Missing official content");
@@ -106,10 +83,6 @@ self.addEventListener("fetch", event => {
   if (event.request.method !== "GET") return;
 
   const url = new URL(event.request.url);
-  if (url.href.startsWith(ocrRuntime.href)) {
-    event.respondWith(caches.match(url.href,{cacheName:ocrCache}).then(response=>response??fetch(event.request)));
-    return;
-  }
   const appNavigation = event.request.mode === "navigate" && url.origin === scope.origin &&
     (url.pathname === scope.pathname || url.pathname === index.pathname);
   if (!appNavigation && !assetUrls.has(url.href)) return;
@@ -127,7 +100,7 @@ self.addEventListener("message", event => {
     try {
       const responses = await Promise.all(assets.map(url => caches.match(url, { cacheName })));
       if (responses.every(response => response?.ok)) {
-        await checkOfficialContent(name => caches.match(officialURL(name), {cacheName}));
+        await checkOfficialContent(name => caches.match(officialURL(name), { cacheName }));
         ready = true;
       }
     } catch {
