@@ -1,5 +1,5 @@
 import {play,stopSpeech} from "./pronunciation.js";
-import {verifySource,headers,prepareSheets,readSheets,upload,authorize} from "./sheets.js";
+import {verifySource,headers,prepareSheets,readSheets,upload,authorize,prepareIdentity} from "./sheets.js";
 import {pendingCount,saveAttempt,pending as pendingEvents,markSent,historyRows} from "./attempts.js";
 import {isBaseOnlyVerb} from "./verb-lexicon.js";
 import { ADVANCED_QUESTION_TYPE, createAdvancedQuiz, createQuiz, scoreAdvancedAnswer } from "./quiz.js";
@@ -1542,7 +1542,7 @@ async function synchronize(snapshot=false,login=false) {
   syncing=true;
   try {
     syncStatus.textContent="正在核對題庫…";
-    if (!snapshot && !localStorage.getItem("gsat:sheet")) throw Error("請用私人連結開啟，或載入 GSAT-984.json。");
+    if (!snapshot && !localStorage.getItem("gsat:sheet")) throw Error("請用私人連結或試算表 ID 連結題庫，也可以載入 GSAT-984.json。");
     if (!snapshot && (!token || login)) {
       const id=clientField.value.trim();
       syncStatus.textContent="等待 Google 授權…";
@@ -1564,7 +1564,7 @@ async function synchronize(snapshot=false,login=false) {
       const saved=await writeBank((storage,bank)=>storage.commitBatch(bank,expected,result.bank),{});
       applyBank(saved);
     }
-    if (snapshot) localStorage.setItem("gsat:sheet",snapshot.sheet);
+    if (snapshot) {localStorage.setItem("gsat:sheet",snapshot.sheet);document.querySelector("#pair-panel").hidden=true;}
     aliases=result.aliases;
     localStorage.setItem(aliasKey,JSON.stringify([...aliases]));
     localStorage.setItem(baselineKey,JSON.stringify([...result.imported]));
@@ -1578,6 +1578,9 @@ async function synchronize(snapshot=false,login=false) {
   }
 }
 async function setupSync() {
+  const panel=document.querySelector("#pair-panel");
+  const input=document.querySelector("#pair-source");
+  const save=document.querySelector("#pair-save");
   const linked=new URLSearchParams(location.hash.slice(1)).get("sheet");
   if (linked) {
     history.replaceState(null,"",location.pathname+location.search);
@@ -1589,6 +1592,27 @@ async function setupSync() {
       syncStatus.textContent="無法連結私人試算表，請確認連結或載入 GSAT-984.json。";
     }
   }
+  panel.hidden=!!localStorage.getItem("gsat:sheet");
+  save.onclick=async()=>{
+    save.disabled=true;
+    try {
+      const text=input.value.trim();
+      let id=text;
+      if (text.startsWith("https://")) {
+        const url=new URL(text);
+        id=new URLSearchParams(url.hash.slice(1)).get("sheet") || url.pathname.split("/d/")[1]?.split("/")[0];
+      }
+      if (!id) throw Error();
+      await verifySource(id);
+      localStorage.setItem("gsat:sheet",id);
+      input.value="";
+      panel.hidden=true;
+      syncStatus.textContent="已連結私人試算表，請按下方同步。";
+      prepareIdentity().catch(()=>{});
+    } catch {
+      syncStatus.textContent="無法連結，請確認試算表 ID 或私人連結，並允許儲存網站資料。";
+    } finally {save.disabled=false;}
+  };
   if (!activeBank) return;
   try {
     aliases=new Map(JSON.parse(localStorage.getItem(aliasKey)||"[]"));
@@ -1623,7 +1647,18 @@ async function setupSync() {
     } catch(e) { syncStatus.textContent=e.message; }
   };
   showQueue();
-  const resume=()=>{if (navigator.onLine && (token || localStorage.getItem(clientKey))) synchronize();};
+  const standalone=window.navigator.standalone===true || matchMedia("(display-mode: standalone)").matches;
+  const resume=()=>{
+    if (!navigator.onLine) return;
+    if (standalone && !token) {
+      if (localStorage.getItem(clientKey)) {
+        syncStatus.textContent="請按同步重新授權，離線作答會保留。";
+        prepareIdentity().catch(()=>{});
+      }
+      return;
+    }
+    if (token || localStorage.getItem(clientKey)) synchronize();
+  };
   window.setInterval(()=>{if (!document.hidden && token) flushEvents();},60000);
   window.addEventListener("online",resume);
   resume();

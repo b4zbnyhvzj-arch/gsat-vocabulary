@@ -60,7 +60,7 @@ export function prepareSheets(bank, [index, rows, legacy], baseline=new Map()) {
 
 export async function request(token, path, body) {
   const id=localStorage.getItem("gsat:sheet");
-  if (!id) throw Error("請用私人連結開啟，或載入 GSAT-984.json。");
+  if (!id) throw Error("請用私人連結或試算表 ID 連結題庫，也可以載入 GSAT-984.json。");
   await verifySource(id);
   const response = await fetch(endpoint+id+path,{headers:{Authorization:"Bearer "+token,
     "Content-Type":"application/json"},method:body?"POST":"GET",redirect:"error",
@@ -109,6 +109,25 @@ export async function upload(token, events) {
   if (requests.length) await request(token,":batchUpdate",{requests});
 }
 
+let identityReady;
+export function prepareIdentity() {
+  if (globalThis.google?.accounts?.oauth2) return Promise.resolve();
+  if (!identityReady) identityReady=new Promise((resolve,reject)=>{
+    const script=document.createElement("script");
+    const timer=setTimeout(()=>script.onerror(),15000);
+    script.src="https://accounts.google.com/gsi/client";
+    script.onload=()=>{clearTimeout(timer);resolve();};
+    script.onerror=()=>{
+      clearTimeout(timer);
+      identityReady=null;
+      script.remove();
+      reject(Error("無法載入 Google 登入服務，請確認網路後再按同步。"));
+    };
+    document.head.append(script);
+  });
+  return identityReady;
+}
+
 export function authorize(clientId) {
   checkClient(clientId);
   return new Promise((accept,fail)=>{
@@ -119,12 +138,8 @@ export function authorize(clientId) {
       scope:"https://www.googleapis.com/auth/spreadsheets",include_granted_scopes:false,
       callback:r=>r.access_token?resolve(r.access_token):reject(Error("未取得 Google 授權。")),
       error_callback:()=>reject(Error("請允許登入視窗並重試。"))}).requestAccessToken();
-    if (globalThis.google?.accounts) return start();
-    const script=document.createElement("script");
-    script.src="https://accounts.google.com/gsi/client";
-    script.onload=()=>{try {start();} catch(e){reject(e);}};
-    script.onerror=()=>reject(Error("無法載入 Google 登入服務。"));
-    document.head.append(script);
+    if (globalThis.google?.accounts?.oauth2) return start();
+    prepareIdentity().then(()=>{try {start();} catch(e){reject(e);}},reject);
   });
 }
 function checkClient(id) {
