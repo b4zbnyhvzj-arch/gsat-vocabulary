@@ -74,7 +74,6 @@ const bankStatus = document.querySelector("#bank-status");
 const chooseBank = document.querySelector("#choose-bank");
 const quizError = document.querySelector("#quiz-error");
 const startQuizButton = document.querySelector("#start-quiz");
-const advancedQuizError = document.querySelector("#advanced-quiz-error");
 
 const unitForm = document.querySelector("#unit-form");
 const wordSearch = document.querySelector("#word-search");
@@ -255,8 +254,6 @@ function showUnitDetail() {
   startQuizButton.disabled = Boolean(message);
   quizError.hidden = !message;
   quizError.textContent = message;
-  advancedQuizError.hidden = true;
-  advancedQuizError.textContent = "";
   showScreen(detail);
   window.scrollTo(0, 0);
   detailTitle.focus();
@@ -478,7 +475,7 @@ function launchQuiz(unitId, wordIds, advanced = false, examples, mixed = null) {
   } catch (error) {
     if (mixed && !isReview) throw error;
     if (!isReview) showUnitDetail();
-    const target = advanced ? advancedQuizError : isReview ? reviewQuizError : quizError;
+    const target = isReview ? reviewQuizError : quizError;
     target.hidden = false;
     target.textContent = error.message;
     return;
@@ -1861,7 +1858,6 @@ reviewStatus.addEventListener("change", renderReview);
 reviewStart.addEventListener("click", startReviewQuiz);
 
 startQuizButton.addEventListener("click", () => startQuiz());
-document.querySelector("#start-advanced-quiz").addEventListener("click", () => startQuiz(true));
 document.querySelector("#retry-quiz").addEventListener("click", () => {
   if (lastResultWasReview) startReviewQuiz();
   else if (lastMix) startMix(lastMix);
