@@ -1820,7 +1820,14 @@ async function checkAppUpdate() {
       throw new Error("離線資源尚未就緒，無法確認更新。請連網後再試。");
     }
     await prepareOffline();
-    status.textContent = "網站目前沒有待安裝的更新。";
+    if (location.hostname === "gsat-vocab-dev-ccc8fd7.fizzybasin512.chatgpt.site") {
+      const info = await fetch("./dev-version.json", {cache:"no-store"}).then(r => r.json());
+      status.textContent = info.connected
+        ? "DEV 站版本 " + info.commit.slice(0, 7) + "，目前沒有待安裝的更新。"
+        : "DEV 站暫時無法確認 GitHub 版本，請稍後再試。";
+    } else {
+      status.textContent = "網站目前沒有待安裝的更新。";
+    }
   } catch (error) {
     status.textContent = error.message;
   } finally {

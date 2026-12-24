@@ -11,7 +11,7 @@ test("DEV only follows develop and blocks private files and arbitrary URLs", asy
     baseline:"b".repeat(40),files:{"app.js":"","data/words.json":btoa("[]"),"sw.js":""},
     URL, Response, AbortSignal, atob, fetch: async url => {
       requests.push(url);
-      return url.includes("api.github.com") ? Response.json({ref:"refs/heads/develop",object:{sha}})
+      return url.includes("info/refs") ? new Response("0040"+sha+" refs/heads/develop\n")
         : new Response("cachePrefix + VERSION");
     }
   });
@@ -22,7 +22,7 @@ test("DEV only follows develop and blocks private files and arbitrary URLs", asy
   assert.deepEqual(await (await get("data/words.json")).json(),[]);
   assert.match(await (await get("sw.js")).text(),new RegExp(sha));
   assert.equal(requests.length,3);
-  assert.ok(requests[0].endsWith("/git/ref/heads/develop"));
+  assert.ok(requests[0].endsWith("/info/refs?service=git-upload-pack"));
   assert.ok(requests[1].endsWith("/"+sha+"/app.js"));
 });
 
