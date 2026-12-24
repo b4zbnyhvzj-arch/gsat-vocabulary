@@ -16,7 +16,7 @@
     <main class="shell">
       <header class="page-header">
         <h1>學測單字</h1>
-        <p class="app-version">v0.10.1</p>
+        <p class="app-version">v0.10.2</p>
       </header>
 
       <p id="load-status" class="notice" role="status">正在載入單字資料…</p>
@@ -85,6 +85,7 @@
         <section class="bank-panel" aria-labelledby="google-title">
           <h2 id="google-title">Google Sheets 題庫</h2>
           <p id="sync-status" role="status">未連線，可使用本機題庫。逐題紀錄另存於本機。</p>
+          <p id="upload-status" role="status" hidden></p>
           <p id="queue-status" role="status"></p>
           <button class="quiz-button" id="sync-now">同步題庫與作答紀錄</button>
           <button class="quiz-button" id="snapshot">從檔案載入私人題庫</button><input hidden type="file" id="snapshot-file" accept=".json,application/json">

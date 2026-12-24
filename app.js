@@ -1519,6 +1519,8 @@ async function showQueue() {
 }
 async function flushEvents() {
   if (!token || !navigator.onLine || sending) return;
+  const status=document.querySelector("#upload-status");
+  status.hidden=true;
   sending=true;
   try {
     while (token) {
@@ -1529,7 +1531,8 @@ async function flushEvents() {
     }
   } catch (e) {
     if (e.message.includes("授權已到期")) token=null;
-    syncStatus.textContent="作答紀錄待重送。"+e.message;
+    status.hidden=false;
+    status.textContent="作答紀錄待重送。"+e.message;
   } finally {sending=false;showQueue();}
 }
 
@@ -1539,12 +1542,15 @@ async function synchronize(snapshot=false,login=false) {
   syncing=true;
   try {
     syncStatus.textContent="正在核對題庫…";
+    if (!snapshot && !localStorage.getItem("gsat:sheet")) throw Error("請用私人連結開啟，或載入 GSAT-984.json。");
     if (!snapshot && (!token || login)) {
       const id=clientField.value.trim();
+      syncStatus.textContent="等待 Google 授權…";
       const access=await authorize(id);
       if (generation!==connection) return;
       token=access;
       localStorage.setItem(clientKey,id);
+      syncStatus.textContent="已登入，正在讀取 Google 題庫…";
     }
     if (snapshot) await verifySource(snapshot.sheet);
     const data=snapshot?snapshot.data:await readSheets(token);
@@ -1571,7 +1577,18 @@ async function synchronize(snapshot=false,login=false) {
     if (!snapshot) await flushEvents();
   }
 }
-function setupSync() {
+async function setupSync() {
+  const linked=new URLSearchParams(location.hash.slice(1)).get("sheet");
+  if (linked) {
+    history.replaceState(null,"",location.pathname+location.search);
+    try {
+      await verifySource(linked);
+      localStorage.setItem("gsat:sheet",linked);
+      syncStatus.textContent="已連結私人試算表，請按同步並選擇 Google 帳號。";
+    } catch {
+      syncStatus.textContent="無法連結私人試算表，請確認連結或載入 GSAT-984.json。";
+    }
+  }
   if (!activeBank) return;
   try {
     aliases=new Map(JSON.parse(localStorage.getItem(aliasKey)||"[]"));

@@ -60,12 +60,20 @@ export function prepareSheets(bank, [index, rows, legacy], baseline=new Map()) {
 
 export async function request(token, path, body) {
   const id=localStorage.getItem("gsat:sheet");
-  if (!id) throw Error("請先從檔案載入私人題庫。");
+  if (!id) throw Error("請用私人連結開啟，或載入 GSAT-984.json。");
   await verifySource(id);
   const response = await fetch(endpoint+id+path,{headers:{Authorization:"Bearer "+token,
     "Content-Type":"application/json"},method:body?"POST":"GET",redirect:"error",
     cache:"no-store",signal:AbortSignal.timeout(20000),body:body && JSON.stringify(body)});
-  if (!response.ok) throw Error(response.status===401?"Google 授權已到期，請重新登入。":"Google 同步失敗 "+response.status);
+  if (!response.ok) {
+    const detail=await response.json().catch(()=>null);
+    const reason=detail?.error?.details?.find(x=>x.reason)?.reason;
+    if (response.status===401) throw Error("Google 授權已到期，請重新登入。");
+    if (response.status===403) throw Error("Google 403："+(reason==="SERVICE_DISABLED"?"專案未啟用 Sheets API。":
+      reason==="ACCESS_TOKEN_SCOPE_INSUFFICIENT"?"請重新授權並勾選試算表權限。":"請確認登入的帳號有試算表存取權和編輯權。"));
+    if (response.status===404) throw Error("Google 404：找不到試算表，請確認登入帳號。");
+    throw Error("Google 同步失敗 "+response.status);
+  }
   return response.json();
 }
 
@@ -103,7 +111,10 @@ export async function upload(token, events) {
 
 export function authorize(clientId) {
   checkClient(clientId);
-  return new Promise((resolve,reject)=>{
+  return new Promise((accept,fail)=>{
+    const timer=setTimeout(()=>fail(Error("等待授權逾時，請再按同步並允許登入視窗。")),90000);
+    const resolve=value=>{clearTimeout(timer);accept(value);};
+    const reject=error=>{clearTimeout(timer);fail(error);};
     const start=()=>google.accounts.oauth2.initTokenClient({client_id:clientId,
       scope:"https://www.googleapis.com/auth/spreadsheets",include_granted_scopes:false,
       callback:r=>r.access_token?resolve(r.access_token):reject(Error("未取得 Google 授權。")),
