@@ -163,7 +163,7 @@ function discardRound() {
 }
 
 function confirmLeaveRound() {
-  if (round && !window.confirm("要放棄本輪測驗嗎？")) return false;
+  if (round && !window.confirm("要離開測驗嗎？已作答的紀錄會保留，未答題目不計分。")) return false;
   discardRound();
   return true;
 }
@@ -352,17 +352,28 @@ function answerQuestion(currentRound, index, position) {
   for (const button of buttons) button.disabled = true;
   buttons[correctPosition].classList.add("is-correct");
   const sourceUnit=question.unitId??currentRound.unitId;
-  if (round.mixed) {
-    const score=round.scores.get(sourceUnit)??{unitId:sourceUnit,totalQuestions:0,correctCount:0};
-    score.totalQuestions++;
-    if (isCorrect) score.correctCount++;
-    round.scores.set(sourceUnit,score);
-  }
   const row=[newRoundId(),new Date().toISOString(),Math.round(performance.now()-round.started),
     (round.isReview?(round.mixed?"多單元錯題":"錯題"):round.advanced?"進階":round.mixed?"多單元":"基礎")+(round.reverse?" · 英選中":""),sourceUnit,aliases.get(correct.wordId)??correct.wordId,
     question.prompt??question.meaning,JSON.stringify(question.options.map(o=>o.text)),
     position+1,question.options[position].text,correctPosition+1,correct.text,isCorrect,false,correct.wordId];
-  storeChange("逐題紀錄未儲存。",()=>saveAttempt(row)).then(saved=>{if(saved) {showQueue();flushEvents();}});
+  let snapshot;
+  if (!round.isReview) {
+    const score = round.scores.get(sourceUnit) ?? {unitId: sourceUnit, totalQuestions: 0, correctCount: 0};
+    score.totalQuestions++;
+    if (isCorrect) score.correctCount++;
+    round.scores.set(sourceUnit, score);
+    const id = round.mixed ? round.id + ":" + round.mixed.indexOf(sourceUnit) : round.id;
+    snapshot = {...score, id, completedAt: row[1]};
+  }
+  storeChange("作答紀錄未完整儲存。", async storage => {
+    const attempt = saveAttempt(row);
+    try {
+      if (snapshot) storage.saveQuizProgress(snapshot);
+      if (!isCorrect) storage.recordMistake({wordId: correct.wordId, unitId: sourceUnit, lastMissedAt: row[1]});
+    } finally {
+      await attempt;
+    }
+  }).then(saved => { if (saved) { showQueue(); flushEvents(); } });
   play(correct.english,isCorrect?()=>{
     if (round===currentRound && round.index===index) advanceQuestion();
   }:null);
@@ -374,9 +385,6 @@ function answerQuestion(currentRound, index, position) {
   }
 
   round.mistakes.push({ english: correct.english, meaning: question.meaning });
-  storeChange("本次錯題未儲存。", storage => {
-    storage.recordMistake({ wordId: correct.wordId, unitId: sourceUnit });
-  });
   buttons[position].classList.add("is-wrong");
   feedback.classList.add("is-wrong");
   feedback.textContent = `答錯了。正確答案是 ${letters[correctPosition]} · ${correct.text}`;
@@ -393,22 +401,6 @@ function advanceQuestion() {
   if (round.index === round.questions.length) {
     const completed = round;
     discardRound();
-    if (!completed.isReview) {
-      storeChange("本輪成績未儲存。", storage => {
-        if (completed.mixed) {
-          const completedAt=new Date().toISOString();
-          return storage.saveQuizResults(completed.mixed.map((id,i)=>({
-            ...completed.scores.get(id),id:completed.id+":"+i,completedAt
-          })));
-        }
-        storage.saveQuizResult({
-          id: completed.id,
-          unitId: completed.unitId,
-          totalQuestions: completed.questions.length,
-          correctCount: completed.correctCount,
-        });
-      });
-    }
     showResults(completed);
   } else {
     showQuestion();

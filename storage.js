@@ -156,6 +156,26 @@ export function createStudyStorage(storage) {
     return results;
   }
 
+  // Update only the same round and unit. A late callback must never roll back a score.
+  function saveQuizProgress(entry) {
+    const state = readState();
+    const result = addResult({quizResults: []}, entry);
+    const prior = state.quizResults.find(row => row.id === result.id);
+    if (prior) {
+      if (prior.unitId !== result.unitId) throw new Error("測驗單元不符。");
+      const delta = result.totalQuestions - prior.totalQuestions;
+      if (delta < 0) return prior;
+      const gained = result.correctCount - prior.correctCount;
+      if (gained < 0 || gained > delta) throw new Error("測驗答對題數不符。");
+      if (!delta) return prior;
+      Object.assign(prior, result);
+    } else {
+      state.quizResults.push(result);
+    }
+    writeState(state);
+    return result;
+  }
+
   function saveQuizResult(entry) {
     return saveQuizResults([entry])[0];
   }
@@ -164,5 +184,5 @@ export function createStudyStorage(storage) {
     return readState().quizResults;
   }
 
-  return { recordMistake, getMistakes, markFamiliar, saveQuizResults, saveQuizResult, getQuizResults };
+  return { recordMistake, getMistakes, markFamiliar, saveQuizProgress, saveQuizResults, saveQuizResult, getQuizResults };
 }
