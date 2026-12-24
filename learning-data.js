@@ -1,7 +1,7 @@
 import {BANK_STORAGE_KEY, createBankStorage, validateBank} from "./bank.js";
 import {STORAGE_KEY, createStudyStorage} from "./storage.js";
 
-export const APP_VERSION = "0.11.0";
+export const APP_VERSION = "0.11.1";
 export const RESTORE_JOURNAL = "gsat-vocabulary:restore-undo:v1";
 export const RESTORE_REVISION = "gsat-vocabulary:restore-revision:v1";
 const keys = [BANK_STORAGE_KEY, STORAGE_KEY, RESTORE_REVISION];

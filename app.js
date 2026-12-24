@@ -331,7 +331,7 @@ function answerQuestion(currentRound, index, position) {
     question.prompt??question.meaning,JSON.stringify(question.options.map(o=>o.text)),
     position+1,question.options[position].text,correctPosition+1,correct.text,isCorrect,false,correct.wordId];
   storeChange("逐題紀錄未儲存。",()=>saveAttempt(row)).then(saved=>{if(saved) {showQueue();flushEvents();}});
-  play(correct.text,isCorrect?()=>{
+  play(correct.english,isCorrect?()=>{
     if (round===currentRound && round.index===index) advanceQuestion();
   }:null);
   if (isCorrect) {
