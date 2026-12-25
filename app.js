@@ -2105,7 +2105,7 @@ function setDevice(value) {
   syncButtonLabel.textContent = value ? "立即同步" : "連結並自動同步";
   disconnect.hidden = !value;
   connect.hidden = Boolean(value);
-  if (value) document.querySelector("#auto-state").textContent = "已啟用自動同步 · 開啟、回到前景或恢復連線時更新。";
+  if (value) document.querySelector("#auto-state").textContent = "自動同步題庫與作答。按「立即同步」並授權 Google，即可一起更新例句與搭配詞。";
   else document.querySelector("#auto-state").textContent = "首次連結後會記住此裝置，開啟時更新題庫並上傳待傳作答。僅限私人裝置使用。";
 }
 
@@ -2226,7 +2226,7 @@ async function synchronize(snapshot = false, login = false, withStudy = false) {
     if (e.revoked) await forgetDevice(current);
   } finally {
     syncing = false;
-    if (!snapshot && !withStudy) await flushEvents();
+    if (!snapshot) await flushEvents();
   }
 }
 
@@ -2296,10 +2296,7 @@ async function setupSync() {
       syncStatus.textContent = "請選取正確的私人題庫快照檔。";
     }
   };
-  const studySync = document.querySelector("#sync-study");
-  studySync.hidden = !production;
-  studySync.onclick = () => synchronize(false, false, true);
-  syncButton.onclick = () => synchronize();
+  syncButton.onclick = () => synchronize(false, false, Boolean(token));
   connect.onclick = () => synchronize(false, true);
   disconnect.onclick = async () => {
     const old = token;
