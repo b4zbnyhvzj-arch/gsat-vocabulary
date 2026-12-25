@@ -1,7 +1,8 @@
 import {BANK_STORAGE_KEY, createBankStorage, validateBank} from "./bank.js";
+import {commitAnswer, finishAnswer, marker, eventsFor, loadReview, saveReview} from "./attempts.js";
 import {STORAGE_KEY, createStudyStorage} from "./storage.js";
 
-export const APP_VERSION = "0.14.4";
+export const APP_VERSION = "0.15.0";
 export const RESTORE_JOURNAL = "gsat-vocabulary:restore-undo:v1";
 export const RESTORE_REVISION = "gsat-vocabulary:restore-revision:v1";
 const keys = [BANK_STORAGE_KEY, STORAGE_KEY, RESTORE_REVISION];
@@ -76,7 +77,7 @@ export function createLearningData(storage, locks) {
 
   const available = typeof locks?.request === "function";
   function assertReadable() {
-    if (storage.getItem(RESTORE_JOURNAL) !== null) fail("資料還原待復原，暫停存取。請重新開啟 App。");
+    if (storage.getItem(marker) !== null || storage.getItem(RESTORE_JOURNAL) !== null) fail("資料還原待復原，暫停存取。請重新開啟 App。");
   }
 
   function access(action, write = false) {
@@ -84,8 +85,9 @@ export function createLearningData(storage, locks) {
       if (write) return Promise.reject(new Error("此環境缺少跨分頁儲存鎖，請使用支援 Web Locks 的新版 Safari 或 Chrome。"));
       return Promise.resolve().then(() => { assertReadable(); return action(); });
     }
-    return locks.request(lockName, () => {
+    return locks.request(lockName, async () => {
       recover();
+      if (storage.getItem(marker) !== null) await finishAnswer(storage, STORAGE_KEY);
       return action();
     });
   }
@@ -102,6 +104,9 @@ export function createLearningData(storage, locks) {
       try {
         const currentBank = token[0] === null ? validateBank(fallback) : validateBank(JSON.parse(token[0]));
         const history = token[1] === null ? structuredClone(emptyStudy) : JSON.parse(token[1]);
+        // A unit is a location, not part of identity. Preserve the raw token for restore.
+        const locations = new Map(currentBank.words.map(w => [w.id, w.unitId]));
+        for (const row of history.mistakes) if (locations.has(row.wordId)) row.unitId = locations.get(row.wordId);
         return {token, bank: currentBank, history, orphaned: validateHistory(currentBank, history)};
       } catch (cause) {
         if (allowDamaged) return {token, damaged: true};
@@ -169,9 +174,29 @@ export function createLearningData(storage, locks) {
       return {bank: incoming, revision};
     }, true);
   }
+  // Hold the same lock from reading the cursor through the event commit.
+  function withRecords(revision, action) {
+    return writeStudy(revision, () => action({
+      mistakes: () => study.getMistakes(),
+      history: () => eventsFor(revision),
+      load: () => loadReview(revision),
+      save: session => saveReview(revision, session),
+      commit: ({event, snapshot, alias, upload, session, schedule}) => {
+        const before = storage.getItem(STORAGE_KEY);
+        let after = before;
+        const draft = createStudyStorage({getItem: () => after, setItem: (_, raw) => { after = raw; }});
+        if (snapshot) draft.saveQuizProgress(snapshot);
+        if (!event.isCorrect) {
+          draft.recordMistake({wordId: event.wordId, unitId: event.unitId, lastMissedAt: event.at}, true);
+        }
+        return commitAnswer({storage, studyKey: STORAGE_KEY, revision, event, alias, upload,
+          before, after, session, schedule});
+      },
+    }));
+  }
   const cursorKey = id => "gsat-vocabulary:reading:v1:" + id;
   const readCursor = id => access(() => JSON.parse(storage.getItem(cursorKey(id))));
   const saveCursor = (revision, id, cursor) => writeStudy(revision,
     () => put(cursorKey(id), JSON.stringify(cursor)));
-  return {readCursor, saveCursor, open, snapshot, bankSnapshot, rescue, restore, writeBank, writeStudy, assertReadable, available};
+  return {withRecords, readCursor, saveCursor, open, snapshot, bankSnapshot, rescue, restore, writeBank, writeStudy, assertReadable, available};
 }

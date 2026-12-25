@@ -26,6 +26,19 @@ export function prepareSheets(bank, [index, rows, legacy], baseline=new Map()) {
     }
     units.set(key(book,label), {unit,left:+count});
   }
+  const head = (unitId, english) => JSON.stringify([unitId,normal(english)]);
+  const names = new Map(), localNames = new Map();
+  for (const w of bank.words) {
+    if (baseline.has(w.id) || w.source.material.startsWith("Sheets ")) continue;
+    const k = head(w.unitId, w.english);
+    if (!localNames.has(k)) localNames.set(k, []);
+    localNames.get(k).push(w);
+  }
+  for (const [,book,label,english] of rows) {
+    if (!english) continue;
+    const k = head(units.get(key(book,label))?.unit?.id, english);
+    names.set(k, (names.get(k) ?? 0) + 1);
+  }
   for (const row of rows) {
     const [id,book,label,english,meaning,raw,kind,,,oldId] = row;
     const group = units.get(key(book,label));
@@ -34,22 +47,28 @@ export function prepareSheets(bank, [index, rows, legacy], baseline=new Map()) {
     const unitId = group.unit.id;
     if (oldId) check(old.get(oldId)?.english === english);
     const forms = raw || old.get(oldId)?.forms || "";
-    const prior = existing.get(id) || (oldId && existing.get(oldId)) ||
-      bank.words.find(w => w.unitId===unitId && normal(w.english)===normal(english));
-    if (row.length > 11) studyRows.set(prior?.id ?? id, [english, row[11], row[12], row[13], row[14], row[16], row[17]]);
-    if (prior) {
-      check(prior.unitId===unitId && normal(prior.english)===normal(english) && !aliases.has(prior.id));
-      aliases.set(prior.id,id);
-      // Only refresh unedited imports. Local edits and quiz settings win.
-      if (prior.id!==id || baseline.get(id)!==JSON.stringify(prior) || prior.source.material !== "Sheets "+id || prior.verificationStatus!=="unverified" ||
-          prior.senses || prior.learning || Object.hasOwn(bank.quizSettings.wordSettings,prior.id)) continue;
-    }
     const triple = forms.split(/[；：]/).at(-1).split(/\s+\/\s+/);
     const verb = triple.length===3 && triple[0]===english;
     const partOfSpeech = verb || forms.includes("通常用原形") ? "v." :
       kind==="片語" ? "phr." : /^(n\.|名詞)/.test(forms) ? "n." :
       /^(adj\.|形容詞)/.test(forms) ? "adj." : forms==="副詞" ? "adv." :
       forms==="介系詞" ? "prep." : "未標示";
+    // A legacy name match is safe only when both sides are unambiguous.
+    const name = head(unitId,english);
+    const candidates = names.get(name) === 1 ? localNames.get(name) ?? [] : [];
+    const compatible = candidates.length === 1 && (partOfSpeech === "未標示" ||
+      candidates[0].partOfSpeech.split(/\s*&\s*/).some(p => p === partOfSpeech ||
+        (partOfSpeech === "v." && ["vt.","vi."].includes(p)) || (partOfSpeech === "adj." && p === "a.")));
+    const prior = existing.get(id) || (oldId && existing.get(oldId)) ||
+      (compatible ? candidates[0] : null);
+    if (row.length > 11) studyRows.set(prior?.id ?? id, [english, row[11], row[12], row[13], row[14], row[16], row[17], row[15]]);
+    if (prior) {
+      check(normal(prior.english)===normal(english) && !aliases.has(prior.id));
+      aliases.set(prior.id,id);
+      // Only move or refresh unedited imports. Local edits and quiz settings win.
+      if (prior.id!==id || baseline.get(id)!==JSON.stringify(prior) || prior.source.material !== "Sheets "+id || prior.verificationStatus!=="unverified" ||
+          prior.senses || prior.learning || Object.hasOwn(bank.quizSettings.wordSettings,prior.id)) continue;
+    }
     const word = {id,unitId,english,chineseMeanings:[meaning],partOfSpeech,
       source:{material:"Sheets "+id,page:forms||null},verificationStatus:"unverified"};
     if (verb) word.verbForms={base:english,past:triple[1],pastParticiple:triple[2]};
@@ -73,7 +92,7 @@ export function studyCard(word, row) {
   const phrases = /[;；]|\r\n?|\n/;
   const translations = split(row[5], lines);
   const meanings = split(row[6], phrases);
-  return {...word, learning: {
+  return {...word, kk: typeof row[7] === "string" ? row[7].trim() : "", learning: {
     ...local,
     examples: [...(local.examples ?? []), ...split(row[1], lines)
       .map((en,i) => ({en, zh: translations[i]})).filter(item => item.en)],
@@ -118,11 +137,13 @@ export function parseSheetRanges([[a,...index],[b,...rows],[c,...legacy]], requi
   if (requireStudy || b.length > 11 || rows.some(row => row.length > 11)) {
     check(["英文例句","常用搭配詞","同義字","反義字"].every((name,i) => b[11+i] === name));
   }
+  const kk = b.indexOf("KK 音標");
   const exampleZh = b.indexOf("例句中文翻譯");
   const phraseZh = b.indexOf("搭配詞中文翻譯");
   const words = rows.filter(row=>row.some(Boolean)).map(row => {
-    if (!row[exampleZh] && !row[phraseZh]) return row.slice(0,15);
+    if (!row[kk] && !row[exampleZh] && !row[phraseZh]) return row.slice(0,15);
     const word = row.slice(0,15);
+    word[15] = row[kk];
     word[16] = row[exampleZh];
     word[17] = row[phraseZh];
     return word;

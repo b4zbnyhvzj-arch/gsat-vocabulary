@@ -83,13 +83,13 @@ export function createStudyStorage(storage) {
     }
   }
 
-  function recordMistake({ wordId, unitId, lastMissedAt = new Date().toISOString() } = {}) {
+  function recordMistake({ wordId, unitId, lastMissedAt = new Date().toISOString() } = {}, relocated = false) {
     if (!isId(wordId) || !isId(unitId) || !isTimestamp(lastMissedAt)) {
       throw new Error("新增錯題需要有效的單字 ID、單元 ID 與 UTC 時間。");
     }
     const state = readState();
     const existing = state.mistakes.find(entry => entry.wordId === wordId);
-    if (existing && existing.unitId !== unitId) {
+    if (existing && existing.unitId !== unitId && !relocated) {
       throw new Error("此單字 ID 已屬於其他單元。");
     }
     if (existing?.missCount === Number.MAX_SAFE_INTEGER) {
@@ -97,6 +97,7 @@ export function createStudyStorage(storage) {
     }
 
     const entry = existing ?? { wordId, unitId, missCount: 0, lastMissedAt, familiar: false };
+    entry.unitId = unitId;
     entry.missCount++;
     if (Date.parse(lastMissedAt) > Date.parse(entry.lastMissedAt)) entry.lastMissedAt = lastMissedAt;
     entry.familiar = false;

@@ -370,6 +370,7 @@
             </div>
 
             <div class="learn-head-row">
+              <span id="study-kk" class="footnote" hidden></span>
               <h2 id="study-word" class="learn-word" lang="en" aria-live="polite"></h2>
               <button id="study-speak" type="button" class="learn-audio-btn" aria-label="朗讀單字">
                 <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -470,6 +471,7 @@
           <small id="speech-status" class="speech-status" role="status"></small>
         </div>
 
+        <p id="answer-error" class="inline-alert is-error" role="alert" hidden></p>
         <button id="next-question" type="button" class="btn btn-primary btn-lg btn-block" hidden>下一題</button>
       </section>
 
@@ -528,6 +530,11 @@
           </fieldset>
 
           <div class="review-controls">
+            <button type="button" class="btn btn-block" id="review-resume" hidden>繼續上次複習</button>
+            <select id="review-mode" aria-label="複習模式">
+              <option value="smart">智慧複習</option><option value="weak">弱點特訓</option>
+              <option value="study">錯題學習</option><option value="custom">自訂複習</option>
+            </select>
             <select id="review-unit" aria-label="篩選單元">
               <option value="">全部單元</option>
             </select>
@@ -537,8 +544,30 @@
               <label><input type="radio" name="review-direction" value="zh" checked><span>中選英</span></label>
               <label><input type="radio" name="review-direction" value="en"><span>英選中</span></label>
             </fieldset>
+            <details id="review-options">
+              <summary>複習條件與題數</summary>
+              <select id="review-skill" aria-label="測驗類型">
+                <option value="auto">自動選擇弱項</option><option value="direction">依上方測驗方向</option>
+                <option value="spelling">拼寫</option>
+              </select>
+              <select id="review-book" aria-label="教材"><option value="">全部教材</option></select>
+              <select id="review-level" aria-label="掌握程度">
+                <option value="">全部掌握程度</option><option value="0">Lv0 尚未掌握</option>
+                <option value="1">Lv1 初步掌握</option><option value="2">Lv2 鞏固中</option><option value="3">Lv3 已掌握</option>
+              </select>
+              <select id="review-due" aria-label="複習狀態">
+                <option value="">全部排程</option><option value="new">尚無排程</option>
+                <option value="overdue">逾期</option><option value="due">到期</option><option value="future">尚未到期</option>
+              </select>
+              <select id="review-rate" aria-label="近期錯誤率">
+                <option value="0">不限近期錯誤率</option><option value="0.25">近期錯誤率 ≥ 25%</option>
+                <option value="0.5">近期錯誤率 ≥ 50%</option>
+              </select>
+              <label>至少答錯 <input id="review-errors" type="number" min="0" value="0"> 次</label>
+              <label>每輪 <input id="review-limit" type="number" min="1" max="200" value="20"> 題</label>
+            </details>
             <button id="start-review-quiz" class="btn btn-primary btn-block" type="button"
-              aria-describedby="review-quiz-count review-quiz-note" disabled>開始錯題測驗</button>
+              aria-describedby="review-quiz-count review-quiz-note" disabled>開始複習</button>
             <p id="review-quiz-count" class="footnote"></p>
             <p id="review-quiz-note" class="inline-alert" role="status" hidden></p>
             <p id="review-quiz-error" class="inline-alert is-error" role="alert" hidden></p>
@@ -682,7 +711,7 @@
               <svg class="row-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18l6-6-6-6"></path></svg>
             </button>
           </div>
-          <p class="footnote group-footer">完整備份包含題庫、錯題紀錄與測驗成績；逐題作答紀錄另存於本機 IndexedDB，可獨立下載。</p>
+          <p class="footnote group-footer">完整備份包含題庫、錯題紀錄與測驗成績；逐題作答可另外下載。排程和未完成複習僅存在此裝置，還原後會重新評估。</p>
         </div>
 
         <!-- 關於 -->
@@ -695,7 +724,7 @@
             </div>
             <div class="list-row list-row-static">
               <span class="row-label">版本</span>
-              <span class="row-value app-version">v0.14.4</span>
+              <span class="row-value app-version">v0.15.0</span>
             </div>
             <div class="list-row list-row-static">
               <span class="row-label">離線狀態</span>

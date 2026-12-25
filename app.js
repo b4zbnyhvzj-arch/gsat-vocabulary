@@ -3,9 +3,12 @@ import {production, defaultSheet} from "./environment.js";
 import {deviceStore, registerDevice, syncService} from "./device-sync.js";
 import {play, stopSpeech} from "./pronunciation.js";
 import {studyCard, readSheets, verifySource, headers, prepareSheets, authorize, prepareIdentity} from "./sheets.js";
-import {pendingCount, saveAttempt, pending as pendingEvents, markSent, historyRows} from "./attempts.js";
+import {questionSource, reviewEngine, selectReview} from "./review.js";
+import {contrast} from "./confusion.js";
+import {randomId as newRoundId} from "./learning-record.js";
+import {pendingCount, pending as pendingEvents, markSent, historyRows} from "./attempts.js";
 import {isBaseOnlyVerb} from "./verb-lexicon.js";
-import {ADVANCED_QUESTION_TYPE, createAdvancedQuiz, createMixedQuiz, createQuiz, scoreAdvancedAnswer} from "./quiz.js";
+import {ADVANCED_QUESTION_TYPE, createAdvancedQuiz, createMixedQuiz, createQuiz} from "./quiz.js";
 import {planOfficialImport} from "./official-bank.js";
 import {APP_VERSION, RESTORE_JOURNAL, RESTORE_REVISION, createLearningData, makeLearningBackup, parseLearningBackup} from "./learning-data.js";
 import {
@@ -482,10 +485,7 @@ function confirmLeaveRound() {
   return true;
 }
 
-function newRoundId() {
-  const values = crypto.getRandomValues(new Uint32Array(4));
-  return Array.from(values, value => value.toString(16).padStart(8, "0")).join("");
-}
+const engine = () => reviewEngine(learning(), revision);
 
 async function startQuiz(advanced = false) {
   const unitId = selectedUnitId;
@@ -496,7 +496,7 @@ async function startQuiz(advanced = false) {
     if (round || selectedUnitId !== unitId || (detail.hidden && resultScreen.hidden)) return;
     requireRevision(latest.token[1]);
     applyBank(latest.bank);
-    launchQuiz(unitId, undefined, advanced, examples);
+    launchQuiz(unitId, advanced, examples);
   } catch (error) {
     showRecovery(error.message);
   }
@@ -577,7 +577,7 @@ async function startMix(ids) {
       selectedUnitId = id;
       launchQuiz(id);
     } else {
-      launchQuiz(null, undefined, false, undefined, ids);
+      launchQuiz(null, false, undefined, ids);
     }
   } catch (error) {
     if (home.hidden) showHome();
@@ -587,9 +587,9 @@ async function startMix(ids) {
   }
 }
 
-function launchQuiz(unitId, wordIds, advanced = false, examples, mixed = null) {
+function launchQuiz(unitId, advanced = false, examples, mixed = null) {
   if (round) return;
-  const isReview = wordIds !== undefined;
+
   const reverse = !advanced && reverseMode;
 
   let questions;
@@ -598,22 +598,29 @@ function launchQuiz(unitId, wordIds, advanced = false, examples, mixed = null) {
     const { quizSettings } = activeBank;
     if (advanced && examples === null) throw new Error("無法讀取已發布例句，請連網更新後重試。");
     questions = mixed
-      ? createMixedQuiz(words, mixed, { quizSettings, wordIds, reverse })
+      ? createMixedQuiz(words, mixed, { quizSettings, reverse })
       : advanced
         ? createAdvancedQuiz(words, unitId, { examples, quizSettings })
-        : createQuiz(words, unitId, { wordIds, quizSettings, reverse });
+        : createQuiz(words, unitId, { quizSettings, reverse });
   } catch (error) {
-    if (mixed && !isReview) throw error;
-    if (!isReview) showUnitDetail();
-    const target = isReview ? reviewQuizError : quizError;
+    if (mixed) throw error;
+    showUnitDetail();
+    const target = quizError;
     target.hidden = false;
     target.textContent = error.message;
     return;
   }
 
+  const source = questionSource(activeBank);
+  const seen = new Set();
+  questions = questions.map(q => {
+    const item = source(q, advanced ? "cloze" : reverse ? "en-zh" : "zh-en", Number(seen.has(q.wordId)));
+    seen.add(q.wordId);
+    return item;
+  });
   round = {
     id: (advanced ? ADVANCED_QUESTION_TYPE + ":" : "") + newRoundId(),
-    unitId, isReview, advanced, mixed, reverse, scores: new Map(),
+    unitId, isReview: false, advanced, mixed, reverse, scores: new Map(),
     questions, index: 0, correctCount: 0, mistakes: [], answer: null, timer: null,
   };
   document.querySelector("#quiz-title").textContent = mixed ? `${mixed.length} 單元混合測驗` : unitNames.get(unitId);
@@ -621,7 +628,7 @@ function launchQuiz(unitId, wordIds, advanced = false, examples, mixed = null) {
   mode.hidden = false;
   mode.textContent = advanced
     ? "進階學測型測驗"
-    : (isReview ? "錯題測驗 · " : "") + (reverse ? "英選中" : "中選英");
+    : reverse ? "英選中" : "中選英";
   const unitWords = activeBank.words.filter(word => word.unitId === unitId);
   document.querySelector("#quiz-coverage").textContent = mixed
     ? `共 ${questions.length} 題`
@@ -656,7 +663,16 @@ function showQuestion() {
   const currentRound = round;
   const { index, questions } = currentRound;
   const question = questions[index];
-  if (currentRound.mixed) document.querySelector("#quiz-coverage").textContent = unitNames.get(question.unitId);
+  const spelling = question.skill === "spelling";
+  currentRound.reverse = question.skill === "en-zh";
+  progressBar.max = questions.length;
+  document.querySelector("#answer-error").hidden = true;
+  if (currentRound.mixed || currentRound.isReview)
+    document.querySelector("#quiz-coverage").textContent = unitNames.get(question.unitId) ?? question.unitId;
+  if (currentRound.isReview) {
+    document.querySelector("#quiz-mode").textContent = (question.attempt ? "重測 · " : "") +
+      (spelling ? "拼寫" : currentRound.reverse ? "英選中" : "中選英");
+  }
   document.querySelector("#question-count").textContent = `${index + 1} / ${questions.length}`;
   progressBar.value = index;
   const part = document.querySelector("#question-pos");
@@ -666,7 +682,7 @@ function showQuestion() {
   questionMeaning.lang = currentRound.advanced || currentRound.reverse ? "en" : "zh-Hant";
   nextButton.hidden = true;
 
-  const buttons = question.options.map((option, position) => {
+  const buttons = (question.options ?? []).map((option, position) => {
     const button = document.createElement("button");
     button.type = "button";
     button.className = "quiz-option";
@@ -683,82 +699,103 @@ function showQuestion() {
     button.addEventListener("click", () => answerQuestion(currentRound, index, position));
     return button;
   });
+  if (spelling) {
+    const form = document.createElement("form");
+    form.className = "quiz-options";
+    const input = document.createElement("input");
+    input.placeholder = "請輸入英文";
+    input.setAttribute("aria-label", "英文拼寫");
+    input.autocomplete = "off";
+    input.autocapitalize = "off";
+    input.setAttribute("autocorrect", "off");
+    input.spellcheck = false;
+    input.required = true;
+    input.maxLength = 200;
+    const submit = document.createElement("button");
+    submit.className = "btn btn-primary";
+    submit.textContent = "送出";
+    form.append(input, submit);
+    form.onsubmit = event => {
+      event.preventDefault();
+      if (input.value.trim()) answerQuestion(currentRound, index, input.value);
+    };
+    buttons.push(form);
+  }
   optionList.replaceChildren(...buttons);
   currentRound.started = performance.now();
   window.scrollTo(0, 0);
   questionMeaning.focus({ preventScroll: true });
 }
 
-function answerQuestion(currentRound, index, position) {
+async function answerQuestion(currentRound, index, position) {
   if (round !== currentRound || round.index !== index || round.answer !== null) return;
-
   const question = round.questions[index];
-  const scoring = currentRound.advanced ? scoreAdvancedAnswer(question, position) : null;
-  const correctPosition = scoring?.correctPosition ?? question.options.findIndex(option => option.isCorrect);
-  const correct = question.options[correctPosition];
-  const isCorrect = scoring?.isCorrect ?? position === correctPosition;
-  round.answer = isCorrect ? "correct" : "wrong";
-  progressBar.value = index + 1;
-
+  const spelling = question.skill === "spelling";
+  if (spelling && typeof position !== "string") return;
   const buttons = optionList.children;
-  for (const button of buttons) button.disabled = true;
-  buttons[correctPosition].classList.add("is-correct");
-  buttons[correctPosition].querySelector(".quiz-option-state-slot")?.replaceWith(checkIcon("quiz-option-state"));
-
-  const sourceUnit = question.unitId ?? currentRound.unitId;
-  const row = [
-    newRoundId(), new Date().toISOString(), Math.round(performance.now() - round.started),
-    (round.isReview ? (round.mixed ? "多單元錯題" : "錯題") : round.advanced ? "進階" : round.mixed ? "多單元" : "基礎") + (round.reverse ? " · 英選中" : ""),
-    sourceUnit, aliases.get(correct.wordId) ?? correct.wordId,
-    question.prompt ?? question.meaning, JSON.stringify(question.options.map(o => o.text)),
-    position + 1, question.options[position].text, correctPosition + 1, correct.text, isCorrect, false, correct.wordId,
-  ];
-
-  // v0.13.1: persist per-unit quiz progress on every answer (safe across early exits)
-  let snapshot;
-  if (!round.isReview) {
-    const score = round.scores.get(sourceUnit) ?? { unitId: sourceUnit, totalQuestions: 0, correctCount: 0 };
-    score.totalQuestions++;
-    if (isCorrect) score.correctCount++;
-    round.scores.set(sourceUnit, score);
-    const id = round.mixed ? round.id + ":" + round.mixed.indexOf(sourceUnit) : round.id;
-    snapshot = { ...score, id, completedAt: row[1] };
-  }
-  storeChange("作答紀錄未完整儲存。", async storage => {
-    const attempt = saveAttempt(row);
-    try {
-      if (snapshot) storage.saveQuizProgress(snapshot);
-      if (!isCorrect) storage.recordMistake({ wordId: correct.wordId, unitId: sourceUnit, lastMissedAt: row[1] });
-    } finally {
-      await attempt;
+  const controls = optionList.querySelectorAll("button,input");
+  const elapsedMs = performance.now() - round.started;
+  round.answer = "saving";
+  for (const control of controls) control.disabled = true;
+  let event;
+  try {
+    if (round.isReview) {
+      const next = await engine().submit(question.id, position, {elapsedMs});
+      currentRound.questions = next.questions;
+      event = next.answers.at(-1);
+      if (next.status === "completed") currentRound.summary = await engine().finish(next.id);
+    } else {
+      const unitId = question.unitId;
+      const score = round.scores.get(unitId) ?? {unitId, totalQuestions: 0, correctCount: 0};
+      const id = round.mixed ? round.id + ":" + round.mixed.indexOf(unitId) : round.id;
+      const result = await engine().quiz(question, position, {
+        sessionId: round.id, elapsedMs, alias: aliases.get(question.wordId), upload: production,
+        mode: (round.advanced ? "進階" : round.mixed ? "多單元" : "基礎") + (round.reverse ? " · 英選中" : ""),
+      }, {...score, id});
+      currentRound.scores.set(unitId, result.snapshot);
+      event = result.event;
     }
-  }).then(saved => {
-    if (saved) {
-      showQueue();
-      flushEvents();
-      refreshStudyCache();
-    }
-  });
-
-  play(correct.english, isCorrect ? () => {
-    if (round === currentRound && round.index === index) advanceQuestion();
-  } : null);
-
-  if (isCorrect) {
-    round.correctCount++;
+  } catch (error) {
+    if (round !== currentRound) return;
+    const warning = document.querySelector("#answer-error");
+    warning.hidden = false;
+    warning.textContent = "無法確認作答進度，請重新開啟核對。" + error.message;
     return;
   }
-
-  round.mistakes.push({ english: correct.english, meaning: question.meaning });
-  buttons[position].classList.add("is-wrong");
-  buttons[position].querySelector(".quiz-option-state-slot")?.replaceWith(crossIcon("quiz-option-state"));
-  question.options.forEach((option, i) => {
-    const translation = document.createElement("span");
-    translation.className = "quiz-option-translation";
-    translation.lang = currentRound.reverse ? "en" : "zh-Hant";
-    translation.textContent = option.translation;
-    buttons[i].querySelector(".quiz-option-text").append(translation);
-  });
+  showQueue();
+  flushEvents();
+  refreshStudyCache();
+  if (round !== currentRound) return;
+  const {isCorrect, correct: correctPosition} = event;
+  round.answer = isCorrect ? "correct" : "wrong";
+  progressBar.value = index + 1;
+  if (spelling) {
+    const feedback = document.createElement("p");
+    feedback.textContent = (isCorrect ? "答對了 · " : "正確答案 · ") + event.correctAnswer;
+    optionList.append(feedback);
+  } else {
+    buttons[correctPosition].classList.add("is-correct");
+    buttons[correctPosition].querySelector(".quiz-option-state-slot")?.replaceWith(checkIcon("quiz-option-state"));
+  }
+  play(spelling ? question.english : question.options[correctPosition].english, isCorrect ? () => {
+    if (round === currentRound && round.index === index) advanceQuestion();
+  } : null);
+  if (isCorrect) {
+    if (event.first || !round.isReview) round.correctCount++;
+    return;
+  }
+  if (event.first || !round.isReview) round.mistakes.push({english: question.english, meaning: question.meaning});
+  if (!spelling) {
+    buttons[position].classList.add("is-wrong");
+    buttons[position].querySelector(".quiz-option-state-slot")?.replaceWith(crossIcon("quiz-option-state"));
+    question.options.forEach((option, i) => {
+      const translation = document.createElement("span");
+      translation.className = "quiz-option-translation";
+      translation.lang = currentRound.reverse ? "en" : "zh-Hant";
+      translation.textContent = option.translation;
+      buttons[i].querySelector(".quiz-option-text").append(translation);
+    });
+  }
   nextButton.hidden = false;
   nextButton.focus({ preventScroll: true });
 }
@@ -780,7 +817,7 @@ function advanceQuestion() {
 
 function showResults(completed) {
   const { unitId, isReview, advanced, questions, correctCount, mistakes } = completed;
-  const total = questions.length;
+  const total = completed.initial ?? questions.length;
   const accuracy = correctCount / total;
   const passed = !isReview && !advanced && correctCount * 100 >= total * 96;
 
@@ -789,7 +826,9 @@ function showResults(completed) {
   lastResultWasAdvanced = advanced;
   document.querySelector("#result-title").textContent = isReview ? "錯題測驗完成"
     : advanced ? "進階學測型測驗完成" : "測驗完成";
-  document.querySelector("#result-unit").textContent = lastMix
+  document.querySelector("#result-unit").textContent = isReview
+    ? `首次作答 · 重測 ${completed.summary.retests} 次 · 尚未掌握 ${completed.summary.unmastered.length} 個`
+    : lastMix
     ? lastMix.map(id => {
         const score = completed.scores.get(id);
         return `${unitNames.get(id)} ${score.correctCount}/${score.totalQuestions}`;
@@ -898,6 +937,15 @@ function createReviewRow(record) {
 
   const actionWrap = document.createElement("div");
   actionWrap.className = "review-card-action";
+  const pair = reviewReport?.topPair.get(record.wordId);
+  if (word && pair) {
+    const compare = document.createElement("button");
+    compare.type = "button";
+    compare.className = "review-mark-btn";
+    compare.textContent = `誤選 ${wordsById.get(pair.to).english} × ${pair.count} · 對照`;
+    compare.onclick = () => studyMistakes(contrast(pair, activeBank.words), "混淆對照");
+    main.append(compare);
+  }
   if (record.familiar) {
     const badge = document.createElement("span");
     badge.className = "badge badge-pass";
@@ -922,24 +970,46 @@ function createReviewRow(record) {
   return item;
 }
 
-function updateReviewPractice(records) {
-  const pending = records.filter(record => !record.familiar);
-  const existing = pending.filter(record => wordsById.get(record.wordId)?.unitId === record.unitId);
-  const valid = existing.filter(record => !wordsById.get(record.wordId)?.pendingVerbForms);
-  const unitIds = new Set(valid.map(record => record.unitId));
-
-  let note = "";
-  if (existing.length !== pending.length) note = "部分待複習紀錄找不到題庫單字，無法開始本輪測驗。";
-  if (!note && existing.length && !valid.length) note = "待複習詞條的三態待補，目前無可出題詞條。";
-
-  reviewStart.disabled = valid.length === 0 || Boolean(note);
-  reviewQuizCount.textContent = `可測驗的待複習單字 ${numberFormat.format(valid.length)} 個`;
-  reviewQuizNote.hidden = !note;
-  reviewQuizNote.textContent = note;
+const control = name => document.querySelector("#review-" + name);
+let reviewReport, openingReview = false;
+const resumeButton = control("resume");
+function reviewOptions() {
+  const fallback = reverseMode ? "en-zh" : "zh-en";
+  return {mode: control("mode").value, unitId: reviewUnit.value, textbook: control("book").value,
+    skill: control("skill").value === "direction" ? fallback : control("skill").value, fallback,
+    level: control("level").value === "" ? null : Number(control("level").value),
+    status: control("due").value, limit: control("limit").valueAsNumber,
+    minErrors: control("errors").valueAsNumber, minErrorRate: Number(control("rate").value)};
+}
+function reviewFailure(error) {
+  reviewQuizError.hidden = false;
+  reviewQuizError.textContent = error.message;
+}
+function updateReviewPractice() {
+  if (!reviewReport) return;
   reviewQuizError.hidden = true;
-  reviewQuizError.textContent = "";
-  if (reviewStart.disabled) return null;
-  return { mixed: unitIds.size > 1 ? [...unitIds] : null, unitId: valid[0].unitId, wordIds: valid.map(record => record.wordId) };
+  try {
+    const options = reviewOptions();
+    const picks = selectReview(reviewReport, options);
+    reviewStart.disabled = openingReview || !picks.length;
+    reviewQuizCount.textContent = picks.length ? `本輪選入 ${picks.length} 個單字` : "目前沒有符合條件的單字。";
+    reviewQuizNote.hidden = !reviewReport.missing.length;
+    reviewQuizNote.textContent = `${reviewReport.missing.length} 個單字已不在題庫，保留紀錄並略過。`;
+    if (options.mode === "custom") control("options").open = true;
+  } catch (error) {
+    reviewStart.disabled = true;
+    reviewFailure(error);
+  }
+}
+for (const name of ["mode", "options"]) control(name).addEventListener("change", updateReviewPractice);
+for (const radio of document.querySelectorAll('[name="review-direction"]')) {
+  radio.addEventListener("click", () => { control("skill").value = "direction"; updateReviewPractice(); });
+}
+
+function studyMistakes(words, title = "錯題學習") {
+  return openStudy({words: words.map(w => studyCard(w, studyRows.get(w.id))), title,
+    cursorId: "review:" + title, aliases, settings: activeBank.quizSettings.wordSettings,
+    storage: learning(), revision, loadData, onEnter: () => showScreen(studyScreen), onExit: showReview});
 }
 
 const REVIEW_STATUS_INDEX = { pending: "0", familiar: "1" };
@@ -977,17 +1047,16 @@ function renderReviewFromCache() {
   document.querySelector("#review-pending-count").textContent = numberFormat.format(records.length - familiarCount);
   document.querySelector("#review-familiar-count").textContent = numberFormat.format(familiarCount);
   renderReviewList(records);
-  return updateReviewPractice(records);
+  updateReviewPractice();
 }
 
 async function renderReview() {
   const sequence = ++reviewRead;
+  reviewReport = null;
+  resumeButton.hidden = true;
+  reviewStart.disabled = true;
   syncReviewSegment();
-  if (!reviewLoaded && !studyCache.mistakes.length) {
-    reviewStart.disabled = true;
-  } else {
-    reviewContent.hidden = false;
-  }
+  if (reviewLoaded || studyCache.mistakes.length) reviewContent.hidden = false;
   let snapshot;
   try {
     snapshot = await readMistakes();
@@ -1000,7 +1069,21 @@ async function renderReview() {
   updateStorageWarning();
   reviewLoaded = true;
   reviewContent.hidden = false;
-  return renderReviewFromCache();
+  try {
+    const [report, saved] = await Promise.all([engine().query(activeBank), engine().resume()]);
+    if (sequence !== reviewRead || reviewScreen.hidden) return;
+    const topPair = new Map();
+    for (const pair of report.pairs) {
+      if (!topPair.has(pair.from) && wordsById.has(pair.to)) topPair.set(pair.from, pair);
+    }
+    reviewReport = {...report, topPair};
+    resumeButton.hidden = saved?.status !== "active";
+    renderReviewFromCache();
+  } catch (error) {
+    if (sequence !== reviewRead || reviewScreen.hidden) return;
+    renderReviewFromCache();
+    reviewFailure(error);
+  }
 }
 
 function showReview() {
@@ -1012,13 +1095,35 @@ function showReview() {
   return practice;
 }
 
-async function startReviewQuiz() {
-  if (round) return;
-  const practice = await (reviewScreen.hidden ? showReview() : renderReview());
-  if (practice && !reviewScreen.hidden && !round) {
-    launchQuiz(practice.unitId, practice.wordIds, false, undefined, practice.mixed);
+async function startReviewQuiz(resume = false) {
+  if (round || openingReview) return;
+  openingReview = true;
+  reviewStart.disabled = resumeButton.disabled = true;
+  try {
+    if (reviewScreen.hidden) await showReview();
+    if (reviewScreen.hidden) return;
+    const saved = resume ? await engine().resume() : await engine().start(activeBank, reviewOptions());
+    if (reviewScreen.hidden || round) return;
+    if (saved?.status === "study") return await studyMistakes(saved.words);
+    if (saved?.status !== "active") throw Error(saved?.skipped?.[0]?.reason ?? "沒有可複習的題目。");
+    const first = saved.answers.filter(e => e.first);
+    round = {...saved, isReview: true, answer: null, timer: null,
+      correctCount: first.filter(e => e.isCorrect).length,
+      mistakes: first.filter(e => !e.isCorrect).map(e => ({
+        english: saved.questions.find(q => q.wordId === e.wordId).english, meaning: e.meaning}))};
+    document.querySelector("#quiz-title").textContent =
+      ({smart: "智慧複習", weak: "弱點特訓", custom: "自訂複習"})[saved.mode] +
+      (saved.skipped.length ? ` · 略過 ${saved.skipped.length} 題` : "");
+    showScreen(quizScreen);
+    showQuestion();
+  } catch (error) {
+    reviewFailure(error);
+  } finally {
+    openingReview = false;
+    reviewStart.disabled = resumeButton.disabled = false;
   }
 }
+resumeButton.addEventListener("click", () => startReviewQuiz(true));
 
 function groupUnitsByBook(units) {
   const groups = new Map();
@@ -1202,6 +1307,11 @@ function applyBank(bank) {
   activeBank = bank;
   unitNames.clear();
   wordsById.clear();
+  const book = control("book");
+  const chosenBook = book.value;
+  const books = new Set(bank.units.map(u => u.textbook).filter(Boolean));
+  book.replaceChildren(book.options[0], ...[...books].map(name => new Option(name, name)));
+  if (books.has(chosenBook)) book.value = chosenBook;
   const reviewFilter = reviewUnit.value;
   reviewUnit.replaceChildren(reviewUnit.options[0]);
   for (const unit of bank.units) {
@@ -2026,7 +2136,7 @@ settingsTab.addEventListener("click", () => { if (currentScreen !== settingsScre
 
 reviewUnit.addEventListener("change", renderReview);
 reviewStatus.addEventListener("change", renderReview);
-reviewStart.addEventListener("click", startReviewQuiz);
+reviewStart.addEventListener("click", () => startReviewQuiz());
 
 startQuizButton.addEventListener("click", () => startQuiz());
 document.querySelector("#retry-quiz").addEventListener("click", () => {
@@ -2055,7 +2165,7 @@ document.addEventListener("keydown", event => {
   if (event.metaKey || event.ctrlKey || event.altKey) return;
 
   const key = event.key.toLowerCase();
-  if (round.answer === null) {
+  if (round.answer === null && round.questions[round.index].skill !== "spelling") {
     const map = { "1": 0, "2": 1, "3": 2, "4": 3, a: 0, b: 1, c: 2, d: 3 };
     if (Object.hasOwn(map, key)) {
       event.preventDefault();

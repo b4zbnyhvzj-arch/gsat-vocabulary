@@ -295,12 +295,12 @@ export function closeStudy() {
   activeCleanup = null;
 }
 
-export async function openStudy({words, title, aliases, settings, storage, revision, loadData, onEnter, onExit}) {
+export async function openStudy({words, title, cursorId, aliases, settings, storage, revision, loadData, onEnter, onExit}) {
   if (!words.length) return;
   closeStudy();
   const token = ++generation;
   const screen = el("screen");
-  const unit = words[0].unitId;
+  const unit = cursorId ?? words[0].unitId;
   let speechToken = 0;
 
   const setSaveWarning = message => {
@@ -389,6 +389,10 @@ export async function openStudy({words, title, aliases, settings, storage, revis
   function renderEnrichment() {
     const word = cards[index];
     const forms = word.verbForms ?? settings[word.id]?.supplementalVerbForms;
+    const kk = word.kk || resolveEntry(word, aliases, content)?.kk;
+    el("kk").textContent = typeof kk === "string" ? kk : "";
+    el("kk").hidden = !el("kk").textContent;
+
     const examples = examplesFor(word, aliases, content, questions);
     const list = el("examples");
     list.replaceChildren();
@@ -556,7 +560,6 @@ export async function openStudy({words, title, aliases, settings, storage, revis
 
     el("pos").textContent = word.partOfSpeech ?? "未標示";
     el("word").textContent = word.english;
-
     const forms = word.verbForms ?? settings[word.id]?.supplementalVerbForms;
     if (forms) {
       el("forms").textContent = `${forms.base} / ${forms.past} / ${forms.pastParticiple}`;
