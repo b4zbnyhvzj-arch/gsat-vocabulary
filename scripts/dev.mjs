@@ -24,6 +24,9 @@ for(const name of ["units","words"]) if(JSON.parse(files.get("/data/"+name+".jso
 if(!files.has("/environment.js")) throw Error("Missing environment.js");
 if(target==="build" || target==="build-prod"){
   mkdirSync("dist");
+  // Pages normally redirects /index.html to /. The SW rejects redirects during install.
+  if(target==="build" && process.env.CF_PAGES==="1")
+    writeFileSync("dist/_redirects","/index.html / 200\n");
   for(const [path,data] of files){
     mkdirSync(dirname("dist"+path),{recursive:true});
     writeFileSync("dist"+path,data);
