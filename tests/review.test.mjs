@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {readEvent, recordAnswer, skillKey, exportRow} from "../learning-record.js";
 import {mastery, masteryIndex, DAY} from "../mastery.js";
 import {dueStatus, grade, schedule} from "../review-scheduler.js";
-import {analyze, reviewEngine, selectReview, filterReview, questionSource} from "../review.js";
+import {analyze, reviewEngine, selectReview, filterReview, recommendReview, questionSource} from "../review.js";
 import {confusions, contrast} from "../confusion.js";
 import {createMixedQuiz, createAdvancedQuiz} from "../quiz.js";
 import {createStudyStorage} from "../storage.js";
@@ -23,8 +23,9 @@ function event(i, extra={}) {
 const events=n=>Array.from({length:n},(_,i)=>event(i));
 const result=rows=>mastery(masteryIndex(rows).get(skillKey(event(0))),now+100*DAY);
 const mistake=(i,n=1)=>({wordId:"w"+i,unitId:"u",lastMissedAt:new Date(now).toISOString(),familiar:false,missCount:n});
-function memory(mistakes=[],history=[]) {
-  let saved=null, tail=Promise.resolve();
+const mistakesFor = bank => bank.words.map((w,i)=>({...mistake(i),unitId:w.unitId}));
+function memory(mistakes=[],history=[],initial=null) {
+  let saved=initial, tail=Promise.resolve();
   const store={
     load:()=>structuredClone(saved),save:s=>{saved=structuredClone(s);},
     mistakes:()=>mistakes,history:()=>history,
@@ -102,7 +103,7 @@ test("smart ranking, weakest direction, weak training and custom filters",()=>{
   assert.equal(report.missing.length,1);
   const [first]=selectReview(report,{limit:1});
   assert.equal(first.wordId,"w0");assert.equal(first.target.skill,"en-zh");
-  assert.ok(selectReview(report,{mode:"weak"}).some(p=>p.wordId==="w2"));
+  assert.ok(!selectReview(report,{mode:"weak"}).some(p=>p.wordId==="w2"));
   const custom=selectReview(report,{mode:"custom",unitId:"u",textbook:"B",minErrors:2,level:1,skill:"zh-en"});
   assert.deepEqual(custom.map(p=>p.wordId),["w1"]);
   assert.throws(()=>selectReview(report,{limit:0}));
@@ -252,7 +253,7 @@ test("selectReview supports filtering multiple units via unitIds",()=>{
   assert.throws(()=>selectReview(report,{mode:"smart",unitIds:"u0"}));
 });
 
-test("interval-v1 dates survive, smart deduplicates, excludes unplayable and allows future and new",()=>{
+test("interval-v1 dates survive, smart deduplicates, excludes unplayable and allows future and unscheduled mistakes",()=>{
   const bank=fixture(6);
   // Add a tiny unit with only 1 word (cannot build multiple-choice question)
   bank.units.push({id:"tiny",name:"Tiny",textbook:"B"});
@@ -284,14 +285,14 @@ test("interval-v1 dates survive, smart deduplicates, excludes unplayable and all
   assert.equal(Math.min(...dated.filter(a=>a.status==="future").map(a=>a.at)),at+2*DAY-60000+600000);
   assert.deepEqual([...new Set(due.map(p=>p.id))].sort(),["w0","w1"]);
   const picks=selectReview(report);
-  assert.deepEqual(picks.map(p=>p.wordId).sort(),bank.words.slice(0,6).map(w=>w.id));
+  assert.deepEqual(picks.map(p=>p.wordId).sort(),bank.words.slice(0,4).map(w=>w.id));
 });
 
 test("selectReview supports wordIds filter for post-quiz mistake drill without unrelated words",()=>{
   const bank=fixture(6);
   const report=analyze(bank,[mistake(0),mistake(1),mistake(2)],[],now);
   const picks=selectReview(report,{mode:"custom",wordIds:["w1","w4"],limit:20});
-  assert.deepEqual(picks.map(p=>p.wordId).sort(),["w1","w4"]);
+  assert.deepEqual(picks.map(p=>p.wordId).sort(),["w1"]);
   assert.throws(()=>selectReview(report,{mode:"custom",wordIds:"w1"}));
 });
 
@@ -320,7 +321,7 @@ test("empty, untested, legacy, insufficient and stable words form one partition"
   assert.ok(familiar.everWrong && !familiar.untested && familiar.level===0);
   assert.equal(five.abilities[2].assessment,"untested");
   const ids=["strengthen","consolidating","mastered"].flatMap(category=>{
-    const list=filterReview(r,{category});
+    const list=filterReview(r,{category,view:"all"});
     assert.equal(list.stats.total,r.stats[category]);
     return list.items.map(w=>w.wordId);
   });
@@ -384,7 +385,7 @@ test("both directions of every distinct meaning and part of speech are required"
   const r=analyze(bank,[],partial);
   assert.equal(r.items[0].abilities.length,6);
   assert.equal(r.items[0].level,1);
-  const s=await memory([],partial).api.start(bank,{wordIds:["w0"]});
+  const s=await memory([mistake(0)],partial).api.start(bank,{wordIds:["w0"]});
   assert.equal(s.questions[0].meaning,"第二義");
   assert.equal(s.questions[0].partOfSpeech,"adj.");
   for(const [count,level] of [[3,2],[5,3]]) {
@@ -400,50 +401,88 @@ test("both directions of every distinct meaning and part of speech are required"
 test("preflight honors exclusions, verb readiness, duplicate glosses and independent abilities",async()=>{
   const bank=fixture(5);
   bank.quizSettings.excludedPairs=[["w0","w1"],["w2","w0"]];
-  let r=analyze(bank,[],learn(0,5));
+  let r=analyze(bank,mistakesFor(bank),learn(0,5));
   assert.equal(r.items[0].complete,false);
   assert.ok(!r.items[0].stable);
   assert.equal(r.items[0].abilities[0].assessment,"unavailable");
   assert.equal(selectReview(r).length,4);
   assert.equal(selectReview(r,{skill:"spelling"}).length,5);
   bank.words[0].pendingVerbForms=true;
-  assert.equal(selectReview(analyze(bank,[],[]),{skill:"spelling"}).length,4);
+  assert.equal(selectReview(analyze(bank,mistakesFor(bank),[]),{skill:"spelling"}).length,4);
   const tiny=fixture(4);
   tiny.words[1].chineseMeanings=["義0、另一義"];
-  r=analyze(tiny,[],[]);
+  r=analyze(tiny,mistakesFor(tiny),[]);
   assert.equal(r.items[0].abilities.find(a=>a.skill==="en-zh").available,false);
   const picks=selectReview(r,{fallback:"en-zh"});
-  const session=await memory().api.start(tiny,{fallback:"en-zh"});
+  const session=await memory(mistakesFor(tiny)).api.start(tiny,{fallback:"en-zh"});
   assert.deepEqual(session.questions.map(q=>q.wordId),picks.map(x=>x.wordId));
   assert.ok(session.questions.every(q=>q.options.length===4));
   assert.equal(session.skipped.length,0);
 });
 
-test("smart 12/6/2, strict category and history scopes, shortage redistribution and mass import",async()=>{
-  const rows=Array.from({length:36},(_,i)=>learn(i,i<20?1:i<30?3:5)).flat();
-  const bank=fixture(1036);
-  const r=analyze(bank,[],rows,now+8*DAY);
-  const picks=selectReview(r);
-  assert.equal(new Set(picks.map(x=>x.wordId)).size,20);
-  assert.deepEqual(["strengthen","consolidating","mastered"].map(c=>picks.filter(x=>x.category===c).length),[12,6,2]);
-  assert.ok(picks.some(p=>p.neverWrong) && picks.every(p=>Number.isFinite(p.score) && p.components));
-  assert.ok(picks.filter(p=>p.untested).length<=4);
-  assert.equal(selectReview(r,{history:"untested"}).length,20);
-  assert.equal(selectReview(r,{history:"mistakes"}).length,0);
-  assert.equal(selectReview(r,{wordIds:[]}).length,0);
-  for (const category of ["strengthen","consolidating","mastered"]) {
-    const subset=selectReview(r,{category,skill:"en-zh",textbook:"B",unitId:"u"});
-    assert.ok(subset.every(p=>p.category===category && p.target.skill==="en-zh"));
-    assert.equal(subset.length,Math.min(20,r.stats[category]));
-    const s=await memory([],rows).api.start(bank,{category});
-    assert.deepEqual(s.questions.map(q=>q.wordId).sort(),subset.map(p=>p.wordId).sort());
+test("home and all review modes exclude thousands of Lv0–1 non-mistakes even in full view",async()=>{
+  const bank=fixture(5000);
+  const rows=Array.from({length:2000},(_,i)=>learn(i,1,["zh-en"])).flat();
+  const clean=analyze(bank,[],rows);
+  assert.equal(clean.stats.strengthen,5000);
+  assert.equal(clean.stats.untested,3000);
+  assert.deepEqual(recommendReview(clean).picks,[]);
+  assert.ok(recommendReview(clean).empty);
+  assert.equal((await memory([],rows).api.start(bank)).status,"empty");
+  const errors=[mistake(1),{...mistake(2),familiar:true}];
+  rows.push(wrong(10),wrong(11));
+  const report=analyze(bank,errors,rows,now+12*DAY);
+  assert.equal(filterReview(report).stats.total,3);
+  assert.equal(filterReview(report,{view:"all"}).stats.total,5000);
+  assert.equal(filterReview(report,{view:"untested"}).stats.total,3000);
+  const home=recommendReview(report);
+  assert.equal(home.roundCount,3);
+  assert.deepEqual(home.picks.map(p=>p.wordId).sort(),["w0","w1","w2"]);
+  for(const mode of ["smart","custom","weak","study","drill"]){
+    const picks=selectReview(report,{mode,view:"all",wordIds:["w0","w1","w2","w5","w4999"]});
+    assert.ok(picks.length && picks.every(p=>p.everWrong));
   }
-  const short=analyze(fixture(100),[],rows.filter(e=>Number(e.wordId.slice(1))<8));
-  assert.equal(selectReview(short).filter(x=>x.untested).length,12);
-  assert.equal(selectReview(analyze(fixture(100),[],[])).length,20);
-  assert.equal(selectReview(r,{category:"strengthen"}).filter(p=>p.untested).length,4);
-  assert.throws(()=>selectReview(r,{category:"future"}));
-  assert.throws(()=>selectReview(r,{history:"other"}));
+  const session=await memory(errors,rows).api.start(bank,{category:"strengthen",view:"all",now:now+12*DAY});
+  assert.equal(session.initial,home.roundCount);
+  assert.deepEqual(session.questions.map(q=>q.wordId),home.picks.map(p=>p.wordId));
+  assert.equal(selectReview(report,{history:"untested"}).length,0);
+  assert.equal(selectReview(report,{wordIds:[]}).length,0);
+  assert.throws(()=>selectReview(report,{category:"future"}));
+  assert.throws(()=>selectReview(report,{history:"other"}));
+});
+
+test("mistake quotas, priority, strict practice, Lv3 cap and shortage fallback",async()=>{
+  const bank=fixture(100);
+  const rows=Array.from({length:40},(_,i)=>learn(i,i<20?1:i<30?3:5)).flat();
+  const errors=mistakesFor(bank).slice(0,40);
+  const r=analyze(bank,errors,rows);
+  const picks=selectReview(r);
+  assert.equal(new Set(picks.map(p=>p.wordId)).size,20);
+  assert.deepEqual(picks.map(p=>p.category),[...Array(12).fill("strengthen"),
+    ...Array(6).fill("consolidating"),...Array(2).fill("mastered")]);
+  assert.ok(picks.every(p=>p.everWrong && p.components && Number.isFinite(p.score)));
+  for(const category of ["strengthen","consolidating","mastered"]){
+    const options={category,skill:"en-zh",textbook:"B",unitId:"u"};
+    const subset=selectReview(r,options);
+    assert.equal(subset.length,filterReview(r,{category}).stats.total);
+    assert.ok(subset.every(p=>p.category===category && p.target.skill==="en-zh"));
+    const session=await memory(errors,rows).api.start(bank,options);
+    assert.deepEqual(session.questions.map(q=>q.wordId),subset.map(p=>p.wordId));
+  }
+  assert.equal(selectReview(analyze(bank,errors.slice(30),rows)).length,2);
+  assert.equal(selectReview(analyze(bank,errors.slice(0,20),rows)).length,20);
+  assert.equal(selectReview(analyze(bank,errors.slice(19),rows)).length,13);
+});
+
+test("legacy mixed sessions stay intact until explicit abandon and cannot submit unrelated questions",async()=>{
+  const bank=fixture();
+  const old=await memory(mistakesFor(bank)).api.start(bank);
+  const {api,history}=memory([],[],old);
+  assert.equal((await api.resume()).status,"incompatible");
+  await assert.rejects(api.submit(old.questions[0].id,0),/舊版/);
+  assert.equal(history.length,0);
+  assert.deepEqual(await api.abandon(old.id),old);
+  assert.equal(await api.resume(),null);
 });
 
 test("repeated queries share replay only until sequence or restore revision changes",async()=>{
@@ -468,12 +507,12 @@ test("repeated queries share replay only until sequence or restore revision chan
 test("automatic direction seeks missing evidence, hardship cools down, older peers rotate in",()=>{
   const bank=fixture(8);
   const rows=learn(0,9,["zh-en"]);
-  const [pick]=selectReview(analyze(bank,[],rows,now+10*DAY),{wordIds:["w0"]});
+  const [pick]=selectReview(analyze(bank,[mistake(0)],rows,now+10*DAY),{wordIds:["w0"]});
   assert.equal(pick.target.skill,"en-zh");
   const practiced=[];
   const history=bank.words.flatMap((_,i)=>learn(i,1,["zh-en"]));
   for(let i=0;i<8;i++){
-    const r=analyze(bank,[],history,now+DAY+i*1000);
+    const r=analyze(bank,mistakesFor(bank),history,now+DAY+i*1000);
     const [p]=selectReview(r,{limit:1});
     practiced.push(p.wordId);
     history.push(event(i+10,{wordId:p.wordId,meaning:p.target.meaning,skill:p.target.skill,
@@ -502,7 +541,7 @@ test("unavailable entries stay in the report, practice never substitutes outside
   const bank=fixture(8);
   bank.units.push({id:"solo",textbook:"X",name:"Solo"});
   bank.words[0].unitId="solo";
-  const r=analyze(bank,[],[]);
+  const r=analyze(bank,mistakesFor(bank),[]);
   assert.equal(filterReview(r,{textbook:"X"}).stats.total,1);
   assert.equal(selectReview(r,{textbook:"X"}).length,0);
   assert.equal(selectReview(r,{textbook:"X",skill:"spelling"})[0].wordId,"w0");
@@ -527,7 +566,7 @@ test("explicit post-result drill keeps round scoring but cannot earn independent
 
 test("abandon clears an active review session early while keeping committed answers",async()=>{
   const bank=fixture();
-  const {api,history}=memory();
+  const {api,history}=memory(mistakesFor(bank));
   const s=await api.start(bank,{mode:"smart",limit:3,skill:"zh-en"});
   assert.equal(s.status,"active");
   const q=s.questions[0];

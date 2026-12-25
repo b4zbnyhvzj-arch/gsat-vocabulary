@@ -62,8 +62,15 @@ async function exercise() {
   await wait(()=>!$("#home-review-action").hidden,"home allows a bank without scheduled events");
   const initial=await engine.query(bank);
   check(initial.stats.total===5 && initial.stats.untested===4 && initial.stats.strengthen===5,"initial partition");
+  check($("#home-review-title").textContent.includes("練習 1 個"),"home count excludes fresh words");
+  click("#home-review-action");
+  await wait(()=>!$("#quiz-screen").hidden,"home start");
+  const homeSession=await engine.resume();
+  check(homeSession.initial===1 && homeSession.questions[0].wordId==="w0","home selected non-mistake");
+  click("#end-review-quiz");
+  await wait(()=>!$("#home-review-action").disabled && !$("#home-review-card").hidden && !$(".unit-row").closest("[hidden]"),"home return");
   click(".unit-row"); click("#start-quiz");
-  await wait(()=>$(".quiz-option"),"quiz");
+  await wait(()=>!$("#quiz-screen").hidden && $(".quiz-option"),"quiz");
   const wrong=()=>[...frame.contentDocument.querySelectorAll(".quiz-option")].find(o=>
     bank.words.some(w=>w.chineseMeanings[0]!==$("#question-meaning").textContent && o.textContent.includes(w.english)));
   const b=wrong(); b.click(); b.click();
@@ -72,6 +79,8 @@ async function exercise() {
   check(JSON.parse(localStorage[studyKey]).quizResults[0].totalQuestions===1,"per answer");
   click("#leave-quiz"); click("#review-tab");
   await wait(()=>!$("#start-review-quiz").disabled,"review");
+  check($("#review-list").children.length===mistakes().length,"default mistakes");
+  click('[data-history="all"]');
   check($("#review-list").children.length===5 && $("#review-tracked-count").textContent==="5","whole list");
   check(!/到期|逾期|複習期限/.test(frame.contentDocument.body.textContent),"deadline labels");
   change("#review-category","mastered");
@@ -85,11 +94,14 @@ async function exercise() {
     "untested became mistakes");
   change("#review-history","mistakes");
   check($("#review-list").children.length===mistakes().length,"mistakes only");
-  change("#review-history","");
+  change("#review-history","all");
   click("#start-review-quiz");
   await wait(()=>!$("#quiz-screen").hidden,"smart");
   check(!$("#end-review-quiz").hidden,"early-end button visible in review");
-  wrong().click();
+  const active=await engine.resume();
+  check(active.initial===mistakes().length && active.questions.every(q=>mistakes().some(m=>m.wordId===q.wordId)),"mixed selection");
+  const first=active.questions[0];
+  frame.contentDocument.querySelectorAll(".quiz-option")[first.options.findIndex(o=>!o.isCorrect)].click();
   await wait(()=>!$("#next-question").hidden,"retest");
   const paused=await engine.pause();
   check(paused.index===1 && paused.questions.length===paused.initial+1,"retest queued");
@@ -100,7 +112,7 @@ async function exercise() {
   await wait(()=>!$("#quiz-screen").hidden,"reopened");
   const resumed=await engine.resume();
   check(JSON.stringify(resumed)===JSON.stringify(paused),"order changed");
-  check($("#question-meaning").textContent===paused.questions[1].meaning,"cursor");
+  check($("#question-meaning").textContent===(paused.questions[1].prompt??paused.questions[1].meaning),"cursor");
   while(!$("#quiz-screen").hidden){
     const s=await engine.resume(), q=s.questions[s.index];
     frame.contentDocument.querySelectorAll(".quiz-option")[q.options.findIndex(o=>o.isCorrect)].click();
@@ -164,7 +176,7 @@ async function exercise() {
   const same=await data.restore(JSON.stringify(makeLearningBackup(snapshot.bank,snapshot.history)),snapshot.token);
   const reopened=reviewEngine(createLearningData(localStorage,navigator.locks),same.revision);
   check(stable===JSON.stringify((await reopened.query(bank)).items),"replay changed after same-data restore");
-  check((await reopened.query(bank)).stats.untested===0,"smart did not cover new words");
+  check((await reopened.query(bank)).stats.untested===report.stats.untested,"smart touched new words");
   const restored=await data.restore(JSON.stringify(makeLearningBackup(bank,JSON.parse(beforeUpgrade))),snapshot.token);
   const other=reviewEngine(data,restored.revision);
   check((await other.history()).length===0 && !(await other.resume()),"stale events after restore");
@@ -174,7 +186,7 @@ async function exercise() {
   let stale=false;
   try { await engine.resume(); } catch { stale=true; }
   check(stale,"stale tab permitted");
-  await wait(async()=> (await caches.keys()).some(k=>k.includes("v0.16.0")),"sw install");
+  await wait(async()=> (await caches.keys()).some(k=>k.includes("v0.16.1")),"sw install");
   for(const path of ["review","review-session","mastery","confusion","learning-record","review-scheduler"])
     await wait(async()=>!!await caches.match("/"+path+".js"),"offline "+path);
   await navigator.serviceWorker.ready;

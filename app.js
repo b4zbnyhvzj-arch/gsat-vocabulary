@@ -3,7 +3,7 @@ import {production, defaultSheet} from "./environment.js";
 import {deviceStore, registerDevice, syncService} from "./device-sync.js";
 import {play, startSpeech, finishSpeech, stopSpeech} from "./pronunciation.js";
 import {studyCard, readSheets, verifySource, headers, prepareSheets, authorize, prepareIdentity} from "./sheets.js";
-import {questionSource, reviewEngine, selectReview, filterReview, REVIEW} from "./review.js";
+import {questionSource, reviewEngine, selectReview, filterReview, recommendReview, REVIEW} from "./review.js";
 import {contrast} from "./confusion.js";
 import {randomId as newRoundId} from "./learning-record.js";
 import {pendingCount, pending as pendingEvents, markSent, historyRows} from "./attempts.js";
@@ -380,23 +380,23 @@ function renderHomeReviewCard() {
   }
   homeReviewCard.hidden = false;
   homeReviewError.hidden = true;
-  const {roundCount, activeSession, stats} = reminderState;
-  const mode = REVIEW_MODES[activeSession?.mode]?.label ?? "智慧複習";
+  const {roundCount, activeSession, stats, incompatible} = reminderState;
+  const mode = REVIEW_MODES[activeSession?.mode]?.label ?? "錯題智慧複習";
   homeReviewCard.className = "home-review-card " + (activeSession ? "is-active" : roundCount ? "is-ready" : "is-clear");
-  homeReviewLabel.textContent = activeSession ? "繼續練習" : "智慧複習";
-  homeReviewTitle.textContent = activeSession
+  homeReviewLabel.textContent = activeSession ? "繼續練習" : "錯題智慧複習";
+  homeReviewTitle.textContent = incompatible ? "請先結束舊版混合複習，已作答紀錄會保留" : activeSession
     ? `${mode} · 第 ${activeSession.index + 1} / ${activeSession.questions.length} 題`
     : roundCount ? `建議練習 ${roundCount} 個單字 · 約 ${estimateReviewMinutes(roundCount)} 分鐘`
-    : stats.empty ? "尚無資料" : "選項不足，可至複習頁選擇拼寫";
+    : stats.empty ? "目前沒有錯題" : "目前沒有適合推薦的錯題";
   homeReviewMeta.hidden = stats.empty;
   homeReviewMeta.textContent = stats.empty ? "" :
     `已掌握 ${stats.mastered} / ${stats.total}（${accuracyFormat.format(stats.masteryRatio)}）`;
   renderMasteryBar(document.querySelector("#home-mastery-bar"), stats);
   homeReviewAction.textContent = activeSession ? "繼續複習" : "開始複習";
-  homeReviewAction.hidden = !activeSession && !roundCount;
+  homeReviewAction.hidden = incompatible || !activeSession && !roundCount;
   homeReviewAction.disabled = openingReview;
   if (homeReviewAbandon) {
-    homeReviewAbandon.hidden = !activeSession;
+    homeReviewAbandon.hidden = !activeSession && !incompatible;
     homeReviewAbandon.disabled = openingReview;
   }
 }
@@ -404,8 +404,8 @@ function renderHomeReviewCard() {
 function applyReviewReminder(report, saved) {
   if (!activeBank || !report) return reminderState;
   reminderState = {
-    ready: true, stats: report.stats,
-    roundCount: selectReview(report, {fallback: reverseMode ? "en-zh" : "zh-en"}).length,
+    ready: true, ...recommendReview(report, reverseMode ? "en-zh" : "zh-en"),
+    incompatible: saved?.status === "incompatible",
     activeSession: saved?.status === "active" ? saved : null,
   };
   reminderDirty = false;
@@ -1023,7 +1023,7 @@ function showResults(completed) {
         return `${unitNames.get(id)} ${score.correctCount}/${score.totalQuestions}`;
       }).join(" · ")
     : unitNames.get(unitId);
-  resultBack.textContent = isReview ? (lastResultFromHome ? "返回首頁" : "返回複習") : "返回單元";
+  resultBack.textContent = isReview ? (lastResultFromHome ? "返回首頁" : "返回錯題本") : "返回單元";
   document.querySelector("#correct-total").textContent = `${correctCount} / ${total}`;
   document.querySelector("#wrong-total").textContent = mistakes.length;
   document.querySelector("#accuracy").textContent = accuracyFormat.format(accuracy);
@@ -1135,7 +1135,7 @@ async function storeChange(message, action) {
 
 const REVIEW_MODES = {
   drill: {label: "本次錯題加強"},
-  smart: { index: "0", label: "智慧複習", cta: "開始智慧複習", desc: "依掌握度安排練習，自動挑選需要加強的方向。" },
+  smart: { index: "0", label: "錯題智慧複習", cta: "開始錯題智慧複習", desc: "依掌握度安排練習，自動挑選需要加強的方向。" },
   weak: { index: "1", label: "弱點特訓", cta: "開始弱點特訓", desc: "集中強化近期錯誤率高、掌握度低與容易混淆的單字。" },
   study: { index: "2", label: "錯題學習", cta: "開始錯題學習", desc: "以單字卡重新複習曾答錯的單字，不影響掌握度。" },
   custom: { index: "3", label: "自訂複習", cta: "開始自訂複習", desc: "自由篩選題型、單元、掌握程度與每輪題數進行練習。" },
@@ -1271,7 +1271,7 @@ const reviewModeButtons = [...document.querySelectorAll(".review-mode-btn:not(.r
 const reviewMetricButtons = [...document.querySelectorAll(".review-metric-btn")];
 const reviewHistoryBar = document.querySelector("#review-history-bar");
 const reviewHistoryButtons = [...document.querySelectorAll(".review-history-btn")];
-const REVIEW_HISTORY_INDEX = { "": "0", mistakes: "1", untested: "2" };
+const REVIEW_HISTORY_INDEX = { mistakes: "0", all: "1", untested: "2" };
 
 function syncReviewUnitsUI() {
   const total = activeBank?.units?.length ?? 0;
@@ -1473,7 +1473,7 @@ function reviewOptions() {
     textbook: control("book").value,
     skill: control("skill").value === "direction" ? fallback : control("skill").value, fallback,
     level: control("level").value === "" ? null : Number(control("level").value),
-    category: control("category").value, history: control("history").value, limit: control("limit").valueAsNumber,
+    category: control("category").value, limit: control("limit").valueAsNumber,
     minErrors: control("errors").valueAsNumber, minErrorRate: Number(control("rate").value)};
 }
 function reviewFailure(error) {
@@ -1488,17 +1488,22 @@ function updateReviewPractice() {
   try {
     const options = reviewOptions();
     const picks = selectReview(reviewReport, options);
-    const filtered = filterReview(reviewReport, options);
+    const view = control("history").value;
+    const listOptions = view === "mistakes" ? {...options, view} :
+      {view, category: options.category, unitIds: options.unitIds, textbook: options.textbook};
+    const filtered = filterReview(reviewReport, listOptions);
     const metricStats = options.category
-      ? filterReview(reviewReport, {...options, category: ""}).stats
+      ? filterReview(reviewReport, {...listOptions, category: ""}).stats
       : filtered.stats;
     renderReviewMetrics(metricStats);
     renderReviewList(filtered.items);
     renderReviewConfusions(new Set(filtered.items.map(item => item.wordId)));
-    reviewStart.disabled = openingReview || !picks.length;
+    reviewReport.canStart = !!picks.length && !reviewReport.incompatible;
+    reviewStart.disabled = openingReview || !reviewReport.canStart;
+    if (reviewReport.incompatible) reviewFailure(Error("請先結束舊版混合複習，已作答紀錄會保留。"));
     reviewQuizCount.textContent = picks.length
-      ? `本輪將選入 ${numberFormat.format(picks.length)} 個單字`
-      : filtered.items.length ? "此範圍無可用題目，可更換題型或改選拼寫。" : "目前沒有符合條件的單字。";
+      ? `本輪只練習 ${numberFormat.format(picks.length)} 個曾答錯的單字`
+      : "目前沒有符合條件且可出題的錯題。";
     reviewQuizNote.hidden = !reviewReport.missing.length;
     reviewQuizNote.textContent = `${reviewReport.missing.length} 個單字已不在題庫，保留紀錄並略過。`;
   } catch (error) {
@@ -1522,7 +1527,7 @@ function studyMistakes(words, title = "錯題學習") {
 function renderReviewMetrics(stats) {
   control("tracked-count").textContent = numberFormat.format(stats.total);
   control("progress").textContent = stats.empty ? " · 尚無資料" :
-    ` · 尚未測驗 ${numberFormat.format(stats.untested)} · 掌握度 ${accuracyFormat.format(stats.masteryRatio)}`;
+    `${stats.untested ? " · 尚未測驗 " + numberFormat.format(stats.untested) : ""} · 掌握度 ${accuracyFormat.format(stats.masteryRatio)}`;
   for (const key of ["strengthen", "consolidating", "mastered"])
     control(key + "-count").textContent = numberFormat.format(stats[key]);
   renderMasteryBar(document.querySelector("#review-mastery-bar"), stats);
@@ -1638,8 +1643,12 @@ async function renderReview() {
       if (!topPair.has(pair.from) && wordsById.has(pair.to)) topPair.set(pair.from, pair);
     }
     reviewReport = {...report, topPair};
-    if (saved?.status === "active") {
-      const modeName = REVIEW_MODES[saved.mode]?.label ?? "智慧複習";
+    if (saved?.status === "incompatible") {
+      resumeButton.hidden = true;
+      resumeWrap.hidden = false;
+      reviewReport.incompatible = true;
+    } else if (saved?.status === "active") {
+      const modeName = REVIEW_MODES[saved.mode]?.label ?? "錯題智慧複習";
       const meta = document.querySelector("#review-resume-meta");
       if (meta) meta.textContent = `${modeName} · 第 ${saved.index + 1} / ${saved.questions.length} 題`;
       resumeButton.hidden = false;
@@ -1674,7 +1683,7 @@ function openReviewSession(saved, titleOverride = null, { fromHome = false } = {
       english: saved.questions.find(q => q.wordId === e.wordId)?.english ?? e.wordId,
       meaning: e.meaning,
     }))};
-  const baseTitle = titleOverride ?? REVIEW_MODES[saved.mode]?.label ?? "智慧複習";
+  const baseTitle = titleOverride ?? REVIEW_MODES[saved.mode]?.label ?? "錯題智慧複習";
   document.querySelector("#quiz-title").textContent =
     baseTitle + (saved.skipped.length ? ` · 略過 ${saved.skipped.length} 題` : "");
   showScreen(quizScreen);
@@ -1702,7 +1711,7 @@ async function startReviewQuiz(resume = false) {
     openingReview = false;
     resumeButton.disabled = false;
     if (abandonButton) abandonButton.disabled = false;
-    reviewStart.disabled = !reviewReport || !reviewEmpty.hidden;
+    reviewStart.disabled = !reviewReport?.canStart;
     if (homeReviewAction) homeReviewAction.disabled = false;
     if (homeReviewAbandon) homeReviewAbandon.disabled = false;
   }
@@ -1741,7 +1750,7 @@ async function abandonReviewSession({ sessionId = null, returnTo = null } = {}) 
     openingReview = false;
     resumeButton.disabled = false;
     if (abandonButton) abandonButton.disabled = false;
-    if (reviewReport) reviewStart.disabled = !reviewEmpty.hidden;
+    reviewStart.disabled = !reviewReport?.canStart;
     if (homeReviewAction) homeReviewAction.disabled = false;
     if (homeReviewAbandon) homeReviewAbandon.disabled = false;
     if (endReviewBtn) endReviewBtn.disabled = false;

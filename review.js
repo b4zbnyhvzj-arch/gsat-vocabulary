@@ -7,7 +7,7 @@ import {confusions} from "./confusion.js";
 import {reviewQuestions} from "./quiz.js";
 
 export const REVIEW = Object.freeze({
-  limit: 20, newShare: .20, cooldown: 600000, confusionDays: 30,
+  limit: 20, cooldown: 600000, confusionDays: 30,
   shares: Object.freeze({strengthen: .60, consolidating: .30, mastered: .10}),
 });
 const modes = ["smart", "weak", "study", "custom", "drill"];
@@ -21,7 +21,7 @@ function historyIndex(events) {
   const groups = masteryIndex(events, (e, key) => {
     previous.set(e.wordId, e);
     if (e.isCorrect) counts.correct++;
-    else misses.set(e.wordId, (misses.get(e.wordId) ?? 0) + 1);
+    else if (e.isCorrect === false) misses.set(e.wordId, (misses.get(e.wordId) ?? 0) + 1);
     if (e.first == null) counts.unknown++;
     else if (e.first) counts.first++;
     else counts.retries++;
@@ -77,9 +77,12 @@ export function analyze(bank, mistakes, events, now = Date.now()) {
   return reportFor(bank, mistakes, historyIndex(events), now);
 }
 
+const validMistake = m => Number.isSafeInteger(m?.missCount) && m.missCount > 0 &&
+  Number.isFinite(Date.parse(m.lastMissedAt));
+
 function reportFor(bank, mistakes, index, now = Date.now()) {
   const {groups, states, previous, misses, counts, pairs, recentPairs, lastReview, ages} = index;
-  const errors = new Map(mistakes.map(m => [m.wordId, m]));
+  const errors = new Map(mistakes.filter(validMistake).map(m => [m.wordId, m]));
   const books = new Map(bank.units.map(u => [u.id, u.textbook]));
   const playable = reviewQuestions(bank);
   const items = [];
@@ -116,7 +119,7 @@ function reportFor(bank, mistakes, index, now = Date.now()) {
 // All filters are intersections. Listing retains unavailable words; only practice
 // needs a buildable question. A selected category always refers to the whole word.
 function matches(report, {mode = "smart", skill = "auto", unitId, unitIds, wordIds, textbook,
-  category, history, level, minErrors = 0, minErrorRate = 0, includePairs = true, fallback = "zh-en"} = {}) {
+  category, history, level, minErrors = 0, minErrorRate = 0, includePairs = true, fallback = "zh-en"} = {}, view = "mistakes") {
   if (!modes.includes(mode) || ![...types, "auto"].includes(skill) || !types.includes(fallback) ||
       (category && !categories.includes(category)) || (history && !["mistakes", "untested"].includes(history)) ||
       !Number.isFinite(minErrorRate) || minErrorRate < 0 || minErrorRate > 1 ||
@@ -128,6 +131,8 @@ function matches(report, {mode = "smart", skill = "auto", unitId, unitIds, wordI
   const words = wordIds && new Set(wordIds);
   const selected = [];
   for (const item of report.items) {
+    if (view === "mistakes" && !item.everWrong) continue;
+    if (view === "untested" && !item.untested) continue;
     const {word, mistake, abilities, pairCount} = item;
     if ((unitId && unitId !== word.unitId) || (units && !units.has(word.unitId)) ||
         (words && !words.has(word.id)) || (textbook && textbook !== item.textbook) ||
@@ -150,8 +155,10 @@ function matches(report, {mode = "smart", skill = "auto", unitId, unitIds, wordI
   return selected;
 }
 
-export function filterReview(report, options) {
-  const items = matches(report, options).map(x => x.item);
+export function filterReview(report, options = {}) {
+  const {view = "mistakes"} = options;
+  if (!["mistakes", "all", "untested"].includes(view)) throw Error("無效的檢視範圍。");
+  const items = matches(report, options, view).map(x => x.item);
   return {items, stats: statistics(items)};
 }
 
@@ -178,7 +185,8 @@ function priority(item, a, report, rotate) {
 function rankReview(report, options) {
   const {fallback = "zh-en", mode = "smart"} = options;
   const ranked = [];
-  for (const {item, targets} of matches(report, options)) {
+  // The display view never enters the practice query.
+  for (const {item, targets} of matches(report, options, "mistakes")) {
     let best;
     const rotate = targets.filter(a => a.available).length > 1;
     for (const a of targets) {
@@ -209,23 +217,22 @@ export function selectReview(report, options = {}) {
   if (!Number.isInteger(limit) || limit < 1 || limit > 200)
     throw Error("請檢查複習條件，題數範圍為 1–200。");
   const ranked = rankReview(report, options);
-  if (mode !== "smart" || options.history === "untested") return ranked.slice(0, limit);
+  if (mode !== "smart" || options.category) return ranked.slice(0, limit);
   const slots = quotas(limit);
-  // Reserve a bounded part of the strengthen quota so new words cannot
-  // starve behind a permanent pool of practiced words. Tested overflow
-  // always fills remaining vacancies before exceeding the new-word cap.
-  const fresh = ranked.filter(p => p.untested);
-  const reserved = fresh.splice(0, Math.min(slots.strengthen, Math.floor(limit * REVIEW.newShare)));
-  slots.strengthen -= reserved.length;
-  const picks = [], overflow = [];
-  for (const pick of ranked) {
-    if (pick.untested) continue;
-    if (slots[pick.category] > 0) {
-      slots[pick.category]--;
-      picks.push(pick);
-    } else overflow.push(pick);
-  }
-  return picks.concat(reserved, overflow, fresh).slice(0, limit);
+  const buckets = Object.fromEntries(categories.map(key => [key, ranked.filter(p => p.category === key)]));
+  // Fill shortages with weaker mistakes first. Never expand the Lv3 quota
+  // merely to reach the requested size.
+  const spare = limit - categories.reduce((n,key) => n + Math.min(slots[key], buckets[key].length), 0);
+  const weak = buckets.strengthen.slice(0, slots.strengthen + spare);
+  const extra = spare - Math.max(0, weak.length - slots.strengthen);
+  return weak.concat(buckets.consolidating.slice(0, slots.consolidating + extra),
+    buckets.mastered.slice(0, slots.mastered));
+}
+
+export function recommendReview(report, fallback = "zh-en") {
+  const picks = selectReview(report, {fallback});
+  const stats = filterReview(report).stats;
+  return {picks, stats, roundCount: picks.length, empty: !picks.length};
 }
 
 // App constructs short-lived engines. Share only the replay index, keyed by
@@ -233,14 +240,24 @@ export function selectReview(report, options = {}) {
 const indexes = new WeakMap();
 export function reviewEngine(data, revision, policy = schedule) {
   const locked = action => data.withRecords(revision, action);
-  async function inspect(store, bank, now) {
+  async function replay(store) {
     const sequence = await store.sequence?.();
     let cached = indexes.get(data);
     if (sequence == null || !cached || cached.revision !== revision || cached.sequence !== sequence) {
       cached = {revision, sequence, index: historyIndex(await store.history())};
       if (sequence != null) indexes.set(data, cached);
     }
-    return reportFor(bank, store.mistakes(), cached.index, now);
+    return cached.index;
+  }
+  async function inspect(store, bank, now) {
+    return reportFor(bank, store.mistakes(), await replay(store), now);
+  }
+  async function compatible(store, session) {
+    const known = new Set(store.mistakes().filter(validMistake).map(m => m.wordId));
+    const remaining = session.questions.slice(session.index).filter(q => !known.has(q.wordId));
+    if (!remaining.length) return true;
+    const {misses} = await replay(store);
+    return remaining.every(q => misses.has(q.wordId));
   }
   const resume = () => locked(async store => {
     const session = await store.load();
@@ -248,6 +265,8 @@ export function reviewEngine(data, revision, policy = schedule) {
         session.index !== session.answers.length || !["active","completed"].includes(session.status) ||
         (session.status === "active" && !session.questions[session.index]?.id)))
       throw Error("複習進度格式不符，已保留原始資料。");
+    if (session?.status === "active" && !await compatible(store, session))
+      return {id: session.id, status: "incompatible"};
     return session;
   });
   return {
@@ -267,6 +286,7 @@ export function reviewEngine(data, revision, policy = schedule) {
       const picks = selectReview(await inspect(store, bank, options.now), options);
       if (options.mode === "study") return {status: picks.length ? "study" : "empty", words: picks.map(p => p.word)};
       if ((await store.load())?.status === "active") throw Error("請先繼續未完成的複習。");
+      if (!picks.length) return {status:"empty", skipped:[], reason:"no-eligible-mistakes"};
       const session = buildSession(bank, picks, options);
       if (session.status === "active") await store.save(session);
       return session;
@@ -274,6 +294,7 @@ export function reviewEngine(data, revision, policy = schedule) {
     submit: (token, response, {hinted = false, now, elapsedMs} = {}) => locked(async store => {
       const session = await store.load();
       const q = current(session, token);
+      if (!await compatible(store, session)) throw Error("請先結束舊版混合複習。");
       const event = recordAnswer(q, response, {sessionId: session.id, mode: session.mode, hinted, now, elapsedMs});
       const next = nextSession(session, event);
       await store.commit({event, session: next, schedule: policy});

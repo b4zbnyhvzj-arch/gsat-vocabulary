@@ -1,11 +1,23 @@
-# 全庫掌握度與複習介面 · v0.16.0 DEV
+# 錯題本與全庫掌握度檢視 · v0.16.1 DEV
 
 以 `review.js` 為唯一查詢與選題入口。沿用 `app.js` 的 `activeBank`（已經 bank.js 驗證）、`learning()`、`revision`。所有報告、選項、事件與工作階段快照均唯讀。資料只在本機，DEV 不上傳。UI 只負責呈現、傳入條件和實際答案，不計分、不改資料、不自行算權重、等級或分母。
+
+## 候選範圍
+
+| 入口 | 資料與限制 |
+| --- | --- |
+| 首頁錯題智慧複習 | recommendReview(report, fallback) 回傳 picks、roundCount、stats、empty。數量直接取可出題且去重後的 picks.length。空集合隱藏開始鍵，stats.empty 表示沒有錯題，empty 也可能是錯題無法出題 |
+| 錯題本預設 | filterReview(report) 只列 everWrong。Lv0–1 待加強、Lv2 鞏固中、Lv3 已掌握互斥，已熟悉及 Lv3 歷史錯題仍在列表 |
+| 全部單字／尚未測驗 | view 設 all 或 untested，只影響列表、統計。切換時同一分類、單元及教材條件保留。題型、錯誤次數等練習條件不套用到全庫檢視 |
+| 智慧複習、分類練習、自訂、弱點特訓、錯題卡及結果頁立即加強 | selectReview 和 api.start 固定從歷史錯題篩選，view 無法擴大候選。分類練習嚴格限制 category。誤選干擾字不因此變成錯題。對照卡及選擇題干擾選項可包含非錯題，不能作為該輪目標 |
+| 一般測驗、單字學習 | 沿用原單元、混合、例句測驗和 openStudy。無須曾答錯。所有有效單字沿用同一掌握度演算法，閱讀不計分 |
+
+錯題依當前還原版本有效的錯題摘要或明確答錯的逐題事件判定，以 wordId 比對。無錯誤紀錄的低等級字和新字均不得補位。智慧複習預設 20 字，依序安排待加強、鞏固中、已掌握各 12、6、2 個。餘額先給待加強再給鞏固中，Lv3 維持低頻上限。手動指定已掌握分類可練至 limit。舊 history="untested" 條件會與錯題資格取交集得到空集合，檢視請改傳 view。
 
 ## 查詢與啟動
 
 ```js
-import {reviewEngine, filterReview, selectReview, REVIEW} from "./review.js";
+import {reviewEngine, filterReview, selectReview, recommendReview, REVIEW} from "./review.js";
 
 const api = reviewEngine(learning(), revision);
 const report = await api.query(activeBank);
@@ -15,24 +27,28 @@ const reinforce = {...smart, category: "strengthen"};
 const consolidate = {...smart, category: "consolidating"};
 const verify = {...smart, category: "mastered"};
 const errors = {...smart, history: "mistakes"};
-const unseen = {...smart, history: "untested"};
+const home = recommendReview(report);
+const notebook = filterReview(report);
+const all = filterReview(report, {view: "all"});
+const unseen = filterReview(report, {view: "untested"});
 const spelling = {...smart, skill: "spelling"};
 const subset = filterReview(report, consolidate); // items + stats，未截斷
 const preview = selectReview(report, consolidate); // 只含可出題項，附 target、score、components
 
 async function enter(options = smart) {
   const prior = await api.resume();
+  if (prior?.status === "incompatible") return prior;
   if (prior?.status === "active" && options.mode !== "study") {
     // 先顯示「繼續上次複習」，不可當作新篩選結果直接開始。
     return {resumeRequired: true, session: prior};
   }
   return api.start(activeBank, options);
 }
-// 全庫 await enter()，指定分類 await enter(verify)，只練新字 await enter(unseen)
+// 首頁 await enter()，指定錯題分類 await enter(verify)。不要把檢視條件寫進練習設定。
 ```
 
 - `report.items` 每個有效 wordId 一筆，包含未測驗、已熟悉、選項不足、三態待補的詞。已移除的詞只在 `missing` 保留歷史錯題，不列分母。缺少可出題方向時，顯示「不可評估」。`filterReview` 保留符合條件但不可出題的字。列表可分頁，統計用完整篩選結果，練習數用 preview.length。
-- `stats` 各欄位皆為同一份列表的統計。strengthen（待加強 Lv0–1）＋ consolidating（鞏固中 Lv2）＋ mastered（已掌握 Lv3）＝ total。untested 是待加強的子集。masteryRatio 為 mastered / total，範圍 0–1。無單字時 empty 為 true，比例為 null，顯示「尚無資料」。首頁用 report.stats，篩選畫面用 subset.stats。
+- `stats` 各欄位皆為同一份列表的統計。strengthen（待加強 Lv0–1）＋ consolidating（鞏固中 Lv2）＋ mastered（已掌握 Lv3）＝ total。untested 是待加強的子集。masteryRatio 為 mastered / total，範圍 0–1。無單字時 empty 為 true，比例為 null，顯示「尚無資料」。首頁用 home.stats，全庫用 report.stats。分類按鈕計數用相同檢視移除 category 後的 stats，列表用 subset.items。
 - `report.counts` 是事件統計（answers、correct、first、retries、unknown），不當成有效獨立樣本數。`report.pairs` 是歷史有向混淆。需要逐筆錯誤才用 `(await api.history()).filter(e => !e.isCorrect)`。只讀本還原版本，不將缺值補成首答。
 
 ## 資料型別摘要
@@ -44,7 +60,7 @@ type Assessment = "untested" | "insufficient" | "assessed" | "unavailable"
 type Level = 0 | 1 | 2 | 3
 type Options = {
   mode?: "smart" | "custom" | "weak" | "study" | "drill",
-  category?: Category, history?: "mistakes" | "untested",
+  view?: "mistakes" | "all" | "untested", category?: Category, history?: "mistakes" | "untested",
   textbook?: string, unitId?: string, unitIds?: string[], wordIds?: string[],
   skill?: Skill | "auto", fallback?: Skill, level?: Level,
   minErrors?: number, minErrorRate?: number, includePairs?: boolean,
@@ -107,6 +123,7 @@ async function answer(view, value, hinted, elapsedMs) {
 | --- | --- |
 | Loading | 等待 query、resume、start、submit、finish 時停用重複操作。切畫面後捨棄晚到的回應 |
 | Empty | 分開處理空題庫、篩選為空、只有無法出題的詞。start 回傳 status=empty，skipped 可能為空。可提示改選拼寫 |
+| Incompatible | 舊版進行中快照若剩餘題目含非錯題，resume 回傳 {id, status:"incompatible"}。禁止續答，顯示原因，使用者選擇提前結束時才呼叫 await api.abandon(id)。保留所有已提交事件 |
 | Active | 讀 questions[index]。選擇題傳 0–3，拼寫傳非空字串，最多 200 字元。未答前隱藏 isCorrect。若提供提示必傳 hinted=true |
 | Feedback | 提交成功才顯示回饋。答對沿用發音前進，答錯顯示正解，手動下一題。重測最多穿插兩題，保留原選項，換題目 token |
 | Paused | 每題已提交才移動游標。離開時停止發音並 await api.pause()。回來 await api.resume()，null 表示無快照。未送出的文字不保存 |
