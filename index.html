@@ -78,6 +78,10 @@
             </div>
             <p id="home-review-title" class="home-review-title"></p>
             <p id="home-review-meta" class="home-review-meta" hidden></p>
+            <div id="home-mastery-bar" class="mastery-bar" aria-hidden="true" hidden>
+              <span class="mastery-seg is-mastered"></span>
+              <span class="mastery-seg is-consolidating"></span>
+            </div>
           </div>
           <button id="home-review-action" type="button" class="btn btn-primary home-review-btn" hidden>開始複習</button>
           <p id="home-review-error" class="form-error home-review-error" role="alert" hidden></p>
@@ -556,11 +560,26 @@
         </div>
 
         <div id="review-content">
-          <dl id="review-metrics" class="review-metrics" hidden>
-            <div class="review-metric"><dt>待加強</dt><dd id="review-strengthen-count">0</dd></div>
-            <div class="review-metric"><dt>鞏固中</dt><dd id="review-consolidating-count">0</dd></div>
-            <div class="review-metric"><dt>已掌握</dt><dd id="review-mastered-count">0</dd></div>
-          </dl>
+          <div id="review-metrics" class="review-metrics-card" hidden>
+            <div class="review-metrics" role="group" aria-label="依整體掌握分類篩選">
+              <button type="button" class="review-metric review-metric-btn" data-category="strengthen" aria-pressed="false">
+                <span class="review-metric-label">待加強</span>
+                <strong id="review-strengthen-count" class="review-metric-val">0</strong>
+              </button>
+              <button type="button" class="review-metric review-metric-btn" data-category="consolidating" aria-pressed="false">
+                <span class="review-metric-label">鞏固中</span>
+                <strong id="review-consolidating-count" class="review-metric-val">0</strong>
+              </button>
+              <button type="button" class="review-metric review-metric-btn" data-category="mastered" aria-pressed="false">
+                <span class="review-metric-label">已掌握</span>
+                <strong id="review-mastered-count" class="review-metric-val">0</strong>
+              </button>
+            </div>
+            <div id="review-mastery-bar" class="mastery-bar review-mastery-bar" aria-hidden="true">
+              <span class="mastery-seg is-mastered"></span>
+              <span class="mastery-seg is-consolidating"></span>
+            </div>
+          </div>
 
           <button type="button" class="review-resume-banner" id="review-resume" hidden>
             <span class="review-resume-main">
@@ -693,9 +712,15 @@
 
           <div class="group-section review-list-section">
             <p class="group-header">單字列表</p>
+            <div id="review-history-bar" class="segmented review-history-bar" role="radiogroup" aria-label="作答紀錄篩選" data-active="0">
+              <span class="segmented-thumb" aria-hidden="true"></span>
+              <button type="button" class="review-mode-btn review-history-btn" role="radio" aria-checked="true" data-history="">全部</button>
+              <button type="button" class="review-mode-btn review-history-btn" role="radio" aria-checked="false" data-history="mistakes">曾經答錯</button>
+              <button type="button" class="review-mode-btn review-history-btn" role="radio" aria-checked="false" data-history="untested">尚未測驗</button>
+            </div>
             <p id="review-empty" class="empty-inline" role="status" hidden></p>
             <ul id="review-list" class="group-list review-list" role="list"></ul>
-            <button id="review-more" class="text-btn" type="button" hidden>顯示更多單字</button>
+            <button id="review-more" class="btn btn-block review-more-btn" type="button" hidden>顯示更多單字</button>
           </div>
         </div>
       </section>

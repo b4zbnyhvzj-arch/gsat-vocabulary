@@ -356,6 +356,21 @@ function estimateReviewMinutes(wordCount) {
   return Math.max(1, Math.ceil((wordCount * 15) / 60));
 }
 
+function renderMasteryBar(barEl, stats) {
+  if (!barEl) return;
+  if (!stats || stats.empty || !stats.total) {
+    barEl.hidden = true;
+    return;
+  }
+  barEl.hidden = false;
+  const masteredPct = (stats.mastered / stats.total) * 100;
+  const consolidatingPct = (stats.consolidating / stats.total) * 100;
+  const masteredSeg = barEl.querySelector(".is-mastered");
+  const consolidatingSeg = barEl.querySelector(".is-consolidating");
+  if (masteredSeg) masteredSeg.style.width = `${masteredPct.toFixed(2)}%`;
+  if (consolidatingSeg) consolidatingSeg.style.width = `${consolidatingPct.toFixed(2)}%`;
+}
+
 function renderHomeReviewCard() {
   if (!homeReviewCard) return;
   if (!reminderState.ready || !activeBank?.units?.length) {
@@ -371,10 +386,11 @@ function renderHomeReviewCard() {
   homeReviewTitle.textContent = activeSession
     ? `${mode} · 第 ${activeSession.index + 1} / ${activeSession.questions.length} 題`
     : roundCount ? `建議練習 ${roundCount} 個單字 · 約 ${estimateReviewMinutes(roundCount)} 分鐘`
-    : stats.empty ? "尚未加入單字" : "選項不足，可至複習頁選擇拼寫";
+    : stats.empty ? "尚無資料" : "選項不足，可至複習頁選擇拼寫";
   homeReviewMeta.hidden = stats.empty;
   homeReviewMeta.textContent = stats.empty ? "" :
     `已掌握 ${stats.mastered} / ${stats.total}（${accuracyFormat.format(stats.masteryRatio)}）`;
+  renderMasteryBar(document.querySelector("#home-mastery-bar"), stats);
   homeReviewAction.textContent = activeSession ? "繼續複習" : "開始複習";
   homeReviewAction.hidden = !activeSession && !roundCount;
   homeReviewAction.disabled = openingReview;
@@ -1136,9 +1152,23 @@ function createReviewRow(record) {
   const unit = document.createElement("span");
   unit.textContent = unitNames.get(word.unitId) ?? word.unitId;
   metadata.append(unit);
-  if (record.untested) metadata.append("尚未測驗");
-  else if (record.assessment === "insufficient") metadata.append("證據不足");
-  if (!record.complete) metadata.append("部分方向不可評估");
+  if (record.untested) {
+    const tag = document.createElement("span");
+    tag.className = "review-meta-tag";
+    tag.textContent = "尚未測驗";
+    metadata.append(tag);
+  } else if (record.assessment === "insufficient") {
+    const tag = document.createElement("span");
+    tag.className = "review-meta-tag";
+    tag.textContent = "證據不足";
+    metadata.append(tag);
+  }
+  if (!record.complete) {
+    const tag = document.createElement("span");
+    tag.className = "review-meta-tag is-warn";
+    tag.textContent = "部分方向不可評估";
+    metadata.append(tag);
+  }
   if (mistake) {
     const latest = document.createElement("time");
     latest.dateTime = mistake.lastMissedAt;
@@ -1146,19 +1176,51 @@ function createReviewRow(record) {
     metadata.append(latest);
   }
   main.append(titleRow, meaning, metadata);
+
   const detail = document.createElement("details");
-  detail.className = "review-meaning";
-  const label = document.createElement("summary");
-  label.textContent = "各詞義與能力";
-  detail.append(label);
+  detail.className = "review-abilities";
+  const summary = document.createElement("summary");
+  summary.className = "review-abilities-summary";
+  const summaryText = document.createElement("span");
+  summaryText.textContent = `各詞義與能力（${record.abilities.length}）`;
+  summary.append(summaryText, chevronIcon("review-abilities-chevron"));
+  detail.append(summary);
+
+  const abilityList = document.createElement("ul");
+  abilityList.className = "review-ability-list";
+  abilityList.setAttribute("role", "list");
   for (const a of record.abilities) {
-    const row = document.createElement("p");
-    const state = {unavailable: "不可評估", untested: "未測驗", insufficient: "證據不足"}[a.assessment];
-    const result = state ?? accuracyFormat.format(a.mastery.accuracy);
-    row.textContent = `${a.partOfSpeech ?? "詞性待核對"} ${a.meaning} · ${SKILL_LABELS[a.skill]} · ` +
-      (a.available && a.mastery.valid ? `Lv${a.mastery.level} · ` : "") + result;
-    detail.append(row);
+    const row = document.createElement("li");
+    row.className = "review-ability-row";
+
+    const left = document.createElement("div");
+    left.className = "review-ability-main";
+    const sense = document.createElement("span");
+    sense.className = "review-ability-sense";
+    sense.textContent = `${a.partOfSpeech ?? "詞性待核對"} ${a.meaning}`;
+    const skill = document.createElement("span");
+    skill.className = "review-ability-skill";
+    skill.textContent = SKILL_LABELS[a.skill] ?? a.skill;
+    left.append(sense, skill);
+
+    const status = document.createElement("span");
+    status.className = `review-ability-status is-${a.assessment}`;
+    if (a.assessment === "unavailable") {
+      status.textContent = a.mastery.valid && a.mastery.accuracy !== null
+        ? `不可評估 · ${accuracyFormat.format(a.mastery.accuracy)}`
+        : "不可評估";
+    } else if (a.assessment === "untested") {
+      status.textContent = "未測驗";
+    } else if (a.assessment === "insufficient") {
+      status.textContent = (a.mastery.valid ? `Lv${a.mastery.level} · ` : "") + "證據不足";
+    } else {
+      status.textContent = `Lv${a.mastery.level} · ${accuracyFormat.format(a.mastery.accuracy)}`;
+    }
+
+    row.append(left, status);
+    abilityList.append(row);
   }
+  detail.append(abilityList);
   main.append(detail);
 
   const pair = reviewReport?.topPair.get(record.wordId);
@@ -1183,7 +1245,11 @@ const reviewModeBar = document.querySelector("#review-mode-bar");
 const reviewModeDesc = document.querySelector("#review-mode-desc");
 const reviewDirectionWrap = document.querySelector("#review-direction-wrap");
 const reviewOptionsHint = document.querySelector("#review-options-hint");
-const reviewModeButtons = [...document.querySelectorAll(".review-mode-btn")];
+const reviewModeButtons = [...document.querySelectorAll(".review-mode-btn:not(.review-history-btn)")];
+const reviewMetricButtons = [...document.querySelectorAll(".review-metric-btn")];
+const reviewHistoryBar = document.querySelector("#review-history-bar");
+const reviewHistoryButtons = [...document.querySelectorAll(".review-history-btn")];
+const REVIEW_HISTORY_INDEX = { "": "0", mistakes: "1", untested: "2" };
 
 function syncReviewUnitsUI() {
   const total = activeBank?.units?.length ?? 0;
@@ -1287,6 +1353,21 @@ function syncReviewModeUI() {
   if (reviewModeDesc) reviewModeDesc.textContent = meta.desc;
   reviewStart.textContent = meta.cta;
 
+  const activeCategory = control("category").value;
+  for (const btn of reviewMetricButtons) {
+    const active = btn.dataset.category === activeCategory;
+    btn.classList.toggle("is-active", active);
+    btn.setAttribute("aria-pressed", String(active));
+  }
+
+  const activeHistory = control("history").value;
+  if (reviewHistoryBar) reviewHistoryBar.dataset.active = REVIEW_HISTORY_INDEX[activeHistory] ?? "0";
+  for (const btn of reviewHistoryButtons) {
+    const active = btn.dataset.history === activeHistory;
+    btn.setAttribute("aria-checked", String(active));
+    btn.tabIndex = active ? 0 : -1;
+  }
+
   const skillVal = control("skill").value;
   if (reviewDirectionWrap) {
     reviewDirectionWrap.hidden = mode === "study" || skillVal === "spelling";
@@ -1302,8 +1383,8 @@ function syncReviewModeUI() {
     let filterCount = 0;
     if (control("book").value) filterCount++;
     if (control("level").value !== "") filterCount++;
-    if (control("category").value) filterCount++;
-    if (control("history").value) filterCount++;
+    if (activeCategory) filterCount++;
+    if (activeHistory) filterCount++;
     if (Number(control("rate").value) > 0) filterCount++;
     if (control("errors").valueAsNumber > 0) filterCount++;
     if (filterCount > 0) parts.push(`${filterCount} 項篩選`);
@@ -1328,6 +1409,36 @@ if (reviewModeBar) {
     if (idx < 0) return;
     event.preventDefault();
     const next = reviewModeButtons[(idx + (event.key === "ArrowRight" ? 1 : -1) + reviewModeButtons.length) % reviewModeButtons.length];
+    next.focus();
+    next.click();
+  });
+}
+
+for (const btn of reviewMetricButtons) {
+  btn.addEventListener("click", () => {
+    const target = btn.dataset.category;
+    const select = control("category");
+    select.value = select.value === target ? "" : target;
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+}
+
+for (const btn of reviewHistoryButtons) {
+  btn.addEventListener("click", () => {
+    const nextHistory = btn.dataset.history;
+    const select = control("history");
+    if (select.value === nextHistory) return;
+    select.value = nextHistory;
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+}
+if (reviewHistoryBar) {
+  reviewHistoryBar.addEventListener("keydown", event => {
+    if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
+    const idx = reviewHistoryButtons.indexOf(document.activeElement);
+    if (idx < 0) return;
+    event.preventDefault();
+    const next = reviewHistoryButtons[(idx + (event.key === "ArrowRight" ? 1 : -1) + reviewHistoryButtons.length) % reviewHistoryButtons.length];
     next.focus();
     next.click();
   });
@@ -1362,7 +1473,7 @@ function updateReviewPractice() {
     reviewStart.disabled = openingReview || !picks.length;
     reviewQuizCount.textContent = picks.length
       ? `本輪將選入 ${numberFormat.format(picks.length)} 個單字`
-      : filtered.items.length ? "此範圍無可用題目，可更換題型或單元。" : "目前沒有符合條件的單字。";
+      : filtered.items.length ? "此範圍無可用題目，可更換題型或改選拼寫。" : "目前沒有符合條件的單字。";
     reviewQuizNote.hidden = !reviewReport.missing.length;
     reviewQuizNote.textContent = `${reviewReport.missing.length} 個單字已不在題庫，保留紀錄並略過。`;
   } catch (error) {
@@ -1385,11 +1496,12 @@ function studyMistakes(words, title = "錯題學習") {
 
 function renderReviewMetrics(stats) {
   control("tracked-count").textContent = numberFormat.format(stats.total);
-  control("progress").textContent = stats.empty ? "" :
-    ` · 尚未測驗 ${stats.untested} · 掌握度 ${accuracyFormat.format(stats.masteryRatio)}`;
+  control("progress").textContent = stats.empty ? " · 尚無資料" :
+    ` · 尚未測驗 ${numberFormat.format(stats.untested)} · 掌握度 ${accuracyFormat.format(stats.masteryRatio)}`;
   for (const key of ["strengthen", "consolidating", "mastered"])
     control(key + "-count").textContent = numberFormat.format(stats[key]);
-  control("metrics").hidden = stats.empty;
+  renderMasteryBar(document.querySelector("#review-mastery-bar"), stats);
+  control("metrics").hidden = stats.empty && !control("category").value;
 }
 
 function renderReviewConfusions(scope) {
@@ -1455,7 +1567,11 @@ function renderReviewList(records) {
     const page = records.slice(offset, offset + 50);
     reviewList.append(...page.map(createReviewRow));
     offset += page.length;
-    more.hidden = offset >= records.length;
+    const remaining = records.length - offset;
+    more.hidden = remaining <= 0;
+    if (remaining > 0) {
+      more.textContent = `顯示更多單字（剩餘 ${numberFormat.format(remaining)} 個）`;
+    }
   }
   more.onclick = appendPage;
   appendPage();
