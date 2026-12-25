@@ -36,7 +36,7 @@ export function prepareSheets(bank, [index, rows, legacy], baseline=new Map()) {
     const forms = raw || old.get(oldId)?.forms || "";
     const prior = existing.get(id) || (oldId && existing.get(oldId)) ||
       bank.words.find(w => w.unitId===unitId && normal(w.english)===normal(english));
-    if (row.length > 11) studyRows.set(prior?.id ?? id, [english, ...row.slice(11,15)]);
+    if (row.length > 11) studyRows.set(prior?.id ?? id, [english, row[11], row[12], row[13], row[14], row[16], row[17]]);
     if (prior) {
       check(prior.unitId===unitId && normal(prior.english)===normal(english) && !aliases.has(prior.id));
       aliases.set(prior.id,id);
@@ -66,13 +66,21 @@ export function prepareSheets(bank, [index, rows, legacy], baseline=new Map()) {
 export function studyCard(word, row) {
   if (!Array.isArray(row) || typeof row[0] !== "string" || normal(row[0]) !== normal(word.english)) return word;
   const local = word.learning ?? {};
-  const items = (value, separator) => typeof value === "string"
-    ? value.split(separator).map(s => s.trim()).filter(s => s && s !== "無合適常用詞") : [];
+  // Keep empty positions until English and Chinese have been paired.
+  const split = (value, separator) => typeof value === "string"
+    ? value.split(separator).map(s => s.trim() === "無合適常用詞" ? "" : s.trim()) : [];
+  const lines = /\r\n?|\n/;
+  const phrases = /[;；]|\r\n?|\n/;
+  const translations = split(row[5], lines);
+  const meanings = split(row[6], phrases);
   return {...word, learning: {
     ...local,
-    examples: [...(local.examples ?? []), ...items(row[1], /[\r\n]+/).map(en => ({en}))],
-    ...Object.fromEntries(["collocations", "synonyms", "antonyms"].map((field,i) =>
-      [field, [...(local[field] ?? []), ...items(row[i+2], /[;；\r\n]+/)]])),
+    examples: [...(local.examples ?? []), ...split(row[1], lines)
+      .map((en,i) => ({en, zh: translations[i]})).filter(item => item.en)],
+    collocations: [...(local.collocations ?? []), ...split(row[2], phrases)
+      .map((phrase,i) => ({phrase, meaning: meanings[i]})).filter(item => item.phrase)],
+    ...Object.fromEntries(["synonyms", "antonyms"].map((field,i) =>
+      [field, [...(local[field] ?? []), ...split(row[i+3], phrases).filter(Boolean)]])),
   }};
 }
 
@@ -103,14 +111,23 @@ async function ranges(token, names) {
 }
 export async function readSheets(token) {
   return parseSheetRanges(await ranges(token,
-    ["'單元索引'!A:D","'單字總表'!A:O","'英文單字庫'!B6:M"]), true);
+    ["'單元索引'!A:D","'單字總表'!A:R","'英文單字庫'!B6:M"]), true);
 }
 export function parseSheetRanges([[a,...index],[b,...rows],[c,...legacy]], requireStudy = false) {
   check(a[0]==="教材類別" && b[0]==="單字 ID" && b[9]==="舊紀錄 ID" && c[11]==="題目 ID");
   if (requireStudy || b.length > 11 || rows.some(row => row.length > 11)) {
     check(["英文例句","常用搭配詞","同義字","反義字"].every((name,i) => b[11+i] === name));
   }
-  return [index,rows.filter(row=>row.some(Boolean)),legacy.filter(r=>r[11]).map(r=>[r[0],r[2],r[11]])];
+  const exampleZh = b.indexOf("例句中文翻譯");
+  const phraseZh = b.indexOf("搭配詞中文翻譯");
+  const words = rows.filter(row=>row.some(Boolean)).map(row => {
+    if (!row[exampleZh] && !row[phraseZh]) return row.slice(0,15);
+    const word = row.slice(0,15);
+    word[16] = row[exampleZh];
+    word[17] = row[phraseZh];
+    return word;
+  });
+  return [index,words,legacy.filter(r=>r[11]).map(r=>[r[0],r[2],r[11]])];
 }
 
 // A unique named range and its row are committed atomically. A concurrent

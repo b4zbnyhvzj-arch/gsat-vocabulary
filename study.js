@@ -37,7 +37,10 @@ export function examplesFor(word, aliases, content, questions = []) {
   for (const row of word?.learning?.examples ?? []) {
     if (!hasText(row?.en)) continue;
     const sentence = row.en.trim();
-    if (!examples.some(item => item.sentence === sentence)) {
+    const existing = examples.findIndex(item => item.sentence === sentence);
+    if (existing >= 0 && !hasText(examples[existing].translation) && hasText(row.zh)) {
+      examples[existing] = {...examples[existing], translation: row.zh.trim()};
+    } else if (existing < 0) {
       examples.push({sentence, ...(hasText(row.zh) ? {translation: row.zh.trim()} : {})});
     }
   }
@@ -148,7 +151,7 @@ function normalizeTerms(...sources) {
 }
 
 function normalizeCollocations(...sources) {
-  const seen = new Set();
+  const seen = new Map();
   const out = [];
   for (const list of sources) {
     for (const item of asArray(list)) {
@@ -161,8 +164,12 @@ function normalizeCollocations(...sources) {
           } : null);
       if (!normalized) continue;
       const key = normalized.phrase.toLowerCase();
-      if (seen.has(key)) continue;
-      seen.add(key);
+      const existing = seen.get(key);
+      if (existing) {
+        if (!existing.meaning) existing.meaning = normalized.meaning;
+        continue;
+      }
+      seen.set(key, normalized);
       out.push(normalized);
     }
   }
@@ -365,6 +372,9 @@ export async function openStudy({words, title, aliases, settings, storage, revis
     const masked = hideMeaning && !revealed;
     el("meaning-content").hidden = masked;
     el("reveal-btn").hidden = !masked;
+    for (const node of el("ext-collocations-list").querySelectorAll(".learn-ext-sub")) {
+      node.hidden = masked;
+    }
     for (const node of el("examples").querySelectorAll(".learn-example-zh")) {
       if (masked) {
         node.textContent = "顯示中文釋義後查看翻譯";

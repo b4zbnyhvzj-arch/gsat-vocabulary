@@ -166,7 +166,7 @@ test("bank.js validates and preserves optional word.learning across merge, backu
 });
 
 
-test("DEV Sheet columns L–O follow local IDs and refresh independently of quiz data", async () => {
+test("DEV Sheet columns L–O and Q–R follow local IDs and refresh independently of quiz data", async () => {
   const {studyCard, prepareSheets, parseSheetRanges} = await import("../sheets.js");
   const {extensionsFor} = await import("../study.js");
   const {BANK_SCHEMA_VERSION} = await import("../bank.js");
@@ -193,6 +193,20 @@ test("DEV Sheet columns L–O follow local IDs and refresh independently of quiz
   assert.equal(studyCard(bank.words[0],["different","stale"]),bank.words[0]);
   row.splice(11,4,"Updated.");
   assert.deepEqual(examplesFor(studyCard(bank.words[0],sync().studyRows.get("local"))),[{sentence:"Updated."}]);
+  header.push("KK 音標", "例句中文翻譯", "搭配詞中文翻譯");
+  row.splice(11, 1, "First.\r\nSecond.", "one; two；three", "", "", "[x]", "第一句。\n第二句。", "一;;三");
+  const translated = () => studyCard(bank.words[0], JSON.parse(JSON.stringify(sync().studyRows.get("local"))));
+  assert.deepEqual(examplesFor(translated()), [
+    {sentence:"First.",translation:"第一句。"}, {sentence:"Second.",translation:"第二句。"}
+  ]);
+  assert.deepEqual(extensionsFor(translated()).collocations.map(c=>c.meaning), ["一","","三"]);
+  const extra = {entries:{local:{examples:{a:{sentence:"First."}},collocations:["ONE"]}},schemaVersion:1};
+  assert.equal(examplesFor(translated(),null,extra)[0].translation,"第一句。");
+  assert.equal(extensionsFor(translated(),null,extra).collocations[0].meaning,"一");
+  assert.equal(extra.entries.local.examples.a.translation,undefined);
+  row.length = 16;
+  assert.equal(examplesFor(translated())[0].translation, undefined);
+  assert.equal(extensionsFor(translated()).collocations[0].meaning, "");
   row.length = 10;
   assert.equal(sync().studyRows.size,0);
   header[12] = "wrong";
