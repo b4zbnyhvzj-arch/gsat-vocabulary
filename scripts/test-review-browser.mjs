@@ -88,6 +88,12 @@ async function exercise() {
   Object.defineProperty(win,"speechSynthesis",{configurable:true,value:voice});
   click("#auto-speech");
   const timings=[];
+  let bankReads=0;
+  const getItem=win.Storage.prototype.getItem;
+  win.Storage.prototype.getItem=function(key){
+    if(key==="gsat-vocabulary:bank:v1") bankReads++;
+    return getItem.call(this,key);
+  };
   for (const i of [2,3]) {
     const target=bank.words.find(w=>w.chineseMeanings[0]===$("#question-meaning").textContent);
     utterance=null;
@@ -105,10 +111,18 @@ async function exercise() {
     check(elapsed < (i===2 ? 150 : 250),"delayed speech advance "+elapsed);
     utterance.onend();
   }
+  win.Storage.prototype.getItem=getItem;
+  check(bankReads===0,"answer path reloaded the entire vocabulary bank "+bankReads+" times");
   delete win.speechSynthesis;
   click("#auto-speech");
   click("#leave-quiz");
   await wait(()=>$(".unit-mastery-tag")?.textContent==="掌握 20%","two correct answers earn half credit each");
+  click("#settings-tab");
+  const diagnostic=$("#quiz-timings");
+  check(!diagnostic.hidden && diagnostic.querySelectorAll("li").length===2,"DEV timings missing");
+  check(diagnostic.textContent.includes("正常結束") && diagnostic.textContent.includes("佇列未清"),
+    "speech completion path missing");
+  check(!bank.words.some(w=>diagnostic.textContent.includes(w.english)),"word leaked into timings");
   click("#review-tab");
   await wait(()=>!$("#start-review-quiz").disabled,"review");
   check($("#review-list").children.length===mistakes().length,"default mistakes");

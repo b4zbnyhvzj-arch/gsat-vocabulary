@@ -185,5 +185,5 @@ export function createStudyStorage(storage) {
     return readState().quizResults;
   }
 
-  return { recordMistake, getMistakes, markFamiliar, saveQuizProgress, saveQuizResults, saveQuizResult, getQuizResults };
+  return { readState, recordMistake, getMistakes, markFamiliar, saveQuizProgress, saveQuizResults, saveQuizResult, getQuizResults };
 }

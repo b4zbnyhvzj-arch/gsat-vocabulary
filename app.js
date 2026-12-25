@@ -610,6 +610,7 @@ function showSettings() {
     document.querySelector("#settings-bank-count").textContent =
       `${numberFormat.format(activeBank.units.length)} 單元 · ${formatWordCount(activeBank.words.length)}`;
   }
+  renderQuizTimings();
   showScreen(settingsScreen);
   window.scrollTo(0, 0);
   document.querySelector("#settings-title").focus({ preventScroll: true });
@@ -1048,6 +1049,29 @@ function showQuestion() {
   if (currentRound.reverse) void play(question.english, null);
 }
 
+// DEV only. Keep timings in this page, without words, answers or identifiers.
+const quizTimings = [];
+function renderQuizTimings() {
+  const details = document.querySelector("#quiz-timings");
+  if (production || !details || !quizTimings.length) return;
+  details.hidden = false;
+  details.querySelector("ol").replaceChildren(...quizTimings.map(text => {
+    const li = document.createElement("li");
+    li.textContent = text;
+    return li;
+  }));
+}
+
+function recordQuizTiming(index, timing, saved) {
+  const labels = {end:"正常結束", idle:"偵測到停止", pending:"佇列未清", timeout:"語音逾時",
+    error:"播放失敗", muted:"靜音"};
+  const ms = value => Math.round(value - timing.requested);
+  const end = timing.end == null ? "—" : ms(timing.end);
+  const start = timing.start == null ? "—" : ms(timing.start);
+  quizTimings.unshift(`第 ${index+1} 題 · ${labels[timing.reason]} · 儲存 ${ms(saved)} · 語音 ${start} → ${end} · 換題 ${ms(performance.now())}`);
+  quizTimings.length = Math.min(10, quizTimings.length);
+}
+
 async function answerQuestion(currentRound, index, position) {
   if (round !== currentRound || round.index !== index || round.answer !== null) return;
   const question = round.questions[index];
@@ -1087,7 +1111,7 @@ async function answerQuestion(currentRound, index, position) {
   }
   showQueue();
   flushEvents();
-  refreshStudyCache();
+  if (!currentRound.isReview || !event.isCorrect) void refreshStudyCache();
   invalidateReviewReminder();
   if (round !== currentRound) return;
   const {isCorrect, correct: correctPosition} = event;
@@ -1124,8 +1148,11 @@ async function answerQuestion(currentRound, index, position) {
       }, 400);
     }
   } else {
+    const saved = performance.now();
     void finishSpeech(speech, isCorrect ? () => {
-      if (round === currentRound && round.index === index) advanceQuestion();
+      if (round !== currentRound || round.index !== index) return;
+      advanceQuestion();
+      if (!production) recordQuizTiming(index, speech.timing, saved);
     } : null);
   }
   if (isCorrect) {
@@ -1282,7 +1309,12 @@ async function readMistakes() {
 async function refreshStudyCache() {
   if (!activeBank) return;
   try {
-    await readMistakes();
+    const snapshot = await learning().studySnapshot();
+    requireRevision(snapshot.revision);
+    for (const row of snapshot.history.mistakes) {
+      row.unitId = wordsById.get(row.wordId)?.unitId ?? row.unitId;
+    }
+    studyCache = snapshot.history;
     if (!home.hidden) renderHome(activeBank.units, activeBank.words);
   } catch {
     // Keep last valid cache if snapshot cannot be read right now.
