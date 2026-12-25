@@ -1,0 +1,242 @@
+// Run explicitly with Node 24 and a desktop Chrome. Disposable origin/profile,
+// synthetic bank, no credentials, no Google connection, no public server.
+import {createServer} from "node:http";
+import {spawn} from "node:child_process";
+import {mkdtempSync, readFileSync, rmSync} from "node:fs";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {once} from "node:events";
+
+async function exercise() {
+  const bank = {schemaVersion:1, units:[{id:"u",name:"Unit",textbook:"B"}],
+    words:["apple","cat","desk","box","pen"].map((english,i)=>({id:"w"+i,unitId:"u",english,
+      partOfSpeech:"n.",chineseMeanings:["義"+i],source:{material:"sample",page:null},verificationStatus:"unverified"})),
+    quizSettings:{wordSettings:{},excludedPairs:[]}};
+  const studyKey="gsat-vocabulary:v1";
+  const check=(v,label)=>{if(!v)throw Error(label)};
+  const frame=document.createElement("iframe");
+  document.body.append(frame);
+  const $=q=>frame.contentDocument.querySelector(q);
+  const wait=async (fn,label)=>{
+    for(let i=0;i<250;i++){
+      if(await fn())return;
+      await new Promise(r=>setTimeout(r,20));
+    }
+    throw Error(label+" "+["#answer-error","#review-quiz-error","#storage-recovery-status","#load-status"]
+      .map(id=>$(id)?.textContent).join("/"));
+  };
+  const click=q=>$(q).click();
+  const change=(q,value)=>{ $(q).value=value; $(q).dispatchEvent(new Event("change",{bubbles:true})); };
+  const load=async ()=>{
+    await new Promise(resolve=>{frame.onload=resolve;frame.src="/";});
+    await wait(()=>$(".unit-row"),"startup");
+  };
+  const mistakes=()=>JSON.parse(localStorage[studyKey]).mistakes;
+  localStorage["gsat-vocabulary:bank:v1"]=JSON.stringify(bank);
+  localStorage["gsat:auto"]="false";
+  localStorage["gsat:sheets-study:v1"]=JSON.stringify(bank.words.map(w=>[w.id,[w.english,"A sentence.","a phrase","","","一句","片語","[test]"]]));
+  localStorage[studyKey]=JSON.stringify({mistakes:[{wordId:"w0",unitId:"u",missCount:3,
+    lastMissedAt:"2025-01-01T00:00:00.000Z",familiar:false}],quizResults:[]});
+  // Open the original v1 database first, including a real pending row.
+  const legacy=["legacy","2025-01-01T00:00:00.000Z",30,"基礎","u","w0","義0","[]",2,"box",1,"apple",false,false,"w0"];
+  const openV1=()=>new Promise((resolve,reject)=>{
+    const req=indexedDB.open("gsat-vocabulary:attempts",1);
+    req.onupgradeneeded=()=>req.result.createObjectStore("events",{keyPath:"id"}).createIndex("pending","pending");
+    req.onsuccess=()=>resolve(req.result);
+    req.onerror=()=>reject(req.error);
+  });
+  const original=await openV1();
+  await new Promise((resolve,reject)=>{
+    const tx=original.transaction("events","readwrite");
+    tx.objectStore("events").add({id:"legacy",row:legacy,pending:1});
+    tx.oncomplete=resolve;tx.onabort=reject;
+  });
+  original.close();
+  const beforeUpgrade=localStorage[studyKey];
+  const {createLearningData,makeLearningBackup}=await import("/learning-data.js");
+  const {reviewEngine}=await import("/review.js");
+  const {historyRows,marker,pendingCount}=await import("/attempts.js");
+  const data=createLearningData(localStorage,navigator.locks);
+  const engine=reviewEngine(data,null);
+  await load();
+  await wait(()=>!$("#home-review-action").hidden,"home allows a bank without scheduled events");
+  const initial=await engine.query(bank);
+  check(initial.stats.total===5 && initial.stats.untested===4 && initial.stats.strengthen===5,"initial partition");
+  check($("#home-review-title").textContent.includes("練習 1 個"),"home count excludes fresh words");
+  check(!$(".unit-mastery-tag").hidden && $(".unit-mastery-tag").textContent==="掌握 0%","unit mastery on home");
+  click("#home-review-action");
+  await wait(()=>!$("#quiz-screen").hidden,"home start");
+  const homeSession=await engine.resume();
+  check(homeSession.initial===1 && homeSession.questions[0].wordId==="w0","home selected non-mistake");
+  click("#end-review-quiz");
+  await wait(()=>!$("#home-review-action").disabled && !$("#home-review-card").hidden && !$(".unit-row").closest("[hidden]"),"home return");
+  click(".unit-row");
+  check(!$("#detail-mastery-badge").hidden && $("#detail-mastery-badge").textContent==="掌握 0%","unit mastery on detail");
+  click("#start-quiz");
+  await wait(()=>!$("#quiz-screen").hidden && $(".quiz-option"),"quiz");
+  const wrong=()=>[...frame.contentDocument.querySelectorAll(".quiz-option")].find(o=>
+    bank.words.some(w=>w.chineseMeanings[0]!==$("#question-meaning").textContent && o.textContent.includes(w.english)));
+  const b=wrong(); b.click(); b.click();
+  await wait(()=>!$("#next-question").hidden,"wrong");
+  check((await historyRows()).length===2 && $(".quiz-option-translation"),"double click/translation");
+  check(JSON.parse(localStorage[studyKey]).quizResults[0].totalQuestions===1,"per answer");
+  click("#leave-quiz"); click("#review-tab");
+  await wait(()=>!$("#start-review-quiz").disabled,"review");
+  check($("#review-list").children.length===mistakes().length,"default mistakes");
+  click('[data-history="all"]');
+  check($("#review-list").children.length===5 && $("#review-tracked-count").textContent==="5","whole list");
+  check(!/到期|逾期|複習期限/.test(frame.contentDocument.body.textContent),"deadline labels");
+  change("#review-category","mastered");
+  check($("#start-review-quiz").disabled && !$("#review-list").children.length,"empty category");
+  check($("#review-strengthen-count").textContent==="5","category filter preserves sibling counts");
+  change("#review-category","strengthen");
+  change("#review-history","untested");
+  const report=await engine.query(bank);
+  check($("#review-list").children.length===report.stats.untested,"cross-tab invalidation");
+  check(!$("#review-list").textContent.includes("0%") && !$("#review-list").textContent.includes("錯 "),
+    "untested became mistakes");
+  change("#review-history","mistakes");
+  check($("#review-list").children.length===mistakes().length,"mistakes only");
+  change("#review-history","all");
+  click("#start-review-quiz");
+  await wait(()=>!$("#quiz-screen").hidden,"smart");
+  check(!$("#end-review-quiz").hidden,"early-end button visible in review");
+  const active=await engine.resume();
+  check(active.initial===mistakes().length && active.questions.every(q=>mistakes().some(m=>m.wordId===q.wordId)),"mixed selection");
+  const first=active.questions[0];
+  frame.contentDocument.querySelectorAll(".quiz-option")[first.options.findIndex(o=>!o.isCorrect)].click();
+  await wait(()=>!$("#next-question").hidden,"retest");
+  const paused=await engine.pause();
+  check(paused.index===1 && paused.questions.length===paused.initial+1,"retest queued");
+  await load(); click("#review-tab");
+  await wait(()=>!$("#review-resume").hidden,"resume");
+  check(!$("#review-resume-wrap").hidden && !$("#review-abandon").hidden,"abandon button visible");
+  click("#review-resume");
+  await wait(()=>!$("#quiz-screen").hidden,"reopened");
+  const resumed=await engine.resume();
+  check(JSON.stringify(resumed)===JSON.stringify(paused),"order changed");
+  check($("#question-meaning").textContent===(paused.questions[1].prompt??paused.questions[1].meaning),"cursor");
+  while(!$("#quiz-screen").hidden){
+    const s=await engine.resume(), q=s.questions[s.index];
+    frame.contentDocument.querySelectorAll(".quiz-option")[q.options.findIndex(o=>o.isCorrect)].click();
+    await wait(()=>$("#quiz-screen").hidden || $("#question-count").textContent.startsWith((s.index+2)+" /"),"advance");
+  }
+  check($("#result-unit").textContent.includes("重測 1"),"summary "+$("#result-unit").textContent+" "+JSON.stringify((await engine.resume()).answers.map(e=>[e.attempt,e.isCorrect])));
+  click("#review-tab");
+  await wait(()=>!$("#start-review-quiz").disabled,"study");
+  click("#start-review-quiz");
+  await wait(()=>!$("#quiz-screen").hidden,"second review for early end");
+  click("#end-review-quiz");
+  await wait(()=>!$("#review-screen").hidden && $("#review-resume-wrap").hidden,"ended from quiz");
+  click("#start-review-quiz");
+  await wait(()=>!$("#quiz-screen").hidden,"third review for banner abandon");
+  click("#leave-quiz");
+  await wait(()=>!$("#review-resume-wrap").hidden && !$("#review-abandon").hidden,"paused for banner abandon");
+  click("#review-abandon");
+  await wait(()=>$("#review-resume-wrap").hidden,"abandoned from banner");
+  check(await engine.resume()===null,"session cleared after abandon");
+  const n=(await historyRows()).length;
+  change("#review-mode","study"); click("#start-review-quiz");
+  await wait(()=>!$("#study-screen").hidden,"study opened");
+  check($("#study-kk").textContent==="[test]" && $("#study-examples").textContent.includes("一句"),"enrichment");
+  click("#study-close");
+  await wait(()=>!$("#start-review-quiz").disabled,"return");
+  check((await historyRows()).length===n,"study must not credit");
+  change("#review-mode","custom"); change("#review-skill","spelling"); change("#review-limit","1");
+  click("#start-review-quiz");
+  await wait(()=>$("#quiz-options input"),"spelling");
+  $("#quiz-options input").value=(await engine.resume()).questions[0].english;
+  click("#quiz-options button");
+  await wait(()=>!$("#result-screen").hidden,"spelling complete");
+  check((await pendingCount())===1,"DEV changed original queue");
+  const rollback=await openV1();
+  const get=key=>new Promise((resolve,reject)=>{
+    const r=rollback.transaction("events").objectStore("events").get(key);
+    r.onsuccess=()=>resolve(r.result); r.onerror=()=>reject(r.error);
+  });
+  check(JSON.stringify((await get("legacy")).row)===JSON.stringify(legacy),"old row altered");
+  check((await get(["review-v1","","before-v2"])).raw===beforeUpgrade,"pre-migration backup");
+  rollback.close();
+  check((await engine.history())[0].first===null,"legacy first attempt guessed");
+  check(mistakes().find(m=>m.wordId==="w0").missCount>=3,"history lost");
+  const start=await engine.start(bank,{mode:"custom",skill:"spelling",limit:1});
+  const before=mistakes().reduce((n,m)=>n+m.missCount,0);
+  const raw=Storage.prototype.setItem;
+  Storage.prototype.setItem=function(k,v){if(k===studyKey)throw Error("injected");return raw.call(this,k,v)};
+  let failed=false;
+  try { await engine.submit(start.questions[0].id,"error"); } catch(e){ failed=e.message==="injected"; }
+  Storage.prototype.setItem=raw;
+  check(failed && localStorage[marker],"redo not staged");
+  await data.open(); await data.open();
+  check(!localStorage[marker] && mistakes().reduce((n,m)=>n+m.missCount,0)===before+1,"redo exactly once");
+  const q=(await engine.resume()).questions[1];
+  const results=await Promise.allSettled([engine.submit(q.id,q.english),engine.submit(q.id,q.english)]);
+  check(results.filter(r=>r.status==="fulfilled").length===1,"concurrent commit");
+  check((await engine.finish(start.id)).retests===1,"finished");
+  const count=(await historyRows()).length;
+  const snapshot=await data.snapshot(bank);
+  const stable=JSON.stringify((await engine.query(bank)).items);
+  const same=await data.restore(JSON.stringify(makeLearningBackup(snapshot.bank,snapshot.history)),snapshot.token);
+  const reopened=reviewEngine(createLearningData(localStorage,navigator.locks),same.revision);
+  check(stable===JSON.stringify((await reopened.query(bank)).items),"replay changed after same-data restore");
+  check((await reopened.query(bank)).stats.untested===report.stats.untested,"smart touched new words");
+  const restored=await data.restore(JSON.stringify(makeLearningBackup(bank,JSON.parse(beforeUpgrade))),snapshot.token);
+  const other=reviewEngine(data,restored.revision);
+  check((await other.history()).length===0 && !(await other.resume()),"stale events after restore");
+  const restoredReport=await other.query(bank);
+  check(restoredReport.stats.untested===4 && restoredReport.items.every(w=>w.level===0),"fabricated restore evidence");
+  check((await historyRows()).length===count && mistakes()[0].missCount===3,"old revision erased");
+  let stale=false;
+  try { await engine.resume(); } catch { stale=true; }
+  check(stale,"stale tab permitted");
+  await wait(async()=> (await caches.keys()).some(k=>k.includes("v0.16.1")),"sw install");
+  for(const path of ["review","review-session","mastery","confusion","learning-record","review-scheduler"])
+    await wait(async()=>!!await caches.match("/"+path+".js"),"offline "+path);
+  await navigator.serviceWorker.ready;
+  await fetch("/offline");
+  await load();
+  click("#review-tab");
+  await wait(()=>!$("#start-review-quiz").disabled,"offline review");
+  change("#review-mode","weak");
+  click("#start-review-quiz");
+  await wait(()=>!$("#quiz-screen").hidden,"offline weak mode");
+  check($("#quiz-title").textContent.includes("弱點特訓"),"weak title");
+}
+
+const profile=mkdtempSync(join(tmpdir(),"gsat-browser-"));
+const done=Promise.withResolvers();
+const app=new URL("../", import.meta.url);
+let offline=false;
+const server=createServer((req,res)=>{
+  const url=new URL(req.url,"http://localhost");
+  if(url.pathname==="/test"){
+    res.setHeader("Content-Type","text/html; charset=utf-8");
+    return res.end('<body><script type="module">('+exercise.toString()+')().then(()=>fetch("/pass"),e=>fetch("/error?m="+encodeURIComponent(e.stack)))</script>');
+  }
+  if(url.pathname==="/pass" || url.pathname==="/error"){
+    res.end(); return url.pathname==="/pass"?done.resolve():done.reject(Error(url.searchParams.get("m")));
+  }
+  if(url.pathname==="/offline"){offline=true;res.end();return;}
+  if(offline){res.writeHead(503).end();return;}
+  const file=url.pathname==="/"?"index.html":url.pathname.slice(1);
+  if(!/^(?:[\w-]+\.js|index\.html|style\.css|manifest\.webmanifest|icons\/[\w-]+\.png|data\/[\w-]+\.json)$/.test(file)){
+    res.writeHead(404).end();return;
+  }
+  try {
+    res.setHeader("Content-Type",({js:"text/javascript",html:"text/html",css:"text/css",png:"image/png"})[file.split(".").pop()]??"application/json");
+    res.end(readFileSync(new URL(file,app)));
+  }catch{res.writeHead(404).end();}
+});
+server.listen(0,"127.0.0.1");
+await once(server,"listening");
+const chrome=spawn(process.env.CHROME??"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+  ["--headless","--disable-background-networking","--no-first-run","--user-data-dir="+profile,
+    "http://127.0.0.1:"+server.address().port+"/test"],{stdio:"ignore"});
+chrome.on("error",done.reject);
+const timeout=setTimeout(()=>done.reject(Error("Browser timeout")),30000);
+try {await done.promise; console.log("PASS Chrome upgrade, mastery filters, cross-tab refresh, review, reload, spelling, recovery, concurrency, restore, SW offline weak mode");}
+finally {
+  clearTimeout(timeout);server.close();server.closeAllConnections();
+  if(chrome.pid && chrome.exitCode===null){chrome.kill();await once(chrome,"exit");}
+  rmSync(profile,{recursive:true,force:true,maxRetries:3});
+}

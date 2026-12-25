@@ -65,6 +65,31 @@
           <button id="mix-toggle" type="button" class="toolbar-action" hidden>選取</button>
         </div>
 
+        <section id="home-review-card" class="home-review-card" aria-label="錯題智慧複習" hidden>
+          <div class="home-review-main">
+            <div class="home-review-head">
+              <span class="home-review-eyebrow">
+                <svg class="home-review-icon" viewBox="0 0 24 24" aria-hidden="true">
+                  <circle cx="12" cy="12" r="9"></circle>
+                  <path d="M12 7v5l3 2"></path>
+                </svg>
+                <span id="home-review-label">錯題智慧複習</span>
+              </span>
+            </div>
+            <p id="home-review-title" class="home-review-title"></p>
+            <p id="home-review-meta" class="home-review-meta" hidden></p>
+            <div id="home-mastery-bar" class="mastery-bar" aria-hidden="true" hidden>
+              <span class="mastery-seg is-mastered"></span>
+              <span class="mastery-seg is-consolidating"></span>
+            </div>
+          </div>
+          <div class="home-review-actions">
+            <button id="home-review-action" type="button" class="btn btn-primary home-review-btn" hidden>開始複習</button>
+            <button id="home-review-abandon" type="button" class="text-btn text-btn-danger home-review-abandon" hidden>提前結束</button>
+          </div>
+          <p id="home-review-error" class="form-error home-review-error" role="alert" hidden></p>
+        </section>
+
         <div id="empty-bank" class="empty-state" hidden>
           <svg class="empty-icon" viewBox="0 0 24 24" aria-hidden="true">
             <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path>
@@ -370,7 +395,10 @@
             </div>
 
             <div class="learn-head-row">
-              <h2 id="study-word" class="learn-word" lang="en" aria-live="polite"></h2>
+              <div class="learn-word-stack">
+                <h2 id="study-word" class="learn-word" lang="en" aria-live="polite"></h2>
+                <span id="study-kk" class="learn-ipa" lang="en" hidden></span>
+              </div>
               <button id="study-speak" type="button" class="learn-audio-btn" aria-label="朗讀單字">
                 <svg viewBox="0 0 24 24" aria-hidden="true">
                   <path d="M11 5L6 9H2v6h4l5 4V5z"></path>
@@ -468,8 +496,10 @@
             <span>自動發音</span>
           </label>
           <small id="speech-status" class="speech-status" role="status"></small>
+          <button id="end-review-quiz" type="button" class="text-btn text-btn-danger quiz-end-review" hidden>提前結束複習</button>
         </div>
 
+        <p id="answer-error" class="inline-alert is-error" role="alert" hidden></p>
         <button id="next-question" type="button" class="btn btn-primary btn-lg btn-block" hidden>下一題</button>
       </section>
 
@@ -498,11 +528,25 @@
           </div>
         </dl>
 
+        <div id="result-schedule-section" class="group-section" hidden>
+          <p class="group-header">本次練習的各項能力</p>
+          <ul id="result-schedule-list" class="group-list result-schedule-list" role="list"></ul>
+        </div>
+
         <div class="group-section">
           <p id="mistakes-title" class="group-header">本輪答錯的單字</p>
           <p id="no-mistakes" class="group-list empty-inline-row">本輪沒有答錯的單字。</p>
           <ul id="mistake-list" class="group-list mistake-list" role="list" hidden></ul>
         </div>
+
+        <section id="result-review-guide" class="result-review-guide" aria-label="錯題複習引導" hidden>
+          <div class="result-review-guide-body">
+            <p id="result-guide-title" class="result-review-guide-title"></p>
+            <p id="result-guide-desc" class="result-review-guide-desc">可趁記憶猶新，再練一次本次答錯的單字。</p>
+          </div>
+          <button id="result-drill-mistakes" type="button" class="btn btn-tinted btn-lg btn-block">立即加強錯題</button>
+          <p id="result-guide-error" class="form-error" role="alert" hidden></p>
+        </section>
 
         <div class="action-stack result-actions">
           <button id="retry-quiz" type="button" class="btn btn-primary btn-lg btn-block">重新測驗</button>
@@ -515,37 +559,176 @@
         <div class="page-head">
           <h1 id="review-title" class="page-title" tabindex="-1">錯題本</h1>
           <p id="review-summary-line" class="section-subtitle">
-            待複習 <strong id="review-pending-count">0</strong> · 已熟悉 <strong id="review-familiar-count">0</strong>
+            共 <strong id="review-tracked-count">0</strong> 個單字<span id="review-progress"></span>
           </p>
         </div>
 
         <div id="review-content">
-          <fieldset id="review-status" class="segmented" data-active="0">
-            <legend class="visually-hidden">熟悉狀態</legend>
-            <span class="segmented-thumb" aria-hidden="true"></span>
-            <label><input type="radio" name="review-status" value="pending" checked><span>待複習</span></label>
-            <label><input type="radio" name="review-status" value="familiar"><span>已熟悉</span></label>
-          </fieldset>
-
-          <div class="review-controls">
-            <select id="review-unit" aria-label="篩選單元">
-              <option value="">全部單元</option>
-            </select>
-            <fieldset class="segmented direction" data-active="0">
-              <legend class="visually-hidden">測驗方向</legend>
+            <div id="review-history-bar" class="segmented review-history-bar" role="radiogroup" aria-label="作答紀錄篩選" data-active="0">
               <span class="segmented-thumb" aria-hidden="true"></span>
-              <label><input type="radio" name="review-direction" value="zh" checked><span>中選英</span></label>
-              <label><input type="radio" name="review-direction" value="en"><span>英選中</span></label>
-            </fieldset>
-            <button id="start-review-quiz" class="btn btn-primary btn-block" type="button"
-              aria-describedby="review-quiz-count review-quiz-note" disabled>開始錯題測驗</button>
-            <p id="review-quiz-count" class="footnote"></p>
+              <button type="button" class="review-mode-btn review-history-btn" role="radio" aria-checked="true" data-history="mistakes">曾經答錯</button>
+              <button type="button" class="review-mode-btn review-history-btn" role="radio" aria-checked="false" data-history="all">全部單字</button>
+              <button type="button" class="review-mode-btn review-history-btn" role="radio" aria-checked="false" data-history="untested">尚未測驗</button>
+            </div>
+          <div id="review-metrics" class="review-metrics-card" hidden>
+            <div class="review-metrics" role="group" aria-label="依整體掌握分類篩選">
+              <button type="button" class="review-metric review-metric-btn" data-category="strengthen" aria-pressed="false">
+                <span class="review-metric-label">待加強</span>
+                <strong id="review-strengthen-count" class="review-metric-val">0</strong>
+              </button>
+              <button type="button" class="review-metric review-metric-btn" data-category="consolidating" aria-pressed="false">
+                <span class="review-metric-label">鞏固中</span>
+                <strong id="review-consolidating-count" class="review-metric-val">0</strong>
+              </button>
+              <button type="button" class="review-metric review-metric-btn" data-category="mastered" aria-pressed="false">
+                <span class="review-metric-label">已掌握</span>
+                <strong id="review-mastered-count" class="review-metric-val">0</strong>
+              </button>
+            </div>
+            <div id="review-mastery-bar" class="mastery-bar review-mastery-bar" aria-hidden="true">
+              <span class="mastery-seg is-mastered"></span>
+              <span class="mastery-seg is-consolidating"></span>
+            </div>
+          </div>
+
+          <div id="review-resume-wrap" class="review-resume-wrap" hidden>
+            <button type="button" class="review-resume-banner" id="review-resume" hidden>
+              <span class="review-resume-main">
+                <span class="review-resume-title">繼續上次複習</span>
+                <span id="review-resume-meta" class="review-resume-meta"></span>
+              </span>
+              <svg class="row-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18l6-6-6-6"></path></svg>
+            </button>
+            <button type="button" class="review-abandon-btn" id="review-abandon">提前結束</button>
+          </div>
+
+          <div class="review-launcher">
+            <select id="review-mode" class="visually-hidden" aria-label="複習模式" tabindex="-1">
+              <option value="smart">錯題智慧複習</option><option value="weak">弱點特訓</option>
+              <option value="study">錯題學習</option><option value="custom">自訂複習</option>
+            </select>
+
+            <div id="review-mode-bar" class="segmented review-mode-bar" role="radiogroup" aria-label="複習模式" data-active="0">
+              <span class="segmented-thumb" aria-hidden="true"></span>
+              <button type="button" class="review-mode-btn" role="radio" aria-checked="true" data-mode="smart">錯題智慧複習</button>
+              <button type="button" class="review-mode-btn" role="radio" aria-checked="false" data-mode="weak">弱點特訓</button>
+              <button type="button" class="review-mode-btn" role="radio" aria-checked="false" data-mode="study">錯題學習</button>
+              <button type="button" class="review-mode-btn" role="radio" aria-checked="false" data-mode="custom">自訂</button>
+            </div>
+            <p id="review-mode-desc" class="review-mode-desc">依掌握度安排練習，自動挑選需要加強的方向。</p>
+
+            <div id="review-direction-wrap" class="review-direction-wrap">
+              <fieldset class="segmented direction" data-active="0">
+                <legend class="visually-hidden">測驗方向</legend>
+                <span class="segmented-thumb" aria-hidden="true"></span>
+                <label><input type="radio" name="review-direction" value="zh" checked><span>中選英</span></label>
+                <label><input type="radio" name="review-direction" value="en"><span>英選中</span></label>
+              </fieldset>
+            </div>
+
+            <details id="review-units-picker" class="review-disclosure review-units-picker">
+              <summary class="review-disclosure-summary">
+                <span class="review-disclosure-label">選擇單元</span>
+                <span id="review-units-hint" class="review-disclosure-hint">全部單元</span>
+                <svg class="row-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18l6-6-6-6"></path></svg>
+              </summary>
+              <div class="review-units-body">
+                <div class="review-units-toolbar">
+                  <span id="review-units-selected" class="review-units-selected">未勾選時包含全部單元</span>
+                  <div class="review-units-actions">
+                    <button id="review-units-all" type="button" class="text-btn">全選</button>
+                    <button id="review-units-clear" type="button" class="text-btn" disabled>清除</button>
+                  </div>
+                </div>
+                <div id="review-units-list" class="review-units-list" role="group" aria-label="選擇單元"></div>
+              </div>
+            </details>
+
+            <details id="review-options" class="review-disclosure">
+              <summary class="review-disclosure-summary">
+                <span class="review-disclosure-label">複習條件與題數</span>
+                <span id="review-options-hint" class="review-disclosure-hint">自動弱項</span>
+                <svg class="row-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18l6-6-6-6"></path></svg>
+              </summary>
+              <div class="group-list form-list review-filter-list">
+                <label class="field-row">
+                  <span class="field-label">測驗類型</span>
+                  <select id="review-skill" aria-label="測驗類型">
+                    <option value="auto">自動選擇弱項</option>
+                    <option value="direction">依上方測驗方向</option>
+                    <option value="spelling">拼寫</option>
+                  </select>
+                </label>
+                <label class="field-row">
+                  <span class="field-label">教材</span>
+                  <select id="review-book" aria-label="教材">
+                    <option value="">全部教材</option>
+                  </select>
+                </label>
+                <label class="field-row">
+                  <span class="field-label">能力等級</span>
+                  <select id="review-level" aria-label="能力等級">
+                    <option value="">全部能力等級</option>
+                    <option value="0">Lv0 待加強</option>
+                    <option value="1">Lv1 待加強</option>
+                    <option value="2">Lv2 鞏固中</option>
+                    <option value="3">Lv3 已掌握</option>
+                  </select>
+                </label>
+                <label class="field-row">
+                  <span class="field-label">整體分類</span>
+                  <select id="review-category" aria-label="整體分類">
+                    <option value="">全部分類</option>
+                    <option value="strengthen">待加強</option>
+                    <option value="consolidating">鞏固中</option>
+                    <option value="mastered">已掌握</option>
+                  </select>
+                </label>
+                <label hidden>
+                  <span class="field-label">掌握度檢視</span>
+                  <select id="review-history" aria-label="掌握度檢視">
+                    <option value="mistakes">曾經答錯</option>
+                    <option value="all">全部單字</option>
+                    <option value="untested">僅尚未測驗</option>
+                  </select>
+                </label>
+                <label class="field-row">
+                  <span class="field-label">近期錯誤率</span>
+                  <select id="review-rate" aria-label="近期錯誤率">
+                    <option value="0">不限</option>
+                    <option value="0.25">≥ 25%</option>
+                    <option value="0.5">≥ 50%</option>
+                  </select>
+                </label>
+                <label class="field-row">
+                  <span class="field-label">至少答錯次數</span>
+                  <input id="review-errors" type="number" min="0" inputmode="numeric" value="0">
+                </label>
+                <label class="field-row">
+                  <span class="field-label">每輪題數</span>
+                  <input id="review-limit" type="number" min="1" max="200" inputmode="numeric">
+                </label>
+              </div>
+            </details>
+
+            <button id="start-review-quiz" class="btn btn-primary btn-lg btn-block" type="button"
+              aria-describedby="review-quiz-count review-quiz-note" disabled>開始錯題智慧複習</button>
+            <p id="review-quiz-count" class="footnote review-quiz-count"></p>
             <p id="review-quiz-note" class="inline-alert" role="status" hidden></p>
             <p id="review-quiz-error" class="inline-alert is-error" role="alert" hidden></p>
           </div>
 
-          <p id="review-empty" class="empty-inline" role="status" hidden></p>
-          <ul id="review-list" class="group-list review-list" role="list"></ul>
+          <section id="review-confusions-section" class="group-section" aria-label="常混淆配對" hidden>
+            <p class="group-header">常混淆配對</p>
+            <ul id="review-confusions-list" class="group-list review-confusions-list" role="list"></ul>
+          </section>
+
+          <div class="group-section review-list-section">
+            <p class="group-header">單字列表</p>
+            <p id="review-empty" class="empty-inline" role="status" hidden></p>
+            <ul id="review-list" class="group-list review-list" role="list"></ul>
+            <button id="review-more" class="btn btn-block review-more-btn" type="button" hidden>顯示更多單字</button>
+          </div>
         </div>
       </section>
 
@@ -682,7 +865,7 @@
               <svg class="row-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18l6-6-6-6"></path></svg>
             </button>
           </div>
-          <p class="footnote group-footer">完整備份包含題庫、錯題紀錄與測驗成績；逐題作答紀錄另存於本機 IndexedDB，可獨立下載。</p>
+          <p class="footnote group-footer">完整備份包含題庫、錯題紀錄與測驗成績；逐題作答可另外下載。逐題紀錄和未完成複習僅存在此裝置，還原後會重新評估掌握度。</p>
         </div>
 
         <!-- 關於 -->
@@ -695,7 +878,7 @@
             </div>
             <div class="list-row list-row-static">
               <span class="row-label">版本</span>
-              <span class="row-value app-version">v0.14.4</span>
+              <span class="row-value app-version">v0.16.1</span>
             </div>
             <div class="list-row list-row-static">
               <span class="row-label">離線狀態</span>
@@ -739,7 +922,6 @@
             <svg class="tab-svg" viewBox="0 0 24 24" aria-hidden="true">
               <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path>
             </svg>
-            <span id="review-badge" class="tab-badge" hidden></span>
           </span>
           <span>錯題本</span>
         </button>

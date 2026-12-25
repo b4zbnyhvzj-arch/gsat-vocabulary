@@ -1,8 +1,8 @@
-const VERSION = "v0.14.4";
+const VERSION = "v0.16.1";
 const CONTENT_REVISION = "unpublished";
 const scope = new URL(self.registration.scope);
 const cachePrefix = `gsat-vocabulary:${scope.href}:`;
-const cacheName = cachePrefix + VERSION + ":shell-r27:official:" + CONTENT_REVISION;
+const cacheName = cachePrefix + VERSION + ":shell-r41:official:" + CONTENT_REVISION;
 const index = new URL("./index.html", scope);
 const assets = [
   "./index.html",
@@ -14,6 +14,12 @@ const assets = [
   "./device-sync.js",
   "./sheets.js",
   "./attempts.js",
+  "./learning-record.js",
+  "./mastery.js",
+  "./review.js",
+  "./review-session.js",
+  "./confusion.js",
+  "./review-scheduler.js",
   "./pronunciation.js",
   "./learning-data.js",
   "./quiz.js",
