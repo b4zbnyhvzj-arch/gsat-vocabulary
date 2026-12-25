@@ -18,6 +18,22 @@ auto.onchange=()=>{
   if (!auto.checked && last) play(...last);
 };
 
+let unlocked = false;
+
+export function unlockSpeech() {
+  if (!auto?.checked || !globalThis.speechSynthesis || !globalThis.SpeechSynthesisUtterance) return;
+  try {
+    if (speechSynthesis.paused) speechSynthesis.resume();
+    if (!unlocked) {
+      const primer = new SpeechSynthesisUtterance("");
+      primer.lang = "en-US";
+      primer.volume = 0;
+      speechSynthesis.speak(primer);
+      unlocked = true;
+    }
+  } catch {}
+}
+
 export function stopSpeech() {
   generation++;
   abort?.();
@@ -34,6 +50,14 @@ export async function readEnglish(text, slow, report) {
   return generation === current && ok;
 }
 
+function pickEnglishVoice(voices) {
+  return voices.find(v => v.localService && /^en[-_]US$/i.test(v.lang))
+    || voices.find(v => v.localService && /^en([-_]|$)/i.test(v.lang))
+    || voices.find(v => /^en[-_]US$/i.test(v.lang))
+    || voices.find(v => /^en([-_]|$)/i.test(v.lang))
+    || null;
+}
+
 function speak(word, rate) {
   return new Promise(resolve=>{
     let player, retry, finished=false;
@@ -48,20 +72,18 @@ function speak(word, rate) {
     };
     const timer=setTimeout(()=>done(false),rate ? Math.max(10000, word.length * 180 / rate) : 7500);
     abort=()=>done(false);
-    const deadline=Date.now()+1200;
+    const deadline=Date.now()+400;
     function start() {
       if (finished) return;
       try {
+        if (!globalThis.speechSynthesis || !globalThis.SpeechSynthesisUtterance) return done(false);
         const voices = speechSynthesis.getVoices();
-        const voice = voices.find(v=>v.localService && /^en[-_]US$/i.test(v.lang))
-          || (rate && voices.find(v=>v.localService && /^en([-_]|$)/i.test(v.lang)));
-        // Keep study playback inside the user gesture on Safari.
-        if (rate && speechSynthesis.paused) speechSynthesis.resume();
-        if (!rate && !voice && Date.now()<deadline) {
+        const voice = pickEnglishVoice(voices);
+        if (speechSynthesis.paused) speechSynthesis.resume();
+        if (!rate && !voice && voices.length === 0 && Date.now() < deadline) {
           retry=setTimeout(start,80);
           return;
         }
-        if (!rate && !voice) return done(false);
         player=new SpeechSynthesisUtterance(word);
         player.lang=voice?.lang || "en-US";
         player.rate=rate ?? 1;
