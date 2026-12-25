@@ -276,8 +276,6 @@ function makeIcon(paths) {
   return svg;
 }
 const speakerIcon = () => makeIcon(["M11 5L6 9H2v6h4l5 4V5z", "M15.5 8.5a5 5 0 0 1 0 7"]);
-const checkIcon = () => makeIcon(["M20 6L9 17l-5-5"]);
-const alertIcon = () => makeIcon(["M12 8v4", "M12 16h.01"]);
 
 const el = name => document.getElementById("study-" + name);
 let generation = 0;
@@ -295,7 +293,6 @@ export async function openStudy({words, title, aliases, settings, storage, revis
   closeStudy();
   const token = ++generation;
   const screen = el("screen");
-  const stage = el("stage");
   const unit = words[0].unitId;
   let speechToken = 0;
 
@@ -328,21 +325,17 @@ export async function openStudy({words, title, aliases, settings, storage, revis
   });
   if (generation !== token) return;
 
-  let {cards, index} = session(words, saved);
-  let randomMode = !!saved?.random;
+  const {cards, index: initialIndex} = session(words, saved ? {id: saved.id} : null);
+  let index = initialIndex;
   let hideMeaning = saved?.hidden === true;
   let autoSpeech = saved?.auto === true;
-  let slowSpeech = saved?.slow === true;
   let revealed = false;
-  const statuses = sanitizeStatuses(saved?.statuses);
   let content = null;
   let questions = [];
 
   el("title").textContent = title;
   const syncToggles = () => {
     el("hide-toggle").setAttribute("aria-pressed", String(hideMeaning));
-    el("random").setAttribute("aria-pressed", String(randomMode));
-    el("slow").setAttribute("aria-pressed", String(slowSpeech));
     el("auto").setAttribute("aria-pressed", String(autoSpeech));
   };
   syncToggles();
@@ -350,12 +343,8 @@ export async function openStudy({words, title, aliases, settings, storage, revis
   function save() {
     storage.saveCursor(revision, unit, {
       id: cards[index].id,
-      random: randomMode,
-      order: randomMode ? cards.map(w => w.id) : undefined,
       hidden: hideMeaning,
       auto: autoSpeech,
-      slow: slowSpeech,
-      statuses,
     }).catch(() => setSaveWarning("無法存取學習進度，請檢查儲存空間或重新開啟。"));
   }
 
@@ -364,7 +353,7 @@ export async function openStudy({words, title, aliases, settings, storage, revis
     clearPlaying();
     setAudioWarning("");
     if (button) button.classList.add("is-playing");
-    await readEnglish(text, slowSpeech, message => {
+    await readEnglish(text, false, message => {
       if (generation === token && speechToken === currentSpeech) setAudioWarning(message);
     });
     if (generation === token && speechToken === currentSpeech && button) {
@@ -385,31 +374,6 @@ export async function openStudy({words, title, aliases, settings, storage, revis
         node.classList.remove("is-masked");
       }
     }
-  }
-
-  function updateAssessmentUI() {
-    const word = cards[index];
-    const status = statuses[word.id] ?? null;
-    el("mark-unfamiliar").setAttribute("aria-pressed", String(status === "unfamiliar"));
-    el("mark-familiar").setAttribute("aria-pressed", String(status === "familiar"));
-
-    const pill = el("status-pill");
-    pill.className = "learn-status-pill";
-    pill.replaceChildren();
-    if (status === "familiar") {
-      pill.classList.add("is-familiar");
-      pill.append(checkIcon(), document.createTextNode("已熟悉"));
-      pill.hidden = false;
-    } else if (status === "unfamiliar") {
-      pill.classList.add("is-unfamiliar");
-      pill.append(alertIcon(), document.createTextNode("不熟悉"));
-      pill.hidden = false;
-    } else {
-      pill.hidden = true;
-    }
-
-    const summary = summarizeStatuses(cards, statuses);
-    el("familiar-summary").textContent = `已熟悉 ${numberFormat.format(summary.familiar)} / ${numberFormat.format(summary.total)}`;
   }
 
   function renderEnrichment() {
@@ -612,11 +576,7 @@ export async function openStudy({words, title, aliases, settings, storage, revis
       sensesEl.hidden = true;
     }
 
-    el("prev").disabled = index === 0;
-    el("next").disabled = index === cards.length - 1;
-
     renderEnrichment();
-    updateAssessmentUI();
     save();
     if (speakIfAuto && autoSpeech) speak(word.english, el("speak"));
   }
@@ -628,16 +588,6 @@ export async function openStudy({words, title, aliases, settings, storage, revis
     render();
   }
 
-  function mark(status) {
-    const id = cards[index].id;
-    if (statuses[id] === status) delete statuses[id];
-    else statuses[id] = status;
-    updateAssessmentUI();
-    save();
-  }
-
-  el("prev").onclick = () => step(-1);
-  el("next").onclick = () => step(1);
   el("speak").onclick = () => speak(cards[index].english, el("speak"));
   el("reveal-btn").onclick = () => {
     revealed = true;
@@ -650,17 +600,6 @@ export async function openStudy({words, title, aliases, settings, storage, revis
     updateChineseVisibility();
     save();
   };
-  el("random").onclick = () => {
-    randomMode = !randomMode;
-    syncToggles();
-    ({cards, index} = session(words, randomMode ? "shuffle" : null));
-    render();
-  };
-  el("slow").onclick = () => {
-    slowSpeech = !slowSpeech;
-    syncToggles();
-    save();
-  };
   el("auto").onclick = () => {
     autoSpeech = !autoSpeech;
     syncToggles();
@@ -668,8 +607,6 @@ export async function openStudy({words, title, aliases, settings, storage, revis
     else haltSpeech();
     save();
   };
-  el("mark-unfamiliar").onclick = () => mark("unfamiliar");
-  el("mark-familiar").onclick = () => mark("familiar");
   el("close").onclick = () => {
     closeStudy();
     onExit?.();
@@ -677,7 +614,7 @@ export async function openStudy({words, title, aliases, settings, storage, revis
 
   let touchStart = null;
   const onTouchStart = event => {
-    if (event.touches.length !== 1 || event.target?.closest("button, a, input, select, textarea")) {
+    if (screen.hidden || event.touches.length !== 1 || event.target?.closest("button, a, input, select, textarea")) {
       touchStart = null;
       return;
     }
@@ -685,7 +622,7 @@ export async function openStudy({words, title, aliases, settings, storage, revis
     touchStart = {x: touch.clientX, y: touch.clientY, time: Date.now()};
   };
   const onTouchEnd = event => {
-    if (!touchStart || event.changedTouches.length !== 1) {
+    if (!touchStart || screen.hidden || event.changedTouches.length !== 1) {
       touchStart = null;
       return;
     }
@@ -721,15 +658,15 @@ export async function openStudy({words, title, aliases, settings, storage, revis
     }
   };
 
-  stage.addEventListener("touchstart", onTouchStart, {passive: true});
-  stage.addEventListener("touchend", onTouchEnd, {passive: true});
-  stage.addEventListener("touchcancel", onTouchCancel, {passive: true});
+  document.addEventListener("touchstart", onTouchStart, {passive: true});
+  document.addEventListener("touchend", onTouchEnd, {passive: true});
+  document.addEventListener("touchcancel", onTouchCancel, {passive: true});
   document.addEventListener("keydown", onKeyDown);
   activeCleanup = () => {
     clearPlaying();
-    stage.removeEventListener("touchstart", onTouchStart);
-    stage.removeEventListener("touchend", onTouchEnd);
-    stage.removeEventListener("touchcancel", onTouchCancel);
+    document.removeEventListener("touchstart", onTouchStart);
+    document.removeEventListener("touchend", onTouchEnd);
+    document.removeEventListener("touchcancel", onTouchCancel);
     document.removeEventListener("keydown", onKeyDown);
   };
 

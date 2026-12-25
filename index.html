@@ -123,7 +123,7 @@
               <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path>
               <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path>
             </svg>
-            <span>單字學習</span>
+            <span>學習</span>
           </button>
           <div class="detail-quiz-box">
             <fieldset class="segmented direction" data-active="0">
@@ -347,37 +347,26 @@
         <progress id="study-progress" class="quiz-progress-bar" max="1" value="0" aria-label="學習進度"></progress>
 
         <div class="learn-toolbar">
-          <div class="learn-toolbar-group">
-            <button id="study-hide-toggle" type="button" class="learn-toggle-btn" aria-pressed="false">
-              <svg viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z"></path>
-                <circle cx="12" cy="12" r="3"></circle>
-              </svg>
-              <span>遮蔽中文</span>
-            </button>
-            <button id="study-random" type="button" class="learn-toggle-btn" aria-pressed="false">
-              <span>隨機</span>
-            </button>
-          </div>
-          <div class="learn-toolbar-group">
-            <button id="study-slow" type="button" class="learn-toggle-btn" aria-pressed="false">
-              <span>慢速</span>
-            </button>
-            <button id="study-auto" type="button" class="learn-toggle-btn" aria-pressed="false">
-              <svg viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M11 5L6 9H2v6h4l5 4V5z"></path>
-                <path d="M15.5 8.5a5 5 0 0 1 0 7"></path>
-              </svg>
-              <span>自動發音</span>
-            </button>
-          </div>
+          <button id="study-hide-toggle" type="button" class="learn-toggle-btn" aria-pressed="false">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z"></path>
+              <circle cx="12" cy="12" r="3"></circle>
+            </svg>
+            <span>遮蔽中文</span>
+          </button>
+          <button id="study-auto" type="button" class="learn-toggle-btn" aria-pressed="false">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M11 5L6 9H2v6h4l5 4V5z"></path>
+              <path d="M15.5 8.5a5 5 0 0 1 0 7"></path>
+            </svg>
+            <span>自動發音</span>
+          </button>
         </div>
 
         <div id="study-stage" class="learn-stage">
           <article class="learn-primary">
             <div class="learn-meta-row">
               <span id="study-pos" class="pos-pill"></span>
-              <span id="study-status-pill" class="learn-status-pill" hidden></span>
             </div>
 
             <div class="learn-head-row">
@@ -446,37 +435,6 @@
               </div>
             </div>
           </section>
-        </div>
-
-        <div class="learn-dock">
-          <div class="learn-dock-inner">
-            <div class="learn-assess-row" role="group" aria-label="熟悉度自評">
-              <button id="study-mark-unfamiliar" type="button" class="learn-assess-btn is-unfamiliar" aria-pressed="false">
-                <svg viewBox="0 0 24 24" aria-hidden="true">
-                  <circle cx="12" cy="12" r="9"></circle>
-                  <path d="M12 8v4M12 16h.01"></path>
-                </svg>
-                <span>不熟悉</span>
-              </button>
-              <button id="study-mark-familiar" type="button" class="learn-assess-btn is-familiar" aria-pressed="false">
-                <svg viewBox="0 0 24 24" aria-hidden="true">
-                  <path d="M20 6L9 17l-5-5"></path>
-                </svg>
-                <span>已熟悉</span>
-              </button>
-            </div>
-            <div class="learn-nav-row">
-              <button id="study-prev" type="button" class="learn-nav-btn">
-                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"></path></svg>
-                <span>上一個</span>
-              </button>
-              <span id="study-familiar-summary" class="learn-summary"></span>
-              <button id="study-next" type="button" class="learn-nav-btn">
-                <span>下一個</span>
-                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18l6-6-6-6"></path></svg>
-              </button>
-            </div>
-          </div>
         </div>
       </section>
 
