@@ -10,7 +10,13 @@ data/study-content.json 是可離線快取的靜態內容，僅可放獲准發�
 
 每個 entries[wordId].examples 物件以穩定例句 ID 為鍵，值包含 sentence 英文全文、可選 translation 中文翻譯、可選 senseId 義項識別碼。批次更新時依 wordId 和例句 ID 合併，只覆寫指定例句，保留其他鍵。每次內容發布需更新 sw.js 快取版號並重建。現階段沒有線上編輯或上傳介面。
 
-每個 entry 可並列 ipa、wordFamily、collocations、phrases、patterns、synonyms、antonyms、confusables、morphemes、hints、senses 等未來欄位。現階段只呈現 examples。另讀取 advanced-examples.json，以 choices[0] 還原填空句，缺少資料時不補造翻譯。
+每個 entry 可並列 ipa、wordFamily、collocations、phrases、patterns、synonyms、antonyms、confusables、morphemes、hints、senses 等未來欄位。學習頁會合併顯示靜態內容與本機 learning 欄位。另讀取 advanced-examples.json，以 choices[0] 還原填空句，缺少資料時不補造翻譯。
+
+## DEV 試算表同步
+
+在設定中手動同步 Google 題庫，唯讀取得「單字總表」L 至 O 欄的英文例句、常用搭配詞、同義字與反義字。例句以換行分隔，詞組以半形或全形分號、換行分隔。空白與「無合適常用詞」不顯示。下次同步會更新或移除舊內容。
+
+補充資料依同步配對後的本機單字 ID 與英文詞形顯示，只快取在 DEV 來源的 gsat:sheets-study:v1。保留原有卡片內容，不寫入題庫、備份或進階測驗。私人 JSON 快照不更新此快取。
 
 ## 驗證
 

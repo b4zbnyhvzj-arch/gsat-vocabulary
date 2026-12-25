@@ -2,7 +2,7 @@ import {openStudy, closeStudy, summarizeStatuses} from "./study.js";
 import {production, defaultSheet} from "./environment.js";
 import {deviceStore, registerDevice, syncService} from "./device-sync.js";
 import {play, stopSpeech} from "./pronunciation.js";
-import {readSheets, verifySource, headers, prepareSheets, authorize, prepareIdentity} from "./sheets.js";
+import {studyCard, readSheets, verifySource, headers, prepareSheets, authorize, prepareIdentity} from "./sheets.js";
 import {pendingCount, saveAttempt, pending as pendingEvents, markSent, historyRows} from "./attempts.js";
 import {isBaseOnlyVerb} from "./verb-lexicon.js";
 import {ADVANCED_QUESTION_TYPE, createAdvancedQuiz, createMixedQuiz, createQuiz, scoreAdvancedAnswer} from "./quiz.js";
@@ -231,7 +231,7 @@ function updateReviewBadge(totalPending) {
 
 const studyButton = document.querySelector("#start-study");
 studyButton.onclick = () => openStudy({
-  words: selectedUnitWords(),
+  words: selectedUnitWords().map(word => studyCard(word, studyRows.get(word.id))),
   title: detailTitle.textContent,
   aliases,
   settings: activeBank.quizSettings.wordSettings,
@@ -1986,6 +1986,8 @@ prepareOffline();
 const syncStatus = document.querySelector("#sync-status");
 const clientField = document.querySelector("#google-id");
 const clientKey = "gsat:sheets-client";
+const studyRowsKey = "gsat:sheets-study:v1";
+let studyRows = new Map();
 const aliasKey = "gsat:sheets-aliases";
 let nextPull = 0;
 const syncButton = document.querySelector("#sync-now");
@@ -2113,6 +2115,11 @@ async function synchronize(snapshot = false, login = false) {
     aliases = result.aliases;
     localStorage.setItem(aliasKey, JSON.stringify([...aliases]));
     localStorage.setItem(baselineKey, JSON.stringify([...result.imported]));
+    if (!production && !snapshot) {
+      studyRows = result.studyRows;
+      await learning().writeStudy(revision, () =>
+        localStorage.setItem(studyRowsKey, JSON.stringify([...studyRows])));
+    }
     if (!snapshot) nextPull = Date.now() + 300000;
     syncStatus.textContent = (snapshot ? "私人快照" : "Google 題庫") + "已核對 " + aliases.size + " 筆。";
   } catch (e) {
@@ -2172,6 +2179,9 @@ async function setupSync() {
     aliases = new Map(JSON.parse(localStorage.getItem(aliasKey) || "[]"));
     clientField.value = localStorage.getItem(clientKey) || clientField.defaultValue;
   } catch {}
+  if (!production) {
+    try { studyRows = new Map(JSON.parse(localStorage.getItem(studyRowsKey) || "[]")); } catch {}
+  }
   try { setDevice(production ? await deviceStore() : null); }
   catch { syncStatus.textContent = "無法讀取裝置授權，請檢查網站儲存空間。"; }
   const picker = document.querySelector("#snapshot-file");

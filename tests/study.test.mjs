@@ -165,3 +165,38 @@ test("bank.js validates and preserves optional word.learning across merge, backu
   assert.equal(synced.words[0].learning.examples[0].en, "She ate an apple.");
 });
 
+
+test("DEV Sheet columns L–O follow local IDs and refresh independently of quiz data", async () => {
+  const {studyCard, prepareSheets, parseSheetRanges} = await import("../sheets.js");
+  const {extensionsFor} = await import("../study.js");
+  const {BANK_SCHEMA_VERSION} = await import("../bank.js");
+  const header = ["單字 ID", ...Array(8), "舊紀錄 ID", "來源備註", "英文例句", "常用搭配詞", "同義字", "反義字"];
+  const row = ["S", "B", "U", "test", "測試", "n.", "單字", "", "", "", "note",
+    "A; B.", "one; two； three\nfour", "exam; Exam", "無合適常用詞"];
+  const data = [[["教材類別"], ["B","U","1"]], [header,row], [[...Array(11),"題目 ID"]]];
+  const bank = {schemaVersion:BANK_SCHEMA_VERSION, units:[{id:"u",name:"B U",textbook:"B"}],
+    words:[{id:"local",unitId:"u",english:"test",chineseMeanings:["自訂"],partOfSpeech:"n.",
+      source:{material:"local",page:null}, verificationStatus:"unverified", learning:{memoryTip:"tip"}}],
+    quizSettings:{wordSettings:{},excludedPairs:[]}};
+  const sync = () => prepareSheets(bank, parseSheetRanges(data,true));
+  const result = sync();
+  assert.deepEqual(result.bank,bank);
+  const cache = new Map(JSON.parse(JSON.stringify([...result.studyRows])));
+  const card = studyCard(bank.words[0],cache.get("local"));
+  assert.equal(card.learning.memoryTip,"tip");
+  assert.deepEqual(examplesFor(card),[{sentence:"A; B."}]);
+  const ext = extensionsFor(card);
+  assert.deepEqual(ext.collocations.map(c=>c.phrase),["one","two","three","four"]);
+  assert.deepEqual(ext.synonyms.map(s=>s.word),["exam"]);
+  assert.deepEqual(ext.antonyms,[]);
+  assert.equal(bank.words[0].learning.examples,undefined);
+  assert.equal(studyCard(bank.words[0],["different","stale"]),bank.words[0]);
+  row.splice(11,4,"Updated.");
+  assert.deepEqual(examplesFor(studyCard(bank.words[0],sync().studyRows.get("local"))),[{sentence:"Updated."}]);
+  row.length = 10;
+  assert.equal(sync().studyRows.size,0);
+  header[12] = "wrong";
+  assert.throws(sync,/欄位/);
+  header.length = 10;
+  assert.throws(sync,/欄位/);
+});
