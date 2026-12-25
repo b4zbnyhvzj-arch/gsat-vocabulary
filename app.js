@@ -1,7 +1,7 @@
 import {openStudy, closeStudy} from "./study.js";
 import {production, defaultSheet} from "./environment.js";
 import {deviceStore, registerDevice, syncService} from "./device-sync.js";
-import {startSpeech, finishSpeech, stopSpeech} from "./pronunciation.js";
+import {play, startSpeech, finishSpeech, stopSpeech} from "./pronunciation.js";
 import {studyCard, readSheets, verifySource, headers, prepareSheets, authorize, prepareIdentity} from "./sheets.js";
 import {questionSource, reviewEngine, selectReview, filterReview, REVIEW} from "./review.js";
 import {contrast} from "./confusion.js";
@@ -868,6 +868,7 @@ function showQuestion() {
   window.scrollTo(0, 0);
   if (spellingInput) spellingInput.focus({ preventScroll: true });
   else questionMeaning.focus({ preventScroll: true });
+  if (currentRound.reverse) void play(question.english, null);
 }
 
 async function answerQuestion(currentRound, index, position) {
@@ -875,7 +876,7 @@ async function answerQuestion(currentRound, index, position) {
   const question = round.questions[index];
   const spelling = question.skill === "spelling";
   if (spelling && typeof position !== "string") return;
-  const speech = startSpeech(question.english);
+  const speech = currentRound.reverse ? null : startSpeech(question.english);
   const buttons = optionList.children;
   const controls = optionList.querySelectorAll("button,input");
   const elapsedMs = performance.now() - round.started;
@@ -939,9 +940,17 @@ async function answerQuestion(currentRound, index, position) {
     buttons[correctPosition].classList.add("is-correct");
     buttons[correctPosition].querySelector(".quiz-option-state-slot")?.replaceWith(checkIcon("quiz-option-state"));
   }
-  void finishSpeech(speech, isCorrect ? () => {
-    if (round === currentRound && round.index === index) advanceQuestion();
-  } : null);
+  if (currentRound.reverse) {
+    if (isCorrect) {
+      round.timer = window.setTimeout(() => {
+        if (round === currentRound && round.index === index) advanceQuestion();
+      }, 400);
+    }
+  } else {
+    void finishSpeech(speech, isCorrect ? () => {
+      if (round === currentRound && round.index === index) advanceQuestion();
+    } : null);
+  }
   if (isCorrect) {
     if (event.first || !round.isReview) round.correctCount++;
     return;
