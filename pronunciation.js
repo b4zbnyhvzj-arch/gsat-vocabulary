@@ -44,16 +44,17 @@ function pickEnglishVoice(voices) {
 
 function speak(word, rate) {
   return new Promise(resolve=>{
-    let player, finished=false;
+    let player, monitor, started=false, finished=false;
     const done=ok=>{
       if (finished) return;
       finished=true;
       clearTimeout(timer);
+      clearInterval(monitor);
       abort=null;
       if (!ok) { try { globalThis.speechSynthesis?.cancel(); } catch {} }
       resolve(ok);
     };
-    const timer=setTimeout(()=>done(false),rate ? Math.max(10000, word.length * 180 / rate) : 7500);
+    let timer=setTimeout(()=>done(false),rate ? Math.max(10000, word.length * 180 / rate) : 7500);
     abort=()=>done(false);
     try {
       if (!globalThis.speechSynthesis || !globalThis.SpeechSynthesisUtterance) return done(false);
@@ -66,6 +67,24 @@ function speak(word, rate) {
       if (voice) player.voice=voice;
       player.onend=()=>done(true);
       player.onerror=()=>done(false);
+      if (!rate) {
+        // Quiz speech can finish without an end event. Never infer success from idle alone.
+        const markStarted=()=>{
+          if (finished || started) return;
+          started=true;
+          clearTimeout(timer);
+          // A stuck speaking flag must not block the next question.
+          timer=setTimeout(()=>{
+            done(true);
+            try { speechSynthesis.cancel(); } catch {}
+          }, Math.max(2500, word.length * 180));
+        };
+        player.onstart=markStarted;
+        monitor=setInterval(()=>{
+          if (speechSynthesis.speaking) markStarted();
+          else if (started && !speechSynthesis.pending && !speechSynthesis.paused) done(true);
+        },100);
+      }
       speechSynthesis.speak(player);
     } catch {done(false);}
   });
