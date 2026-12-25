@@ -687,6 +687,9 @@ function showQuestion() {
   currentRound.started = performance.now();
   window.scrollTo(0, 0);
   questionMeaning.focus({ preventScroll: true });
+  if (currentRound.reverse) {
+    play(question.prompt ?? question.options.find(option => option.isCorrect)?.english, null);
+  }
 }
 
 function answerQuestion(currentRound, index, position) {
@@ -740,9 +743,17 @@ function answerQuestion(currentRound, index, position) {
     }
   });
 
-  play(correct.english, isCorrect ? () => {
-    if (round === currentRound && round.index === index) advanceQuestion();
-  } : null);
+  if (currentRound.reverse) {
+    if (isCorrect) {
+      round.timer = window.setTimeout(() => {
+        if (round === currentRound && round.index === index) advanceQuestion();
+      }, 400);
+    }
+  } else {
+    play(correct.english, isCorrect ? () => {
+      if (round === currentRound && round.index === index) advanceQuestion();
+    } : null);
+  }
 
   if (isCorrect) {
     round.correctCount++;
