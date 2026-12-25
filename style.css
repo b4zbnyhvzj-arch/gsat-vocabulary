@@ -618,6 +618,111 @@ body.is-selecting .shell {
   overflow-wrap: anywhere;
 }
 
+/* Home Today Review Reminder */
+.home-review-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.625rem 0.875rem;
+  margin-bottom: 1rem;
+  padding: 0.875rem 1rem;
+  border-radius: var(--radius-group);
+  background: var(--bg-surface);
+}
+
+.home-review-card.is-active {
+  background: var(--accent-tint);
+  border: 1px solid var(--accent);
+}
+
+.home-review-card.is-clear {
+  padding-block: 0.6875rem;
+}
+
+.home-review-main {
+  flex: 1 1 12rem;
+  min-width: 0;
+  display: grid;
+  gap: 0.1875rem;
+}
+
+.home-review-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem 0.5rem;
+}
+
+.home-review-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3125rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--label-secondary);
+}
+
+.home-review-card.is-active .home-review-eyebrow,
+.home-review-card.is-due .home-review-eyebrow {
+  color: var(--accent);
+}
+
+.home-review-icon {
+  width: 0.9375rem;
+  height: 0.9375rem;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.home-review-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.0625rem 0.5rem;
+  border-radius: var(--radius-pill);
+  background: var(--orange-tint);
+  color: var(--orange);
+  font-size: 0.75rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.home-review-title {
+  font-size: 1rem;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--label-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.home-review-card.is-clear .home-review-title {
+  font-size: 0.9375rem;
+  font-weight: 500;
+  color: var(--label-secondary);
+}
+
+.home-review-meta {
+  font-size: 0.8125rem;
+  color: var(--label-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.home-review-btn {
+  flex: none;
+  min-height: 2.75rem;
+  padding: 0.5rem 1.0625rem;
+  font-size: 0.9375rem;
+  white-space: nowrap;
+}
+
+.home-review-error {
+  flex: 1 0 100%;
+}
+
 .home-unit-item { display: flex; align-items: stretch; }
 .home-unit-item.is-checked { background: var(--accent-tint); }
 
@@ -1554,6 +1659,32 @@ body.is-selecting .unit-row .row-chevron { display: none; }
   font-size: 0.75rem;
   color: var(--label-secondary);
   font-variant-numeric: tabular-nums;
+}
+
+.result-review-guide {
+  display: grid;
+  gap: 0.75rem;
+  margin-top: 1rem;
+  padding: 1rem;
+  border-radius: var(--radius-group);
+  background: var(--bg-surface);
+}
+
+.result-review-guide-body {
+  display: grid;
+  gap: 0.25rem;
+}
+
+.result-review-guide-title {
+  font-size: 0.9375rem;
+  font-weight: 600;
+  color: var(--label-primary);
+}
+
+.result-review-guide-desc {
+  font-size: 0.8125rem;
+  line-height: 1.45;
+  color: var(--label-secondary);
 }
 
 .result-actions { margin-top: 1.25rem; }

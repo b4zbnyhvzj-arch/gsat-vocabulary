@@ -65,6 +65,25 @@
           <button id="mix-toggle" type="button" class="toolbar-action" hidden>選取</button>
         </div>
 
+        <section id="home-review-card" class="home-review-card" aria-label="今日複習" hidden>
+          <div class="home-review-main">
+            <div class="home-review-head">
+              <span class="home-review-eyebrow">
+                <svg class="home-review-icon" viewBox="0 0 24 24" aria-hidden="true">
+                  <circle cx="12" cy="12" r="9"></circle>
+                  <path d="M12 7v5l3 2"></path>
+                </svg>
+                <span id="home-review-label">今日複習</span>
+              </span>
+              <span id="home-review-overdue" class="home-review-pill" hidden></span>
+            </div>
+            <p id="home-review-title" class="home-review-title"></p>
+            <p id="home-review-meta" class="home-review-meta" hidden></p>
+          </div>
+          <button id="home-review-action" type="button" class="btn btn-primary home-review-btn" hidden>開始複習</button>
+          <p id="home-review-error" class="form-error home-review-error" role="alert" hidden></p>
+        </section>
+
         <div id="empty-bank" class="empty-state" hidden>
           <svg class="empty-icon" viewBox="0 0 24 24" aria-hidden="true">
             <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path>
@@ -512,6 +531,15 @@
           <p id="no-mistakes" class="group-list empty-inline-row">本輪沒有答錯的單字。</p>
           <ul id="mistake-list" class="group-list mistake-list" role="list" hidden></ul>
         </div>
+
+        <section id="result-review-guide" class="result-review-guide" aria-label="錯題複習引導" hidden>
+          <div class="result-review-guide-body">
+            <p id="result-guide-title" class="result-review-guide-title"></p>
+            <p id="result-guide-desc" class="result-review-guide-desc">錯題已加入複習排程，可趁記憶猶新立即加強本次答錯的單字。</p>
+          </div>
+          <button id="result-drill-mistakes" type="button" class="btn btn-tinted btn-lg btn-block">立即加強錯題</button>
+          <p id="result-guide-error" class="form-error" role="alert" hidden></p>
+        </section>
 
         <div class="action-stack result-actions">
           <button id="retry-quiz" type="button" class="btn btn-primary btn-lg btn-block">重新測驗</button>

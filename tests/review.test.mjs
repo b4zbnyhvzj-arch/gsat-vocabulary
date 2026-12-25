@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {readEvent, recordAnswer, skillKey, exportRow} from "../learning-record.js";
 import {mastery, masteryIndex, DAY} from "../mastery.js";
 import {dueStatus, grade, schedule} from "../review-scheduler.js";
-import {analyze, reviewEngine, selectReview, questionSource} from "../review.js";
+import {analyze, reviewEngine, selectReview, summarizeDue, questionSource} from "../review.js";
 import {confusions, contrast} from "../confusion.js";
 import {createMixedQuiz, createAdvancedQuiz} from "../quiz.js";
 import {createStudyStorage} from "../storage.js";
@@ -250,4 +250,50 @@ test("selectReview supports filtering multiple units via unitIds",()=>{
   assert.deepEqual(picks.map(p=>p.wordId).sort(),["w0","w2"]);
   assert.equal(selectReview(report,{mode:"smart",unitIds:[]}).length,3);
   assert.throws(()=>selectReview(report,{mode:"smart",unitIds:"u0"}));
+});
+
+test("summarizeDue deduplicates abilities per wordId, excludes unscheduled/future/unplayable, and matches due-only smart selection",()=>{
+  const bank=fixture(6);
+  // Add a tiny unit with only 1 word (cannot build multiple-choice question)
+  bank.units.push({id:"tiny",name:"Tiny",textbook:"B"});
+  bank.words.push({id:"wtiny",unitId:"tiny",english:"solo",partOfSpeech:"n.",chineseMeanings:["孤立"],
+    source:{material:"test",page:null},verificationStatus:"unverified"});
+
+  const at=now;
+  const rows=[
+    // w0 has BOTH zh-en and en-zh overdue -> must count as 1 word, overdueCount=1
+    event(0,{wordId:"w0",meaning:"義0",skill:"zh-en",isCorrect:false,at:new Date(at).toISOString()}),
+    event(1,{wordId:"w0",meaning:"義0",skill:"en-zh",isCorrect:false,at:new Date(at).toISOString()}),
+    // w1 is due today (missed 15 min before check)
+    event(2,{wordId:"w1",meaning:"義1",skill:"zh-en",isCorrect:false,at:new Date(at+2*DAY-900000).toISOString()}),
+    // w2 is future (missed 1 min before check -> due in 9 min)
+    event(3,{wordId:"w2",meaning:"義2",skill:"zh-en",isCorrect:false,at:new Date(at+2*DAY-60000).toISOString()}),
+    // wtiny is overdue but unplayable in multiple-choice -> excluded
+    event(4,{wordId:"wtiny",unitId:"tiny",meaning:"孤立",skill:"zh-en",isCorrect:false,at:new Date(at).toISOString()}),
+  ];
+  // w3 has only a mistake record without schedule ("new") -> NOT due
+  const mistakes=[mistake(0),mistake(1),mistake(2),mistake(3)];
+  const checkAt=at+2*DAY;
+  const report=analyze(bank,mistakes,rows,checkAt);
+
+  const summary=summarizeDue(bank,report);
+  assert.equal(summary.dueTotal,2);
+  assert.equal(summary.overdueCount,1);
+  assert.equal(summary.roundCount,2);
+  assert.equal(summary.nextDueAt,at+2*DAY-60000+600000);
+
+  // Due-only selection matches exactly w0 and w1 (plus wtiny which buildSession skips)
+  const duePicks=selectReview(report,{mode:"smart",statuses:["due","overdue"]});
+  assert.deepEqual(duePicks.filter(p=>p.wordId!=="wtiny").map(p=>p.wordId).sort(),["w0","w1"]);
+  // Default smart mode still includes unscheduled pending mistake w3 (unchanged behavior)
+  const defaultSmart=selectReview(report,{mode:"smart"});
+  assert.ok(defaultSmart.some(p=>p.wordId==="w3"));
+});
+
+test("selectReview supports wordIds filter for post-quiz mistake drill without unrelated words",()=>{
+  const bank=fixture(6);
+  const report=analyze(bank,[mistake(0),mistake(1),mistake(2)],[],now);
+  const picks=selectReview(report,{mode:"custom",wordIds:["w1","w4"],limit:20});
+  assert.deepEqual(picks.map(p=>p.wordId).sort(),["w1","w4"]);
+  assert.throws(()=>selectReview(report,{mode:"custom",wordIds:"w1"}));
 });

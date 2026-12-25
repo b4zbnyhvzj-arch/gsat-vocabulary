@@ -73,19 +73,25 @@ export function analyze(bank, mistakes, events, now = Date.now()) {
   return {items, pairs, counts, cooldown, missing: [...errors.values()]};
 }
 
-export function selectReview(report, {mode = "smart", skill = "auto", unitId, unitIds, textbook,
-  level, minErrors = 0, minErrorRate = 0, status, limit = 20, includePairs = true, fallback = "zh-en"} = {}) {
+function rankReview(report, {mode = "smart", skill = "auto", unitId, unitIds, wordIds, textbook,
+  level, minErrors = 0, minErrorRate = 0, status, statuses, includePairs = true, fallback = "zh-en"} = {}) {
   if (!modes.includes(mode) || ![...types, "auto"].includes(skill) || !types.includes(fallback) ||
       !Number.isFinite(minErrorRate) || minErrorRate < 0 || minErrorRate > 1 ||
       level != null && ![0,1,2,3].includes(level) || status && !Object.hasOwn(rank,status) ||
+      statuses != null && (!Array.isArray(statuses) || statuses.some(s => !Object.hasOwn(rank, s))) ||
       unitIds != null && !Array.isArray(unitIds) ||
-      !Number.isInteger(limit) || limit < 1 || limit > 200 || !Number.isInteger(minErrors) || minErrors < 0)
+      wordIds != null && !Array.isArray(wordIds) ||
+      !Number.isInteger(minErrors) || minErrors < 0)
     throw Error("請檢查複習條件，題數範圍為 1–200。");
   const unitFilter = unitIds?.length ? new Set(unitIds) : unitId ? new Set([unitId]) : null;
+  const wordFilter = wordIds?.length ? new Set(wordIds) : null;
+  const statusFilter = statuses?.length ? new Set(statuses) : status ? new Set([status]) : null;
   const selected = [];
   for (const item of report.items) {
     const {word, mistake, abilities, pairCount} = item;
-    if ((unitFilter && !unitFilter.has(word.unitId)) || (textbook && textbook !== item.textbook) ||
+    if ((unitFilter && !unitFilter.has(word.unitId)) ||
+        (wordFilter && !wordFilter.has(word.id)) ||
+        (textbook && textbook !== item.textbook) ||
         (mistake?.missCount ?? 0) < minErrors) continue;
     const pending = mistake && !mistake.familiar;
     if (mode === "study" && !mistake) continue;
@@ -93,7 +99,7 @@ export function selectReview(report, {mode = "smart", skill = "auto", unitId, un
     let best;
     for (const a of abilities) {
       if (skill !== "auto" && skill !== a.skill) continue;
-      if (status && status !== a.status || level != null && level !== a.mastery.level) continue;
+      if ((statusFilter && !statusFilter.has(a.status)) || level != null && level !== a.mastery.level) continue;
       if (minErrorRate && (!a.mastery.assessed ||
           a.mastery.recentErrors / a.mastery.samples < minErrorRate)) continue;
       const due = rank[a.status] >= 3;
@@ -114,7 +120,39 @@ export function selectReview(report, {mode = "smart", skill = "auto", unitId, un
     }
   }
   return selected.sort((a,b) => b.score - a.score || (a.last?.order ?? 0) - (b.last?.order ?? 0) ||
-    a.wordId.localeCompare(b.wordId)).slice(0, limit);
+    a.wordId.localeCompare(b.wordId));
+}
+
+export function selectReview(report, options = {}) {
+  const {limit = 20} = options;
+  if (!Number.isInteger(limit) || limit < 1 || limit > 200)
+    throw Error("請檢查複習條件，題數範圍為 1–200。");
+  return rankReview(report, options).slice(0, limit);
+}
+
+export function summarizeDue(bank, report, {fallback = "zh-en", limit = 20} = {}) {
+  const picks = rankReview(report, {mode: "smart", statuses: ["due", "overdue"], fallback});
+  const playableIds = new Set();
+  if (picks.length) {
+    const check = buildSession(bank, picks, {mode: "smart", retries: 0, random: () => 0.5});
+    for (const q of check.questions ?? []) playableIds.add(q.wordId);
+  }
+  let dueTotal = 0;
+  let overdueCount = 0;
+  for (const pick of picks) {
+    if (!playableIds.has(pick.wordId)) continue;
+    dueTotal++;
+    if (pick.target.status === "overdue") overdueCount++;
+  }
+  let nextDueAt = null;
+  for (const item of report.items) {
+    for (const a of item.abilities) {
+      if (a.status === "future" && Number.isFinite(a.schedule?.due)) {
+        if (nextDueAt === null || a.schedule.due < nextDueAt) nextDueAt = a.schedule.due;
+      }
+    }
+  }
+  return {dueTotal, overdueCount, roundCount: Math.min(limit, dueTotal), nextDueAt};
 }
 
 export function reviewEngine(data, revision, policy = schedule) {
