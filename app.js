@@ -2149,7 +2149,7 @@ async function flushEvents() {
   }
 }
 
-async function synchronize(snapshot = false, login = false) {
+async function synchronize(snapshot = false, login = false, withStudy = false) {
   if (syncing || !activeBank) return;
   const generation = connection;
   let current = token;
@@ -2159,12 +2159,12 @@ async function synchronize(snapshot = false, login = false) {
     if (!snapshot && !localStorage.getItem("gsat:sheet")) {
       throw Error("請用私人連結或試算表 ID 連結題庫，也可以載入私人題庫 JSON。");
     }
-    let devData;
-    if (!snapshot && !production) {
+    let fullData;
+    if (!snapshot && (!production || withStudy)) {
       syncStatus.textContent = "等待 Google 授權…";
-      const access = await authorize(clientField.value.trim());
+      const access = await authorize(clientField.value.trim(), true);
       syncStatus.textContent = "已取得唯讀授權，正在下載題庫…";
-      devData = await readSheets(access);
+      fullData = await readSheets(access);
       syncStatus.textContent = "已下載，正在核對單字與單元…";
     } else if (!snapshot && (!token || login)) {
       const id = clientField.value.trim();
@@ -2188,9 +2188,10 @@ async function synchronize(snapshot = false, login = false) {
       deviceChannel?.postMessage("changed");
       localStorage.setItem(clientKey, id);
       syncStatus.textContent = "已登入，正在讀取 Google 題庫…";
+      fullData = await readSheets(access);
     }
     if (snapshot) await verifySource(snapshot.sheet);
-    const data = snapshot ? snapshot.data : devData ?? await syncService(token, "read");
+    const data = snapshot ? snapshot.data : fullData ?? await syncService(token, "read");
     if (generation !== connection) return;
     if (round || (home.hidden && settingsScreen.hidden) || editor || pendingBank || !recoveryPanel.hidden) {
       nextPull = 0;
@@ -2212,19 +2213,20 @@ async function synchronize(snapshot = false, login = false) {
     aliases = result.aliases;
     localStorage.setItem(aliasKey, JSON.stringify([...aliases]));
     localStorage.setItem(baselineKey, JSON.stringify([...result.imported]));
-    if (!production && !snapshot) {
-      studyRows = result.studyRows;
+    if (fullData) {
       await learning().writeStudy(revision, () =>
-        localStorage.setItem(studyRowsKey, JSON.stringify([...studyRows])));
+        localStorage.setItem(studyRowsKey, JSON.stringify([...result.studyRows])));
+      studyRows = result.studyRows;
     }
     if (!snapshot) nextPull = Date.now() + 300000;
-    syncStatus.textContent = (snapshot ? "私人快照" : "Google 題庫") + "已核對 " + aliases.size + " 筆。";
+    syncStatus.textContent = (snapshot ? "私人快照" : "Google 題庫") + "已核對 " + aliases.size + " 筆。" +
+      (fullData ? "其中含例句的單字有 " + [...studyRows.values()].filter(row => typeof row[1] === "string" && row[1].trim()).length + " 筆。" : "");
   } catch (e) {
     syncStatus.textContent = production || snapshot ? e.message : syncStatus.textContent + " " + e.message;
     if (e.revoked) await forgetDevice(current);
   } finally {
     syncing = false;
-    if (!snapshot) await flushEvents();
+    if (!snapshot && !withStudy) await flushEvents();
   }
 }
 
@@ -2248,7 +2250,7 @@ async function setupSync() {
     localStorage.setItem("gsat:sheet", defaultSheet);
   }
   panel.hidden = !!localStorage.getItem("gsat:sheet");
-  if (!production && panel.hidden && navigator.onLine) prepareIdentity().catch(() => {});
+  if (panel.hidden && navigator.onLine) prepareIdentity().catch(() => {});
   save.onclick = async () => {
     save.disabled = true;
     try {
@@ -2276,9 +2278,7 @@ async function setupSync() {
     aliases = new Map(JSON.parse(localStorage.getItem(aliasKey) || "[]"));
     clientField.value = localStorage.getItem(clientKey) || clientField.defaultValue;
   } catch {}
-  if (!production) {
-    try { studyRows = new Map(JSON.parse(localStorage.getItem(studyRowsKey) || "[]")); } catch {}
-  }
+  try { studyRows = new Map(JSON.parse(localStorage.getItem(studyRowsKey) || "[]")); } catch {}
   try { setDevice(production ? await deviceStore() : null); }
   catch { syncStatus.textContent = "無法讀取裝置授權，請檢查網站儲存空間。"; }
   const picker = document.querySelector("#snapshot-file");
@@ -2296,6 +2296,9 @@ async function setupSync() {
       syncStatus.textContent = "請選取正確的私人題庫快照檔。";
     }
   };
+  const studySync = document.querySelector("#sync-study");
+  studySync.hidden = !production;
+  studySync.onclick = () => synchronize(false, false, true);
   syncButton.onclick = () => synchronize();
   connect.onclick = () => synchronize(false, true);
   disconnect.onclick = async () => {

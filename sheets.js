@@ -169,14 +169,14 @@ export function prepareIdentity() {
   return identityReady;
 }
 
-export function authorize(clientId) {
+export function authorize(clientId, readOnly = false) {
   checkClient(clientId);
   return new Promise((accept,fail)=>{
     const timer=setTimeout(()=>fail(Error("等待授權逾時，請再按同步並允許登入視窗。")),90000);
     const resolve=value=>{clearTimeout(timer);accept(value);};
     const reject=error=>{clearTimeout(timer);fail(error);};
     const start=()=>google.accounts.oauth2.initTokenClient({client_id:clientId,
-      scope:"https://www.googleapis.com/auth/spreadsheets" + (production ? "" : ".readonly"),include_granted_scopes:false,
+      scope:"https://www.googleapis.com/auth/spreadsheets" + (production && !readOnly ? "" : ".readonly"),include_granted_scopes:false,
       callback:r=>r.access_token?resolve(r.access_token):reject(Error("未取得 Google 授權。")),
       error_callback:e=>reject(Error(e.type==="popup_closed" ? "登入視窗已關閉，未收到授權。請在 Safari 分頁重新同步。" : "請允許登入視窗並重試。"))}).requestAccessToken();
     if (globalThis.google?.accounts?.oauth2) return start();
