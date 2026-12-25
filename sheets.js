@@ -51,8 +51,9 @@ export function prepareSheets(bank, [index, rows, legacy], baseline=new Map()) {
     const verb = triple.length===3 && triple[0]===english;
     const partOfSpeech = verb || forms.includes("通常用原形") ? "v." :
       kind==="片語" ? "phr." : /^(n\.|名詞)/.test(forms) ? "n." :
-      /^(adj\.|形容詞)/.test(forms) ? "adj." : forms==="副詞" ? "adv." :
-      forms==="介系詞" ? "prep." : "未標示";
+      /^(adj\.|形容詞)/.test(forms) ? "adj." :
+      /^(adv\.?|副詞)(?=$|[\s/／；：(（])/i.test(forms.trim()) ? "adv." :
+      /^(prep\.?|介系詞)(?=$|[\s/／；：(（])/i.test(forms.trim()) ? "prep." : "未標示";
     // A legacy name match is safe only when both sides are unambiguous.
     const name = head(unitId,english);
     const candidates = names.get(name) === 1 ? localNames.get(name) ?? [] : [];
