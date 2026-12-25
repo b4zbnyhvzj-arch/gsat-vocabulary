@@ -342,6 +342,7 @@ const homeReviewLabel = document.querySelector("#home-review-label");
 const homeReviewTitle = document.querySelector("#home-review-title");
 const homeReviewMeta = document.querySelector("#home-review-meta");
 const homeReviewAction = document.querySelector("#home-review-action");
+const homeReviewAbandon = document.querySelector("#home-review-abandon");
 const homeReviewError = document.querySelector("#home-review-error");
 
 let reminderState = {ready: false};
@@ -394,6 +395,10 @@ function renderHomeReviewCard() {
   homeReviewAction.textContent = activeSession ? "繼續複習" : "開始複習";
   homeReviewAction.hidden = !activeSession && !roundCount;
   homeReviewAction.disabled = openingReview;
+  if (homeReviewAbandon) {
+    homeReviewAbandon.hidden = !activeSession;
+    homeReviewAbandon.disabled = openingReview;
+  }
 }
 
 function applyReviewReminder(report, saved) {
@@ -433,6 +438,7 @@ function refreshReviewReminder({ force = false } = {}) {
         homeReviewCard.hidden = homeReviewError.hidden = false;
         homeReviewTitle.textContent = "暫時無法讀取學習紀錄";
         homeReviewMeta.hidden = homeReviewAction.hidden = true;
+        if (homeReviewAbandon) homeReviewAbandon.hidden = true;
         homeReviewError.textContent = error.message;
       }
       return reminderState;
@@ -817,6 +823,11 @@ function showQuestion() {
   questionMeaning.textContent = question.prompt ?? question.meaning;
   questionMeaning.lang = currentRound.advanced || currentRound.reverse ? "en" : "zh-Hant";
   nextButton.hidden = true;
+  const endReviewBtn = document.querySelector("#end-review-quiz");
+  if (endReviewBtn) {
+    endReviewBtn.hidden = !currentRound.isReview;
+    endReviewBtn.disabled = false;
+  }
 
   const buttons = (question.options ?? []).map((option, position) => {
     const button = document.createElement("button");
@@ -1250,6 +1261,8 @@ const control = name => document.querySelector("#review-" + name);
 control("limit").value = REVIEW.limit;
 let reviewReport, openingReview = false;
 const resumeButton = control("resume");
+const resumeWrap = control("resume-wrap");
+const abandonButton = control("abandon");
 const reviewModeBar = document.querySelector("#review-mode-bar");
 const reviewModeDesc = document.querySelector("#review-mode-desc");
 const reviewDirectionWrap = document.querySelector("#review-direction-wrap");
@@ -1476,7 +1489,10 @@ function updateReviewPractice() {
     const options = reviewOptions();
     const picks = selectReview(reviewReport, options);
     const filtered = filterReview(reviewReport, options);
-    renderReviewMetrics(filtered.stats);
+    const metricStats = options.category
+      ? filterReview(reviewReport, {...options, category: ""}).stats
+      : filtered.stats;
+    renderReviewMetrics(metricStats);
     renderReviewList(filtered.items);
     renderReviewConfusions(new Set(filtered.items.map(item => item.wordId)));
     reviewStart.disabled = openingReview || !picks.length;
@@ -1596,6 +1612,7 @@ async function renderReview() {
   control("progress").textContent = "";
   reviewQuizCount.textContent = "正在整理學習紀錄…";
   resumeButton.hidden = true;
+  if (resumeWrap) resumeWrap.hidden = true;
   reviewStart.disabled = true;
   syncReviewModeUI();
   if (reviewLoaded || studyCache.mistakes.length) reviewContent.hidden = false;
@@ -1626,8 +1643,10 @@ async function renderReview() {
       const meta = document.querySelector("#review-resume-meta");
       if (meta) meta.textContent = `${modeName} · 第 ${saved.index + 1} / ${saved.questions.length} 題`;
       resumeButton.hidden = false;
+      if (resumeWrap) resumeWrap.hidden = false;
     } else {
       resumeButton.hidden = true;
+      if (resumeWrap) resumeWrap.hidden = true;
     }
     updateReviewPractice();
   } catch (error) {
@@ -1666,7 +1685,9 @@ async function startReviewQuiz(resume = false) {
   if (round || openingReview) return;
   openingReview = true;
   reviewStart.disabled = resumeButton.disabled = true;
+  if (abandonButton) abandonButton.disabled = true;
   if (homeReviewAction) homeReviewAction.disabled = true;
+  if (homeReviewAbandon) homeReviewAbandon.disabled = true;
   try {
     if (reviewScreen.hidden) await showReview();
     if (reviewScreen.hidden) return;
@@ -1680,16 +1701,67 @@ async function startReviewQuiz(resume = false) {
   } finally {
     openingReview = false;
     resumeButton.disabled = false;
+    if (abandonButton) abandonButton.disabled = false;
     reviewStart.disabled = !reviewReport || !reviewEmpty.hidden;
     if (homeReviewAction) homeReviewAction.disabled = false;
+    if (homeReviewAbandon) homeReviewAbandon.disabled = false;
   }
 }
 resumeButton.addEventListener("click", () => startReviewQuiz(true));
+
+async function abandonReviewSession({ sessionId = null, returnTo = null } = {}) {
+  if (openingReview) return;
+  openingReview = true;
+  reviewStart.disabled = resumeButton.disabled = true;
+  if (abandonButton) abandonButton.disabled = true;
+  if (homeReviewAction) homeReviewAction.disabled = true;
+  if (homeReviewAbandon) homeReviewAbandon.disabled = true;
+  const endReviewBtn = document.querySelector("#end-review-quiz");
+  if (endReviewBtn) endReviewBtn.disabled = true;
+  try {
+    await engine().abandon(sessionId);
+    invalidateReviewReminder();
+    if (returnTo === "home") {
+      showHome();
+      await refreshReviewReminder({ force: true });
+    } else if (returnTo === "review") {
+      await showReview();
+    } else if (!reviewScreen.hidden) {
+      await renderReview();
+    } else {
+      await refreshReviewReminder({ force: true });
+    }
+  } catch (error) {
+    if (!reviewScreen.hidden) reviewFailure(error);
+    else if (homeReviewError) {
+      homeReviewError.textContent = error.message;
+      homeReviewError.hidden = false;
+    }
+  } finally {
+    openingReview = false;
+    resumeButton.disabled = false;
+    if (abandonButton) abandonButton.disabled = false;
+    if (reviewReport) reviewStart.disabled = !reviewEmpty.hidden;
+    if (homeReviewAction) homeReviewAction.disabled = false;
+    if (homeReviewAbandon) homeReviewAbandon.disabled = false;
+    if (endReviewBtn) endReviewBtn.disabled = false;
+  }
+}
+abandonButton?.addEventListener("click", () => void abandonReviewSession());
+homeReviewAbandon?.addEventListener("click", () => void abandonReviewSession());
+document.querySelector("#end-review-quiz")?.addEventListener("click", () => {
+  if (!round?.isReview || openingReview) return;
+  const sessionId = round.id;
+  const returnTo = round.fromHome ? "home" : "review";
+  discardRound();
+  void abandonReviewSession({ sessionId, returnTo });
+});
 
 async function startHomeReview() {
   if (round || openingReview || !activeBank) return;
   openingReview = true;
   homeReviewAction.disabled = true;
+  if (homeReviewAbandon) homeReviewAbandon.disabled = true;
   homeReviewAction.setAttribute("aria-busy", "true");
   homeReviewError.hidden = true;
   try {
@@ -1716,6 +1788,7 @@ async function startHomeReview() {
   } finally {
     openingReview = false;
     homeReviewAction.disabled = false;
+    if (homeReviewAbandon) homeReviewAbandon.disabled = false;
     homeReviewAction.removeAttribute("aria-busy");
   }
 }

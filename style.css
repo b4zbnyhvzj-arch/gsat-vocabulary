@@ -1931,14 +1931,21 @@ body.is-selecting .unit-row .row-chevron { display: none; }
   border-radius: 0;
 }
 
+.review-resume-wrap {
+  display: flex;
+  align-items: stretch;
+  gap: 0.5rem;
+  margin-top: 0.75rem;
+}
+
 .review-resume-banner {
+  flex: 1 1 auto;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 0.75rem;
-  width: 100%;
+  min-width: 0;
   min-height: 3.625rem;
-  margin-top: 0.75rem;
   padding: 0.75rem 1rem;
   border: 1px solid var(--accent);
   border-radius: var(--radius-group);
@@ -1961,6 +1968,56 @@ body.is-selecting .unit-row .row-chevron { display: none; }
 }
 
 .review-resume-banner:disabled { opacity: 0.5; cursor: default; transform: none; }
+
+.review-abandon-btn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 4.75rem;
+  min-height: 3.625rem;
+  padding: 0 0.875rem;
+  border: 1px solid var(--separator-strong);
+  border-radius: var(--radius-group);
+  background: var(--bg-surface);
+  color: var(--danger);
+  font-size: 0.875rem;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: transform var(--press-duration) var(--press-ease), background-color var(--press-duration) ease, border-color var(--press-duration) ease;
+}
+
+@media (hover: hover) {
+  .review-abandon-btn:not(:disabled):hover {
+    background: var(--danger-tint);
+    border-color: var(--danger);
+  }
+}
+
+.review-abandon-btn:not(:disabled):is(:active, .is-pressed) {
+  background: var(--danger-tint);
+  transform: scale(var(--press-scale-btn));
+}
+
+.review-abandon-btn:disabled { opacity: 0.5; cursor: default; transform: none; }
+
+.home-review-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.text-btn-danger {
+  color: var(--danger);
+}
+
+.quiz-end-review {
+  margin-inline-start: auto;
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
 
 .review-resume-main {
   display: grid;

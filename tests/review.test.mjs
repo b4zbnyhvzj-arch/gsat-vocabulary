@@ -524,3 +524,23 @@ test("explicit post-result drill keeps round scoring but cannot earn independent
   assert.equal(result(history).valid,1);
   assert.equal(result(history).level,0);
 });
+
+test("abandon clears an active review session early while keeping committed answers",async()=>{
+  const bank=fixture();
+  const {api,history}=memory();
+  const s=await api.start(bank,{mode:"smart",limit:3,skill:"zh-en"});
+  assert.equal(s.status,"active");
+  const q=s.questions[0];
+  await api.submit(q.id,q.options.findIndex(o=>o.isCorrect),{now});
+  assert.equal(history.length,1);
+  await assert.rejects(api.start(bank,{mode:"smart",limit:2}),/未完成的複習/);
+  await assert.rejects(api.abandon("wrong-id"),/已變更/);
+  const cleared=await api.abandon(s.id);
+  assert.equal(cleared.id,s.id);
+  assert.equal(await api.resume(),null);
+  assert.equal(history.length,1);
+  const next=await api.start(bank,{mode:"smart",limit:2,skill:"zh-en"});
+  assert.equal(next.status,"active");
+  assert.notEqual(next.id,s.id);
+});
+

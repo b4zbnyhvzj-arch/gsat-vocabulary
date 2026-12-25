@@ -83,7 +83,10 @@
               <span class="mastery-seg is-consolidating"></span>
             </div>
           </div>
-          <button id="home-review-action" type="button" class="btn btn-primary home-review-btn" hidden>開始複習</button>
+          <div class="home-review-actions">
+            <button id="home-review-action" type="button" class="btn btn-primary home-review-btn" hidden>開始複習</button>
+            <button id="home-review-abandon" type="button" class="text-btn text-btn-danger home-review-abandon" hidden>提前結束</button>
+          </div>
           <p id="home-review-error" class="form-error home-review-error" role="alert" hidden></p>
         </section>
 
@@ -493,6 +496,7 @@
             <span>自動發音</span>
           </label>
           <small id="speech-status" class="speech-status" role="status"></small>
+          <button id="end-review-quiz" type="button" class="text-btn text-btn-danger quiz-end-review" hidden>提前結束複習</button>
         </div>
 
         <p id="answer-error" class="inline-alert is-error" role="alert" hidden></p>
@@ -581,13 +585,16 @@
             </div>
           </div>
 
-          <button type="button" class="review-resume-banner" id="review-resume" hidden>
-            <span class="review-resume-main">
-              <span class="review-resume-title">繼續上次複習</span>
-              <span id="review-resume-meta" class="review-resume-meta"></span>
-            </span>
-            <svg class="row-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18l6-6-6-6"></path></svg>
-          </button>
+          <div id="review-resume-wrap" class="review-resume-wrap" hidden>
+            <button type="button" class="review-resume-banner" id="review-resume" hidden>
+              <span class="review-resume-main">
+                <span class="review-resume-title">繼續上次複習</span>
+                <span id="review-resume-meta" class="review-resume-meta"></span>
+              </span>
+              <svg class="row-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18l6-6-6-6"></path></svg>
+            </button>
+            <button type="button" class="review-abandon-btn" id="review-abandon">提前結束</button>
+          </div>
 
           <div class="review-launcher">
             <select id="review-mode" class="visually-hidden" aria-label="複習模式" tabindex="-1">

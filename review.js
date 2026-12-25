@@ -256,6 +256,13 @@ export function reviewEngine(data, revision, policy = schedule) {
     resume,
     // Every transition is already durable. Pausing just releases the UI.
     pause: resume,
+    abandon: id => locked(async store => {
+      const session = await store.load();
+      if (!session || session.status !== "active") return null;
+      if (id && session.id !== id) throw Error("工作階段已變更，請重新確認。");
+      await store.save(null);
+      return session;
+    }),
     start: (bank, options = {}) => locked(async store => {
       const picks = selectReview(await inspect(store, bank, options.now), options);
       if (options.mode === "study") return {status: picks.length ? "study" : "empty", words: picks.map(p => p.word)};
