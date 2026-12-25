@@ -18,22 +18,6 @@ auto.onchange=()=>{
   if (!auto.checked && last) play(...last);
 };
 
-let unlocked = false;
-
-export function unlockSpeech() {
-  if (!auto?.checked || !globalThis.speechSynthesis || !globalThis.SpeechSynthesisUtterance) return;
-  try {
-    if (speechSynthesis.paused) speechSynthesis.resume();
-    if (!unlocked) {
-      const primer = new SpeechSynthesisUtterance("");
-      primer.lang = "en-US";
-      primer.volume = 0;
-      speechSynthesis.speak(primer);
-      unlocked = true;
-    }
-  } catch {}
-}
-
 export function stopSpeech() {
   generation++;
   abort?.();
@@ -60,55 +44,58 @@ function pickEnglishVoice(voices) {
 
 function speak(word, rate) {
   return new Promise(resolve=>{
-    let player, retry, finished=false;
+    let player, finished=false;
     const done=ok=>{
       if (finished) return;
       finished=true;
       clearTimeout(timer);
-      clearTimeout(retry);
       abort=null;
       if (!ok) { try { globalThis.speechSynthesis?.cancel(); } catch {} }
       resolve(ok);
     };
     const timer=setTimeout(()=>done(false),rate ? Math.max(10000, word.length * 180 / rate) : 7500);
     abort=()=>done(false);
-    const deadline=Date.now()+400;
-    function start() {
-      if (finished) return;
-      try {
-        if (!globalThis.speechSynthesis || !globalThis.SpeechSynthesisUtterance) return done(false);
-        const voices = speechSynthesis.getVoices();
-        const voice = pickEnglishVoice(voices);
-        if (speechSynthesis.paused) speechSynthesis.resume();
-        if (!rate && !voice && voices.length === 0 && Date.now() < deadline) {
-          retry=setTimeout(start,80);
-          return;
-        }
-        player=new SpeechSynthesisUtterance(word);
-        player.lang=voice?.lang || "en-US";
-        player.rate=rate ?? 1;
-        if (voice) player.voice=voice;
-        player.onend=()=>done(true);
-        player.onerror=()=>done(false);
-        speechSynthesis.speak(player);
-      } catch {done(false);}
-    }
-    start();
+    try {
+      if (!globalThis.speechSynthesis || !globalThis.SpeechSynthesisUtterance) return done(false);
+      const voices = speechSynthesis.getVoices();
+      const voice = pickEnglishVoice(voices);
+      if (speechSynthesis.paused) speechSynthesis.resume();
+      player=new SpeechSynthesisUtterance(word);
+      player.lang=voice?.lang || "en-US";
+      player.rate=rate ?? 1;
+      if (voice) player.voice=voice;
+      player.onend=()=>done(true);
+      player.onerror=()=>done(false);
+      speechSynthesis.speak(player);
+    } catch {done(false);}
   });
 }
 try { globalThis.speechSynthesis?.getVoices(); } catch {}
-export async function play(text, advance, force=false) {
+
+export function startSpeech(text, force=false) {
   stopSpeech();
-  last=[text,advance];
-  const current=generation;
-  if (force || auto.checked) {
-    const ok=await speak(text);
-    if (current!==generation) return;
-    if (!ok) status.textContent="無法播放，請確認裝置已安裝美式英文語音。";
+  const current = generation;
+  last = [text, null];
+  const speaking = Boolean((force || auto.checked) && text);
+  const promise = speaking ? speak(text) : Promise.resolve(true);
+  return { text, current, speaking, promise };
+}
+
+export async function finishSpeech(handle, advance) {
+  if (!handle || handle.current !== generation) return;
+  last = [handle.text, advance];
+  if (handle.speaking) {
+    const ok = await handle.promise;
+    if (handle.current !== generation) return;
+    if (!ok) status.textContent = "無法播放，請確認裝置已安裝美式英文語音。";
   }
   if (advance) {
     // Give the browser time to show answer feedback even when muted.
     await new Promise(resolve => setTimeout(resolve, 400));
-    if (generation===current) advance();
+    if (generation === handle.current) advance();
   }
+}
+
+export function play(text, advance, force=false) {
+  return finishSpeech(startSpeech(text, force), advance);
 }

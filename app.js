@@ -1,7 +1,7 @@
 import {openStudy, closeStudy} from "./study.js";
 import {production, defaultSheet} from "./environment.js";
 import {deviceStore, registerDevice, syncService} from "./device-sync.js";
-import {play, stopSpeech, unlockSpeech} from "./pronunciation.js";
+import {startSpeech, finishSpeech, stopSpeech} from "./pronunciation.js";
 import {studyCard, readSheets, verifySource, headers, prepareSheets, authorize, prepareIdentity} from "./sheets.js";
 import {questionSource, reviewEngine, selectReview, summarizeDue} from "./review.js";
 import {contrast} from "./confusion.js";
@@ -919,7 +919,7 @@ async function answerQuestion(currentRound, index, position) {
   const question = round.questions[index];
   const spelling = question.skill === "spelling";
   if (spelling && typeof position !== "string") return;
-  unlockSpeech();
+  const speech = startSpeech(question.english);
   const buttons = optionList.children;
   const controls = optionList.querySelectorAll("button,input");
   const elapsedMs = performance.now() - round.started;
@@ -944,6 +944,7 @@ async function answerQuestion(currentRound, index, position) {
       event = result.event;
     }
   } catch (error) {
+    stopSpeech();
     if (round !== currentRound) return;
     const warning = document.querySelector("#answer-error");
     warning.hidden = false;
@@ -983,8 +984,7 @@ async function answerQuestion(currentRound, index, position) {
     buttons[correctPosition].classList.add("is-correct");
     buttons[correctPosition].querySelector(".quiz-option-state-slot")?.replaceWith(checkIcon("quiz-option-state"));
   }
-  const spoken = spelling ? question.english : (question.options[correctPosition]?.english ?? question.english);
-  play(spoken, isCorrect ? () => {
+  void finishSpeech(speech, isCorrect ? () => {
     if (round === currentRound && round.index === index) advanceQuestion();
   } : null);
   if (isCorrect) {
@@ -1657,7 +1657,6 @@ function openReviewSession(saved, titleOverride = null) {
 
 async function startReviewQuiz(resume = false) {
   if (round || openingReview) return;
-  unlockSpeech();
   openingReview = true;
   reviewStart.disabled = resumeButton.disabled = true;
   if (homeReviewAction) homeReviewAction.disabled = true;
@@ -1681,7 +1680,6 @@ resumeButton.addEventListener("click", () => startReviewQuiz(true));
 
 async function startTodayReview() {
   if (round || openingReview || !activeBank) return;
-  unlockSpeech();
   openingReview = true;
   homeReviewAction.disabled = true;
   homeReviewAction.setAttribute("aria-busy", "true");
@@ -1721,7 +1719,6 @@ async function drillResultMistakes() {
   if (round || openingReview || !activeBank || !lastResultMistakeWordIds.length) return;
   const button = document.querySelector("#result-drill-mistakes");
   const errorEl = document.querySelector("#result-guide-error");
-  unlockSpeech();
   openingReview = true;
   button.disabled = true;
   button.setAttribute("aria-busy", "true");

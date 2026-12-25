@@ -27,10 +27,11 @@ test("muted feedback stays visible and respects cancellation", async t => {
   assert.equal(count, 1);
 });
 
-test("play resumes paused speech, unlocks inside gesture, and falls back when en-US localService is absent", async t => {
+test("startSpeech speaks synchronously before async commit, resumes paused speech, and falls back when en-US localService is absent", async t => {
   const controls = {};
   const spoken = [];
   let resumed = 0;
+  let advanced = 0;
   globalThis.document = { querySelector: id => controls[id] ??= {} };
   globalThis.localStorage = { getItem: () => "true" };
   globalThis.SpeechSynthesisUtterance = class {
@@ -52,13 +53,20 @@ test("play resumes paused speech, unlocks inside gesture, and falls back when en
     delete globalThis.SpeechSynthesisUtterance;
     delete globalThis.speechSynthesis;
   });
-  const { play, unlockSpeech } = await import("../pronunciation.js?fallback-test");
-  unlockSpeech();
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { startSpeech, finishSpeech } = await import("../pronunciation.js?sync-test");
+  const handle = startSpeech("abundant");
+  // Must have called speechSynthesis.speak synchronously before any await!
   assert.equal(resumed, 1);
-  assert.equal(spoken[0].text, "");
-  assert.equal(spoken[0].volume, 0);
-  await play("abundant", null);
-  assert.equal(spoken.at(-1).text, "abundant");
-  assert.equal(spoken.at(-1).lang, "en-GB");
+  assert.equal(spoken.length, 1);
+  assert.equal(spoken[0].text, "abundant");
+  assert.equal(spoken[0].lang, "en-GB");
+  // Simulate async IndexedDB submit completing after speech started
+  await Promise.resolve();
+  const done = finishSpeech(handle, () => advanced++);
+  await Promise.resolve();
+  t.mock.timers.tick(400);
+  await done;
+  assert.equal(advanced, 1);
   assert.equal(controls["#speech-status"].textContent, "");
 });
