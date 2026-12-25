@@ -169,13 +169,70 @@ function setSelectionMode(enabled) {
   updateMix();
 }
 
+// Centralized immediate press feedback (touch & pointer) without blocking clicks
+const PRESS_SELECTOR = "button:not(:disabled), .segmented label";
+let pressedEl = null;
+let pressOrigin = null;
+
+function clearPressed() {
+  if (pressedEl) pressedEl.classList.remove("is-pressed");
+  pressedEl = null;
+  pressOrigin = null;
+}
+
+document.addEventListener("pointerdown", event => {
+  if (event.button > 0) return;
+  const target = event.target?.closest?.(PRESS_SELECTOR);
+  clearPressed();
+  if (!target) return;
+  pressedEl = target;
+  pressOrigin = { x: event.clientX, y: event.clientY };
+  pressedEl.classList.add("is-pressed");
+}, { passive: true });
+
+document.addEventListener("pointermove", event => {
+  if (!pressedEl || !pressOrigin) return;
+  if (Math.hypot(event.clientX - pressOrigin.x, event.clientY - pressOrigin.y) > 10) clearPressed();
+}, { passive: true });
+
+for (const evt of ["pointerup", "pointercancel", "scroll"]) {
+  window.addEventListener(evt, clearPressed, { passive: true });
+}
+window.addEventListener("blur", clearPressed);
+
+const SCREEN_DEPTH = new Map([
+  [home, 0], [reviewScreen, 0], [settingsScreen, 0],
+  [detail, 1], [settingsUnitsScreen, 1],
+  [studyScreen, 2], [quizScreen, 2], [wordManager, 2], [unitEditor, 2],
+  [wordEditor, 3], [resultScreen, 3],
+]);
+const NAV_CLASSES = ["nav-enter-forward", "nav-enter-back", "nav-enter-tab"];
+let currentScreen = null;
+
 function showScreen(screen) {
   const screens = [
     home, detail, unitEditor, wordManager, wordEditor,
     studyScreen, quizScreen, resultScreen, reviewScreen, settingsScreen, settingsUnitsScreen,
   ];
+  clearPressed();
   if (screen !== studyScreen) closeStudy();
-  for (const view of screens) view.hidden = view !== screen;
+
+  const previous = currentScreen;
+  for (const view of screens) {
+    view.hidden = view !== screen;
+    view.classList.remove(...NAV_CLASSES);
+  }
+  currentScreen = screen;
+
+  if (previous && previous !== screen) {
+    const prevDepth = SCREEN_DEPTH.get(previous) ?? 0;
+    const nextDepth = SCREEN_DEPTH.get(screen) ?? 0;
+    const navClass = nextDepth > prevDepth ? "nav-enter-forward"
+      : nextDepth < prevDepth ? "nav-enter-back"
+      : "nav-enter-tab";
+    screen.classList.add(navClass);
+    screen.addEventListener("animationend", () => screen.classList.remove(navClass), { once: true });
+  }
 
   const isFocus = screen === quizScreen || screen === studyScreen || screen === unitEditor || screen === wordEditor;
   document.body.classList.toggle("is-focus-mode", isFocus);
@@ -1901,9 +1958,9 @@ document.querySelector("#cancel-bank").addEventListener("click", () => {
 });
 document.querySelector("#export-bank").addEventListener("click", exportBank);
 
-unitsTab.addEventListener("click", showHome);
-reviewTab.addEventListener("click", showReview);
-settingsTab.addEventListener("click", showSettings);
+unitsTab.addEventListener("click", () => { if (currentScreen !== home) showHome(); });
+reviewTab.addEventListener("click", () => { if (currentScreen !== reviewScreen) showReview(); });
+settingsTab.addEventListener("click", () => { if (currentScreen !== settingsScreen) showSettings(); });
 
 reviewUnit.addEventListener("change", renderReview);
 reviewStatus.addEventListener("change", renderReview);
