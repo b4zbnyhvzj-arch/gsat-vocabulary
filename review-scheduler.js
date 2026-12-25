@@ -1,9 +1,10 @@
+import {independentRecall} from "./learning-record.js";
 import {DAY, schoolDay, spaced} from "./mastery.js";
 
 // A replaceable conservative interval policy, not an FSRS fit or retention estimate.
 export function grade(e) {
   if (!e.isCorrect) return "Again";
-  if (e.hinted || e.first !== true) return "Practice";
+  if (!independentRecall(e)) return "Practice";
   return e.skill === "spelling" ? "Good" : "Hard";
 }
 

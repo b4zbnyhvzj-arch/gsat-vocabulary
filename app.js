@@ -3,7 +3,7 @@ import {production, defaultSheet} from "./environment.js";
 import {deviceStore, registerDevice, syncService} from "./device-sync.js";
 import {startSpeech, finishSpeech, stopSpeech} from "./pronunciation.js";
 import {studyCard, readSheets, verifySource, headers, prepareSheets, authorize, prepareIdentity} from "./sheets.js";
-import {questionSource, reviewEngine, selectReview, summarizeDue} from "./review.js";
+import {questionSource, reviewEngine, selectReview, filterReview, REVIEW} from "./review.js";
 import {contrast} from "./confusion.js";
 import {randomId as newRoundId} from "./learning-record.js";
 import {pendingCount, pending as pendingEvents, markSent, historyRows} from "./attempts.js";
@@ -69,7 +69,6 @@ const reviewStart = document.querySelector("#start-review-quiz");
 const reviewQuizCount = document.querySelector("#review-quiz-count");
 const reviewQuizNote = document.querySelector("#review-quiz-note");
 const reviewQuizError = document.querySelector("#review-quiz-error");
-const reviewBadge = document.querySelector("#review-badge");
 const resultBack = document.querySelector("#result-back");
 
 const unitsTab = document.querySelector("#units-tab");
@@ -340,38 +339,16 @@ function computeUnitStats(history) {
 
 const homeReviewCard = document.querySelector("#home-review-card");
 const homeReviewLabel = document.querySelector("#home-review-label");
-const homeReviewOverdue = document.querySelector("#home-review-overdue");
 const homeReviewTitle = document.querySelector("#home-review-title");
 const homeReviewMeta = document.querySelector("#home-review-meta");
 const homeReviewAction = document.querySelector("#home-review-action");
 const homeReviewError = document.querySelector("#home-review-error");
 
-let reminderState = {
-  ready: false,
-  dueTotal: 0,
-  overdueCount: 0,
-  roundCount: 0,
-  nextDueAt: null,
-  activeSession: null,
-};
+let reminderState = {ready: false};
 let reminderDirty = true;
 let reminderInFlight = null;
 let reminderSeq = 0;
-let reminderTimer = null;
 let lastResultMistakeWordIds = [];
-
-function updateReviewBadge(dueCount) {
-  if (!dueCount) {
-    reviewBadge.hidden = true;
-    reviewBadge.textContent = "";
-    reviewTab.setAttribute("aria-label", "錯題本");
-    return;
-  }
-  const display = dueCount > 99 ? "99+" : String(dueCount);
-  reviewBadge.hidden = false;
-  reviewBadge.textContent = display;
-  reviewTab.setAttribute("aria-label", `錯題本（${display} 個到期單字）`);
-}
 
 function estimateReviewMinutes(wordCount) {
   if (!wordCount) return 0;
@@ -387,92 +364,43 @@ function renderHomeReviewCard() {
   }
   homeReviewCard.hidden = false;
   homeReviewError.hidden = true;
-  const { dueTotal, overdueCount, roundCount, activeSession } = reminderState;
-
-  if (activeSession?.status === "active") {
-    const modeName = REVIEW_MODES[activeSession.mode]?.label ?? "智慧複習";
-    homeReviewCard.className = "home-review-card is-active";
-    homeReviewLabel.textContent = "今日複習 · 進行中";
-    homeReviewOverdue.hidden = true;
-    homeReviewTitle.textContent = `${modeName} · 第 ${activeSession.index + 1} / ${activeSession.questions.length} 題`;
-    if (dueTotal > 0) {
-      homeReviewMeta.textContent = `尚有 ${numberFormat.format(dueTotal)} 個到期單字待複習`;
-      homeReviewMeta.hidden = false;
-    } else {
-      homeReviewMeta.hidden = true;
-    }
-    homeReviewAction.textContent = "繼續複習";
-    homeReviewAction.hidden = false;
-    homeReviewAction.disabled = openingReview;
-    return;
-  }
-
-  if (dueTotal > 0) {
-    const mins = estimateReviewMinutes(roundCount);
-    homeReviewCard.className = "home-review-card is-due";
-    homeReviewLabel.textContent = "今日複習";
-    if (overdueCount > 0) {
-      homeReviewOverdue.textContent = `已逾期 ${numberFormat.format(overdueCount)} 個`;
-      homeReviewOverdue.hidden = false;
-    } else {
-      homeReviewOverdue.hidden = true;
-    }
-    homeReviewTitle.textContent = `${numberFormat.format(dueTotal)} 個單字待複習`;
-    homeReviewMeta.textContent = dueTotal > roundCount
-      ? `本輪先複習 ${numberFormat.format(roundCount)} 個 · 預估約 ${mins} 分鐘`
-      : `預估約 ${mins} 分鐘`;
-    homeReviewMeta.hidden = false;
-    homeReviewAction.textContent = "開始複習";
-    homeReviewAction.hidden = false;
-    homeReviewAction.disabled = openingReview;
-    return;
-  }
-
-  homeReviewCard.className = "home-review-card is-clear";
-  homeReviewLabel.textContent = "今日複習";
-  homeReviewOverdue.hidden = true;
-  homeReviewTitle.textContent = "目前沒有需要複習的單字";
-  homeReviewMeta.hidden = true;
-  homeReviewAction.hidden = true;
-}
-
-function scheduleNextDueRefresh(nextDueAt) {
-  window.clearTimeout(reminderTimer);
-  reminderTimer = null;
-  if (!Number.isFinite(nextDueAt)) return;
-  const delay = Math.max(1000, Math.min(nextDueAt - Date.now() + 1000, 3_600_000));
-  reminderTimer = window.setTimeout(() => {
-    invalidateReviewReminder();
-    if (!document.hidden && !round) void refreshReviewReminder({ force: true });
-  }, delay);
+  const {roundCount, activeSession, stats} = reminderState;
+  const mode = REVIEW_MODES[activeSession?.mode]?.label ?? "智慧複習";
+  homeReviewCard.className = "home-review-card " + (activeSession ? "is-active" : roundCount ? "is-ready" : "is-clear");
+  homeReviewLabel.textContent = activeSession ? "繼續練習" : "智慧複習";
+  homeReviewTitle.textContent = activeSession
+    ? `${mode} · 第 ${activeSession.index + 1} / ${activeSession.questions.length} 題`
+    : roundCount ? `建議練習 ${roundCount} 個單字 · 約 ${estimateReviewMinutes(roundCount)} 分鐘`
+    : stats.empty ? "尚未加入單字" : "選項不足，可至複習頁選擇拼寫";
+  homeReviewMeta.hidden = stats.empty;
+  homeReviewMeta.textContent = stats.empty ? "" :
+    `已掌握 ${stats.mastered} / ${stats.total}（${accuracyFormat.format(stats.masteryRatio)}）`;
+  homeReviewAction.textContent = activeSession ? "繼續複習" : "開始複習";
+  homeReviewAction.hidden = !activeSession && !roundCount;
+  homeReviewAction.disabled = openingReview;
 }
 
 function applyReviewReminder(report, saved) {
   if (!activeBank || !report) return reminderState;
-  const summary = summarizeDue(activeBank, report, {
-    fallback: reverseMode ? "en-zh" : "zh-en",
-    limit: 20,
-  });
   reminderState = {
-    ready: true,
-    ...summary,
+    ready: true, stats: report.stats,
+    roundCount: selectReview(report, {fallback: reverseMode ? "en-zh" : "zh-en"}).length,
     activeSession: saved?.status === "active" ? saved : null,
   };
   reminderDirty = false;
-  updateReviewBadge(reminderState.dueTotal);
   renderHomeReviewCard();
-  scheduleNextDueRefresh(reminderState.nextDueAt);
   return reminderState;
 }
 
 function invalidateReviewReminder() {
   reminderDirty = true;
+  reminderSeq++;
+  reminderInFlight = null;
 }
 
 function refreshReviewReminder({ force = false } = {}) {
   if (!activeBank) return Promise.resolve(reminderState);
-  const dueCrossed = Number.isFinite(reminderState.nextDueAt) && Date.now() >= reminderState.nextDueAt;
-  if (!force && !reminderDirty && reminderState.ready && !dueCrossed) {
+  if (!force && !reminderDirty && reminderState.ready) {
     renderHomeReviewCard();
     return Promise.resolve(reminderState);
   }
@@ -484,7 +412,13 @@ function refreshReviewReminder({ force = false } = {}) {
       const [report, saved] = await Promise.all([engine().query(bank), engine().resume()]);
       if (seq !== reminderSeq || activeBank !== bank) return reminderState;
       return applyReviewReminder(report, saved);
-    } catch {
+    } catch (error) {
+      if (seq === reminderSeq && activeBank === bank) {
+        homeReviewCard.hidden = homeReviewError.hidden = false;
+        homeReviewTitle.textContent = "暫時無法讀取學習紀錄";
+        homeReviewMeta.hidden = homeReviewAction.hidden = true;
+        homeReviewError.textContent = error.message;
+      }
       return reminderState;
     } finally {
       if (reminderInFlight === task) reminderInFlight = null;
@@ -517,9 +451,7 @@ function showUnitDetail() {
   detailCount.textContent = words.length === ready ? formatWordCount(words.length) : unitWordCounts(words.length, ready);
   detailWordBadge.textContent = formatWordCount(words.length);
 
-  const { best, pendingMistakes } = computeUnitStats(studyCache);
-  const stat = best.get(unitId);
-  const miss = pendingMistakes.get(unitId) ?? 0;
+  const stat = computeUnitStats(studyCache).best.get(unitId);
   detailProgress.replaceChildren();
   if (stat) {
     const badge = document.createElement("span");
@@ -534,12 +466,17 @@ function showUnitDetail() {
     badge.className = "badge badge-miss badge-action";
     badge.setAttribute("aria-label", `查看 ${unitNames.get(unitId)} 的 ${unitMistakeCount} 題錯題`);
     badge.append(
-      document.createTextNode(`${numberFormat.format(unitMistakeCount)} 題待複習`),
+      document.createTextNode(`${numberFormat.format(unitMistakeCount)} 筆錯題`),
       chevronIcon("badge-chevron"),
     );
     badge.addEventListener("click", () => {
       selectedReviewUnits.clear();
       selectedReviewUnits.add(unitId);
+      control("mode").value = "smart";
+      control("history").value = "mistakes";
+      for (const key of ["book", "category", "level"]) control(key).value = "";
+      control("skill").value = "auto";
+      control("rate").value = control("errors").value = "0";
       renderReviewUnitsPicker();
       showReview();
     });
@@ -826,8 +763,7 @@ function renderOptionText(textEl, text, isEnglish) {
   }
 }
 
-const shortDateFormat = new Intl.DateTimeFormat("zh-TW", { month: "2-digit", day: "2-digit" });
-const MASTERY_LABELS = ["Lv0 尚未掌握", "Lv1 初步掌握", "Lv2 鞏固中", "Lv3 已掌握"];
+const MASTERY_LABELS = ["Lv0 待加強", "Lv1 待加強", "Lv2 鞏固中", "Lv3 已掌握"];
 const SKILL_LABELS = { "zh-en": "中選英", "en-zh": "英選中", spelling: "拼寫" };
 
 function createMasteryBadge(level) {
@@ -836,15 +772,6 @@ function createMasteryBadge(level) {
   badge.className = `badge badge-lv${safe}`;
   badge.textContent = MASTERY_LABELS[safe];
   return badge;
-}
-
-function formatDueDate(dueMs) {
-  if (!Number.isFinite(dueMs)) return "";
-  const diffMs = dueMs - Date.now();
-  if (diffMs <= 0) return "即將複習";
-  if (diffMs < 3600_000) return `${Math.max(1, Math.round(diffMs / 60_000))} 分鐘後`;
-  if (diffMs < 86400_000) return `${Math.max(1, Math.round(diffMs / 3600_000))} 小時後`;
-  return shortDateFormat.format(new Date(dueMs));
 }
 
 function showQuestion() {
@@ -968,7 +895,6 @@ async function answerQuestion(currentRound, index, position) {
   flushEvents();
   refreshStudyCache();
   invalidateReviewReminder();
-  void refreshReviewReminder();
   if (round !== currentRound) return;
   const {isCorrect, correct: correctPosition} = event;
   round.answer = isCorrect ? "correct" : "wrong";
@@ -1061,7 +987,7 @@ function showResults(completed) {
         return `${unitNames.get(id)} ${score.correctCount}/${score.totalQuestions}`;
       }).join(" · ")
     : unitNames.get(unitId);
-  resultBack.textContent = isReview ? (lastResultFromHome ? "返回首頁" : "返回錯題本") : "返回單元";
+  resultBack.textContent = isReview ? (lastResultFromHome ? "返回首頁" : "返回複習") : "返回單元";
   document.querySelector("#correct-total").textContent = `${correctCount} / ${total}`;
   document.querySelector("#wrong-total").textContent = mistakes.length;
   document.querySelector("#accuracy").textContent = accuracyFormat.format(accuracy);
@@ -1090,10 +1016,7 @@ function showResults(completed) {
 
       const right = document.createElement("div");
       right.className = "result-schedule-meta";
-      const dueEl = document.createElement("span");
-      dueEl.className = "result-schedule-due";
-      dueEl.textContent = `下次 ${formatDueDate(target.due)}`;
-      right.append(createMasteryBadge(target.level), dueEl);
+      right.append(createMasteryBadge(target.level));
       li.append(left, right);
       return li;
     });
@@ -1111,7 +1034,7 @@ function showResults(completed) {
     guideError.textContent = "";
     if (!isReview && lastResultMistakeWordIds.length > 0) {
       document.querySelector("#result-guide-title").textContent =
-        `本次有 ${numberFormat.format(lastResultMistakeWordIds.length)} 個錯題已加入複習排程`;
+        `本次有 ${numberFormat.format(lastResultMistakeWordIds.length)} 個單字答錯`;
       guide.hidden = false;
     } else {
       guide.hidden = true;
@@ -1175,29 +1098,15 @@ async function storeChange(message, action) {
 }
 
 const REVIEW_MODES = {
-  smart: { index: "0", label: "智慧複習", cta: "開始智慧複習", desc: "優先排程逾期與到期單字，自動挑選最需要練習的題型。" },
+  drill: {label: "本次錯題加強"},
+  smart: { index: "0", label: "智慧複習", cta: "開始智慧複習", desc: "依掌握度安排練習，自動挑選需要加強的方向。" },
   weak: { index: "1", label: "弱點特訓", cta: "開始弱點特訓", desc: "集中強化近期錯誤率高、掌握度低與容易混淆的單字。" },
-  study: { index: "2", label: "錯題學習", cta: "開始錯題學習", desc: "以單字卡重新複習曾答錯的單字，不計入測驗排程。" },
+  study: { index: "2", label: "錯題學習", cta: "開始錯題學習", desc: "以單字卡重新複習曾答錯的單字，不影響掌握度。" },
   custom: { index: "3", label: "自訂複習", cta: "開始自訂複習", desc: "自由篩選題型、單元、掌握程度與每輪題數進行練習。" },
 };
 
-function pickDisplayAbility(item) {
-  if (!item?.abilities?.length) return null;
-  const active = item.abilities.filter(a => a.schedule || a.mastery.total > 0);
-  if (active.length) {
-    return active.reduce((best, cur) => (cur.weakness > best.weakness ? cur : best));
-  }
-  const fallback = reverseMode ? "en-zh" : "zh-en";
-  return item.abilities.find(a => a.skill === fallback) ?? item.abilities[0];
-}
-
 function createReviewRow(record) {
-  const entry = wordsById.get(record.wordId);
-  const word = entry?.unitId === record.unitId ? entry : null;
-  const reportItem = reviewReport?.itemByWordId?.get(record.wordId);
-  const ability = pickDisplayAbility(reportItem);
-  const isMastered = ability?.mastery?.level === 3;
-
+  const {word, mistake} = record;
   const item = document.createElement("li");
   item.className = "review-card";
 
@@ -1211,57 +1120,46 @@ function createReviewRow(record) {
   title.lang = word ? "en" : "zh-Hant";
   titleRow.append(title);
 
-  if (ability) {
-    titleRow.append(createMasteryBadge(ability.mastery.level));
+  titleRow.append(createMasteryBadge(record.level));
+  if (record.everWrong) {
+    const count = document.createElement("span");
+    count.className = "badge badge-neutral";
+    count.textContent = `錯 ${record.missCount} 次` + (mistake?.familiar ? " · 已熟悉" : "");
+    titleRow.append(count);
   }
-  const countBadge = document.createElement("span");
-  countBadge.className = isMastered ? "badge badge-neutral" : "badge badge-miss";
-  countBadge.textContent = `錯 ${numberFormat.format(record.missCount)} 次`;
-  titleRow.append(countBadge);
-
   const meaning = document.createElement("p");
-  meaning.className = word ? "review-meaning" : "review-missing";
-  meaning.textContent = word
-    ? `${word.partOfSpeech ?? "詞性待核對"} · ${word.chineseMeanings.join("；")}`
-    : `找不到單字 ID ${record.wordId}，錯題紀錄仍保留。`;
+  meaning.className = "review-meaning";
+  meaning.textContent = `${word.partOfSpeech} · ${word.chineseMeanings.join("；")}`;
 
   const metadata = document.createElement("div");
   metadata.className = "review-meta";
   const unit = document.createElement("span");
-  unit.textContent = unitNames.get(record.unitId) ?? record.unitId;
+  unit.textContent = unitNames.get(word.unitId) ?? word.unitId;
   metadata.append(unit);
-
-  if (ability) {
-    const assess = document.createElement("span");
-    if (!ability.mastery.assessed) {
-      assess.textContent = "尚未充分評估";
-    } else if (ability.mastery.accuracy !== null) {
-      assess.textContent = `近期 ${Math.round(ability.mastery.accuracy * 100)}%`;
-    }
-    if (assess.textContent) metadata.append(assess);
-
-    if (ability.status === "overdue") {
-      const due = document.createElement("span");
-      due.className = "review-due-tag is-overdue";
-      due.textContent = "已逾期";
-      metadata.append(due);
-    } else if (ability.status === "due") {
-      const due = document.createElement("span");
-      due.className = "review-due-tag is-due";
-      due.textContent = "今日到期";
-      metadata.append(due);
-    } else if (ability.status === "future" && ability.schedule?.due) {
-      const due = document.createElement("span");
-      due.textContent = `下次 ${shortDateFormat.format(new Date(ability.schedule.due))}`;
-      metadata.append(due);
-    }
+  if (record.untested) metadata.append("尚未測驗");
+  else if (record.assessment === "insufficient") metadata.append("證據不足");
+  if (!record.complete) metadata.append("部分方向不可評估");
+  if (mistake) {
+    const latest = document.createElement("time");
+    latest.dateTime = mistake.lastMissedAt;
+    latest.textContent = `最近答錯 ${dateFormat.format(new Date(mistake.lastMissedAt))}`;
+    metadata.append(latest);
   }
-
-  const latest = document.createElement("time");
-  latest.dateTime = record.lastMissedAt;
-  latest.textContent = `最近 ${dateFormat.format(new Date(record.lastMissedAt))}`;
-  metadata.append(latest);
   main.append(titleRow, meaning, metadata);
+  const detail = document.createElement("details");
+  detail.className = "review-meaning";
+  const label = document.createElement("summary");
+  label.textContent = "各詞義與能力";
+  detail.append(label);
+  for (const a of record.abilities) {
+    const row = document.createElement("p");
+    const state = {unavailable: "不可評估", untested: "未測驗", insufficient: "證據不足"}[a.assessment];
+    const result = state ?? accuracyFormat.format(a.mastery.accuracy);
+    row.textContent = `${a.partOfSpeech ?? "詞性待核對"} ${a.meaning} · ${SKILL_LABELS[a.skill]} · ` +
+      (a.available && a.mastery.valid ? `Lv${a.mastery.level} · ` : "") + result;
+    detail.append(row);
+  }
+  main.append(detail);
 
   const pair = reviewReport?.topPair.get(record.wordId);
   if (word && pair && wordsById.has(pair.to)) {
@@ -1278,6 +1176,7 @@ function createReviewRow(record) {
 }
 
 const control = name => document.querySelector("#review-" + name);
+control("limit").value = REVIEW.limit;
 let reviewReport, openingReview = false;
 const resumeButton = control("resume");
 const reviewModeBar = document.querySelector("#review-mode-bar");
@@ -1328,7 +1227,7 @@ function renderReviewUnitsPicker() {
       else selectedReviewUnits.delete(unit.id);
       label.classList.toggle("is-checked", input.checked);
       syncReviewUnitsUI();
-      if (reviewLoaded && reviewReport) renderReviewFromCache();
+      if (reviewLoaded && reviewReport) updateReviewPractice();
       else renderReview();
     });
 
@@ -1369,7 +1268,7 @@ function setAllReviewUnits(checked) {
     }
   }
   syncReviewUnitsUI();
-  if (reviewLoaded && reviewReport) renderReviewFromCache();
+  if (reviewLoaded && reviewReport) updateReviewPractice();
   else renderReview();
 }
 
@@ -1403,7 +1302,8 @@ function syncReviewModeUI() {
     let filterCount = 0;
     if (control("book").value) filterCount++;
     if (control("level").value !== "") filterCount++;
-    if (control("due").value) filterCount++;
+    if (control("category").value) filterCount++;
+    if (control("history").value) filterCount++;
     if (Number(control("rate").value) > 0) filterCount++;
     if (control("errors").valueAsNumber > 0) filterCount++;
     if (filterCount > 0) parts.push(`${filterCount} 項篩選`);
@@ -1440,7 +1340,7 @@ function reviewOptions() {
     textbook: control("book").value,
     skill: control("skill").value === "direction" ? fallback : control("skill").value, fallback,
     level: control("level").value === "" ? null : Number(control("level").value),
-    status: control("due").value, limit: control("limit").valueAsNumber,
+    category: control("category").value, history: control("history").value, limit: control("limit").valueAsNumber,
     minErrors: control("errors").valueAsNumber, minErrorRate: Number(control("rate").value)};
 }
 function reviewFailure(error) {
@@ -1455,10 +1355,14 @@ function updateReviewPractice() {
   try {
     const options = reviewOptions();
     const picks = selectReview(reviewReport, options);
+    const filtered = filterReview(reviewReport, options);
+    renderReviewMetrics(filtered.stats);
+    renderReviewList(filtered.items);
+    renderReviewConfusions(new Set(filtered.items.map(item => item.wordId)));
     reviewStart.disabled = openingReview || !picks.length;
     reviewQuizCount.textContent = picks.length
       ? `本輪將選入 ${numberFormat.format(picks.length)} 個單字`
-      : "目前沒有符合條件的單字。";
+      : filtered.items.length ? "此範圍無可用題目，可更換題型或單元。" : "目前沒有符合條件的單字。";
     reviewQuizNote.hidden = !reviewReport.missing.length;
     reviewQuizNote.textContent = `${reviewReport.missing.length} 個單字已不在題庫，保留紀錄並略過。`;
   } catch (error) {
@@ -1479,48 +1383,16 @@ function studyMistakes(words, title = "錯題學習") {
     storage: learning(), revision, loadData, onEnter: () => showScreen(studyScreen), onExit: showReview});
 }
 
-function matchesSelectedReviewUnit(unitId) {
-  return selectedReviewUnits.size === 0 || selectedReviewUnits.has(unitId);
+function renderReviewMetrics(stats) {
+  control("tracked-count").textContent = numberFormat.format(stats.total);
+  control("progress").textContent = stats.empty ? "" :
+    ` · 尚未測驗 ${stats.untested} · 掌握度 ${accuracyFormat.format(stats.masteryRatio)}`;
+  for (const key of ["strengthen", "consolidating", "mastered"])
+    control(key + "-count").textContent = numberFormat.format(stats[key]);
+  control("metrics").hidden = stats.empty;
 }
 
-function getFilteredReviewRecords(mistakes) {
-  return mistakes.filter(record => matchesSelectedReviewUnit(record.unitId));
-}
-
-function renderReviewMetrics() {
-  const strip = document.querySelector("#review-due-strip");
-  if (!strip || !reviewReport) {
-    if (strip) strip.hidden = true;
-    return;
-  }
-  const tracked = reviewReport.items.filter(item =>
-    matchesSelectedReviewUnit(item.word.unitId) &&
-    (item.mistake || item.abilities.some(a => a.schedule || a.mastery.total > 0))
-  );
-  if (!tracked.length) {
-    strip.hidden = true;
-    return;
-  }
-  let dueCount = 0;
-  let weakCount = 0;
-  let masteredCount = 0;
-  for (const item of tracked) {
-    const active = item.abilities.filter(a => a.schedule || a.mastery.total > 0);
-    if (item.abilities.some(a => a.status === "due" || a.status === "overdue")) dueCount++;
-    if (active.length) {
-      if (active.some(a => a.mastery.level <= 1)) weakCount++;
-      if (active.every(a => a.mastery.level === 3)) masteredCount++;
-    } else if (item.mistake) {
-      weakCount++;
-    }
-  }
-  document.querySelector("#review-due-count").textContent = numberFormat.format(dueCount);
-  document.querySelector("#review-weak-count").textContent = numberFormat.format(weakCount);
-  document.querySelector("#review-mastered-count").textContent = numberFormat.format(masteredCount);
-  strip.hidden = false;
-}
-
-function renderReviewConfusions() {
+function renderReviewConfusions(scope) {
   const section = document.querySelector("#review-confusions-section");
   const list = document.querySelector("#review-confusions-list");
   if (!section || !list || !reviewReport) {
@@ -1532,8 +1404,7 @@ function renderReviewConfusions() {
     const fromWord = wordsById.get(pair.from);
     const toWord = wordsById.get(pair.to);
     if (!fromWord || !toWord) return false;
-    if (selectedReviewUnits.size > 0 && !selectedReviewUnits.has(fromWord.unitId) && !selectedReviewUnits.has(toWord.unitId)) return false;
-    return true;
+    return scope.has(pair.from) && scope.has(pair.to);
   }).slice(0, 5);
 
   if (!repeated.length) {
@@ -1575,32 +1446,30 @@ function renderReviewConfusions() {
 }
 
 function renderReviewList(records) {
-  const sorted = [...records].sort((a, b) => {
-    const levelA = pickDisplayAbility(reviewReport?.itemByWordId?.get(a.wordId))?.mastery?.level ?? 0;
-    const levelB = pickDisplayAbility(reviewReport?.itemByWordId?.get(b.wordId))?.mastery?.level ?? 0;
-    const masteredA = levelA === 3 ? 1 : 0;
-    const masteredB = levelB === 3 ? 1 : 0;
-    return masteredA - masteredB || b.missCount - a.missCount || Date.parse(b.lastMissedAt) - Date.parse(a.lastMissedAt);
-  });
-  reviewList.replaceChildren(...sorted.map(createReviewRow));
-  reviewEmpty.hidden = sorted.length > 0;
-  reviewEmpty.textContent = selectedReviewUnits.size > 0
-    ? "所選單元目前沒有錯題紀錄。"
-    : "目前沒有錯題紀錄。";
-}
-
-function renderReviewFromCache() {
-  const records = getFilteredReviewRecords(studyCache.mistakes);
-  document.querySelector("#review-tracked-count").textContent = numberFormat.format(records.length);
-  renderReviewMetrics();
-  renderReviewConfusions();
-  renderReviewList(records);
-  updateReviewPractice();
+  reviewList.replaceChildren();
+  reviewEmpty.hidden = !!records.length;
+  reviewEmpty.textContent = "目前沒有符合條件的單字。";
+  const more = control("more");
+  let offset = 0;
+  function appendPage() {
+    const page = records.slice(offset, offset + 50);
+    reviewList.append(...page.map(createReviewRow));
+    offset += page.length;
+    more.hidden = offset >= records.length;
+  }
+  more.onclick = appendPage;
+  appendPage();
 }
 
 async function renderReview() {
   const sequence = ++reviewRead;
   reviewReport = null;
+  reviewList.replaceChildren();
+  control("metrics").hidden = control("more").hidden = reviewEmpty.hidden = true;
+  control("confusions-section").hidden = reviewQuizError.hidden = reviewQuizNote.hidden = true;
+  control("tracked-count").textContent = "…";
+  control("progress").textContent = "";
+  reviewQuizCount.textContent = "正在整理學習紀錄…";
   resumeButton.hidden = true;
   reviewStart.disabled = true;
   syncReviewModeUI();
@@ -1626,8 +1495,7 @@ async function renderReview() {
     for (const pair of report.pairs) {
       if (!topPair.has(pair.from) && wordsById.has(pair.to)) topPair.set(pair.from, pair);
     }
-    const itemByWordId = new Map(report.items.map(it => [it.wordId, it]));
-    reviewReport = {...report, topPair, itemByWordId};
+    reviewReport = {...report, topPair};
     if (saved?.status === "active") {
       const modeName = REVIEW_MODES[saved.mode]?.label ?? "智慧複習";
       const meta = document.querySelector("#review-resume-meta");
@@ -1636,10 +1504,10 @@ async function renderReview() {
     } else {
       resumeButton.hidden = true;
     }
-    renderReviewFromCache();
+    updateReviewPractice();
   } catch (error) {
     if (sequence !== reviewRead || reviewScreen.hidden) return;
-    renderReviewFromCache();
+    reviewQuizCount.textContent = "";
     reviewFailure(error);
   }
 }
@@ -1662,7 +1530,7 @@ function openReviewSession(saved, titleOverride = null, { fromHome = false } = {
       english: saved.questions.find(q => q.wordId === e.wordId)?.english ?? e.wordId,
       meaning: e.meaning,
     }))};
-  const baseTitle = titleOverride ?? ({smart: "智慧複習", weak: "弱點特訓", custom: "自訂複習"})[saved.mode] ?? "智慧複習";
+  const baseTitle = titleOverride ?? REVIEW_MODES[saved.mode]?.label ?? "智慧複習";
   document.querySelector("#quiz-title").textContent =
     baseTitle + (saved.skipped.length ? ` · 略過 ${saved.skipped.length} 題` : "");
   showScreen(quizScreen);
@@ -1686,13 +1554,14 @@ async function startReviewQuiz(resume = false) {
     reviewFailure(error);
   } finally {
     openingReview = false;
-    reviewStart.disabled = resumeButton.disabled = false;
+    resumeButton.disabled = false;
+    reviewStart.disabled = !reviewReport || !reviewEmpty.hidden;
     if (homeReviewAction) homeReviewAction.disabled = false;
   }
 }
 resumeButton.addEventListener("click", () => startReviewQuiz(true));
 
-async function startTodayReview() {
+async function startHomeReview() {
   if (round || openingReview || !activeBank) return;
   openingReview = true;
   homeReviewAction.disabled = true;
@@ -1707,15 +1576,13 @@ async function startTodayReview() {
     }
     const saved = await engine().start(activeBank, {
       mode: "smart",
-      statuses: ["due", "overdue"],
-      limit: 20,
       fallback: reverseMode ? "en-zh" : "zh-en",
     });
     if (home.hidden || round) return;
     if (saved?.status !== "active") {
       invalidateReviewReminder();
       await refreshReviewReminder({ force: true });
-      throw Error(saved?.skipped?.[0]?.reason ?? "目前沒有可出題的到期單字。");
+      throw Error(saved?.skipped?.[0]?.reason ?? "目前沒有可出題的單字。");
     }
     openReviewSession(saved, null, { fromHome: true });
   } catch (error) {
@@ -1727,7 +1594,7 @@ async function startTodayReview() {
     homeReviewAction.removeAttribute("aria-busy");
   }
 }
-homeReviewAction?.addEventListener("click", () => void startTodayReview());
+homeReviewAction?.addEventListener("click", () => void startHomeReview());
 
 async function drillResultMistakes() {
   if (round || openingReview || !activeBank || !lastResultMistakeWordIds.length) return;
@@ -1739,7 +1606,7 @@ async function drillResultMistakes() {
   errorEl.hidden = true;
   try {
     const saved = await engine().start(activeBank, {
-      mode: "custom",
+      mode: "drill",
       wordIds: lastResultMistakeWordIds,
       limit: Math.min(200, lastResultMistakeWordIds.length),
       fallback: reverseMode ? "en-zh" : "zh-en",
@@ -2840,6 +2707,7 @@ function onAppForeground() {
   const now = Date.now();
   if (now - lastForegroundCheck < 2000) return;
   lastForegroundCheck = now;
+  if (!reviewScreen.hidden && !openingReview) return void renderReview();
   invalidateReviewReminder();
   void refreshReviewReminder({ force: true });
 }

@@ -59,6 +59,9 @@ async function exercise() {
   const data=createLearningData(localStorage,navigator.locks);
   const engine=reviewEngine(data,null);
   await load();
+  await wait(()=>!$("#home-review-action").hidden,"home allows a bank without scheduled events");
+  const initial=await engine.query(bank);
+  check(initial.stats.total===5 && initial.stats.untested===4 && initial.stats.strengthen===5,"initial partition");
   click(".unit-row"); click("#start-quiz");
   await wait(()=>$(".quiz-option"),"quiz");
   const wrong=()=>[...frame.contentDocument.querySelectorAll(".quiz-option")].find(o=>
@@ -69,6 +72,19 @@ async function exercise() {
   check(JSON.parse(localStorage[studyKey]).quizResults[0].totalQuestions===1,"per answer");
   click("#leave-quiz"); click("#review-tab");
   await wait(()=>!$("#start-review-quiz").disabled,"review");
+  check($("#review-list").children.length===5 && $("#review-tracked-count").textContent==="5","whole list");
+  check(!/到期|逾期|複習期限/.test(frame.contentDocument.body.textContent),"deadline labels");
+  change("#review-category","mastered");
+  check($("#start-review-quiz").disabled && !$("#review-list").children.length,"empty category");
+  change("#review-category","strengthen");
+  change("#review-history","untested");
+  const report=await engine.query(bank);
+  check($("#review-list").children.length===report.stats.untested,"cross-tab invalidation");
+  check(!$("#review-list").textContent.includes("0%") && !$("#review-list").textContent.includes("錯 "),
+    "untested became mistakes");
+  change("#review-history","mistakes");
+  check($("#review-list").children.length===mistakes().length,"mistakes only");
+  change("#review-history","");
   click("#start-review-quiz");
   await wait(()=>!$("#quiz-screen").hidden,"smart");
   wrong().click();
@@ -130,14 +146,21 @@ async function exercise() {
   check((await engine.finish(start.id)).retests===1,"finished");
   const count=(await historyRows()).length;
   const snapshot=await data.snapshot(bank);
+  const stable=JSON.stringify((await engine.query(bank)).items);
+  const same=await data.restore(JSON.stringify(makeLearningBackup(snapshot.bank,snapshot.history)),snapshot.token);
+  const reopened=reviewEngine(createLearningData(localStorage,navigator.locks),same.revision);
+  check(stable===JSON.stringify((await reopened.query(bank)).items),"replay changed after same-data restore");
+  check((await reopened.query(bank)).stats.untested===0,"smart did not cover new words");
   const restored=await data.restore(JSON.stringify(makeLearningBackup(bank,JSON.parse(beforeUpgrade))),snapshot.token);
   const other=reviewEngine(data,restored.revision);
   check((await other.history()).length===0 && !(await other.resume()),"stale events after restore");
+  const restoredReport=await other.query(bank);
+  check(restoredReport.stats.untested===4 && restoredReport.items.every(w=>w.level===0),"fabricated restore evidence");
   check((await historyRows()).length===count && mistakes()[0].missCount===3,"old revision erased");
   let stale=false;
   try { await engine.resume(); } catch { stale=true; }
   check(stale,"stale tab permitted");
-  await wait(async()=> (await caches.keys()).some(k=>k.includes("v0.15.0")),"sw install");
+  await wait(async()=> (await caches.keys()).some(k=>k.includes("v0.16.0")),"sw install");
   for(const path of ["review","review-session","mastery","confusion","learning-record","review-scheduler"])
     await wait(async()=>!!await caches.match("/"+path+".js"),"offline "+path);
   await navigator.serviceWorker.ready;
@@ -182,7 +205,7 @@ const chrome=spawn(process.env.CHROME??"/Applications/Google Chrome.app/Contents
     "http://127.0.0.1:"+server.address().port+"/test"],{stdio:"ignore"});
 chrome.on("error",done.reject);
 const timeout=setTimeout(()=>done.reject(Error("Browser timeout")),30000);
-try {await done.promise; console.log("PASS Chrome upgrade, review, reload, spelling, recovery, concurrency, restore, SW offline weak mode");}
+try {await done.promise; console.log("PASS Chrome upgrade, mastery filters, cross-tab refresh, review, reload, spelling, recovery, concurrency, restore, SW offline weak mode");}
 finally {
   clearTimeout(timeout);server.close();server.closeAllConnections();
   if(chrome.pid && chrome.exitCode===null){chrome.kill();await once(chrome,"exit");}

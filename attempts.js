@@ -33,6 +33,7 @@ export const pendingCount=()=>transaction(s=>s.index("pending").count(1),"readon
 const get = key => transaction(s => s.get(key), "readonly");
 const meta = (revision, key) => ["review-v1", revision ?? "", key];
 const sessionKey = revision => meta(revision, "session");
+export const eventSequence = async revision => (await get(meta(revision, "sequence")))?.value ?? 0;
 export const loadReview = async revision => (await get(sessionKey(revision)))?.value ?? null;
 export const saveReview = (revision, value) => transaction(s => s.put({id: sessionKey(revision), value}));
 

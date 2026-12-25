@@ -1,51 +1,90 @@
-import {skillKey} from "./learning-record.js";
+import {skillKey, independentRecall} from "./learning-record.js";
 
 export const DAY = 86400000;
-// A stable Taipei calendar even while travelling. Also require 12h separation
-// so a pair of answers across midnight cannot count as two retrieval days.
 export const schoolDay = ms => Math.floor((ms + 8 * 3600000) / DAY);
 export const spaced = (ms, prior) => prior == null ||
   (ms - prior >= DAY / 2 && schoolDay(ms) > schoolDay(prior));
 
-export function masteryIndex(events) {
-  const groups = new Map();
+// Engineering defaults, not a calibrated probability of retention.
+export const MASTERY = Object.freeze({
+  window: 20, minAssessment: 3,
+  consolidate: Object.freeze({count: 3, days: 2, accuracy: .80, streak: 2}),
+  master: Object.freeze({count: 5, days: 4, accuracy: .85, streak: 5}),
+  frequentErrors: 3, extraDays: 1, recoveryDays: 3,
+  lapseWindow: 3, repeatedErrors: 2, consecutiveErrors: 3,
+});
+
+function advance(g, e) {
+  const p = MASTERY, at = Date.parse(e.at);
+  if (!Number.isFinite(at)) return;
+  g.valid++;
+  g.recent.push(e);
+  if (g.recent.length > p.window) {
+    const expired = g.recent.shift();
+    if (!expired.isCorrect) g.recentErrors--;
+  }
+  if (!e.isCorrect) {
+    g.lastError = at;
+    g.recentErrors++;
+    g.failures++;
+    g.days = g.streak = 0;
+    g.lastDay = null;
+    if (g.level === 3) g.level = 2;
+    else if (g.level === 2 &&
+        g.recent.slice(-p.lapseWindow).filter(x => !x.isCorrect).length >= p.repeatedErrors) g.level = 1;
+    else if (g.level === 1 && g.failures >= p.consecutiveErrors) g.level = 0;
+    return;
+  }
+  g.failures = 0;
+  g.streak++;
+  if (spaced(at, g.lastDay)) { g.days++; g.lastDay = at; }
+  const rate = (g.recent.length - g.recentErrors) / g.recent.length;
+  const meets = (rule, extra = 0) => g.valid >= rule.count && g.days >= rule.days + extra &&
+    g.streak >= rule.streak && rate >= rule.accuracy;
+  g.level = Math.max(1, g.level);
+  if (meets(p.consolidate)) g.level = Math.max(2, g.level);
+  if (meets(p.master, g.recentErrors >= p.frequentErrors ? p.extraDays : 0) &&
+      (g.lastError === null || at - g.lastError >= p.recoveryDays * DAY)) g.level = 3;
+}
+
+// Replay in commit order. The first encounter consumes the session slot even
+// when hinted. No reads of the wall clock and no synthesized legacy evidence.
+export function masteryIndex(events, observe) {
+  const groups = new Map(), sessions = new Map();
   for (const e of events) {
-    if (e.first == null) continue; // no independent-recall evidence in v1
-    const key = skillKey(e);
-    if (!groups.has(key)) groups.set(key, {total: 0, errors: 0, lastError: null, recent: []});
+    // Share the stable composite key with the schedule index on full replay.
+    const key = e.version === 2 ? skillKey(e) : null;
+    observe?.(e, key);
+    if (key === null || e.first == null || e.skill === "cloze") continue;
+    if (!groups.has(key)) groups.set(key, {total: 0, errors: 0, lastError: null, recent: [],
+      valid: 0, recentErrors: 0, level: 0, days: 0, streak: 0, failures: 0, lastDay: null});
     const group = groups.get(key);
     group.total++;
-    if (!e.isCorrect) {
-      group.errors++;
-      group.lastError = Date.parse(e.at);
-    }
-    if (e.first && !e.hinted) {
-      group.recent.push(e);
-      if (group.recent.length > 20) group.recent.shift();
-    }
+    if (!e.isCorrect) group.errors++;
+    if (typeof e.sessionId !== "string" || !e.sessionId.trim()) continue;
+    if (!sessions.has(e.wordId)) sessions.set(e.wordId, new Set());
+    const seen = sessions.get(e.wordId);
+    if (seen.has(e.sessionId)) continue;
+    seen.add(e.sessionId);
+    if (independentRecall(e)) advance(group, e);
   }
   return groups;
 }
 
-export function mastery(group, now = Date.now()) {
-  const {total = 0, errors = 0, lastError = null, recent = []} = group ?? {};
-  let streak = 0, days = 0, right = 0, lastDay;
-  for (const e of recent) {
-    const at = Date.parse(e.at);
-    if (!e.isCorrect) { streak = days = 0; lastDay = undefined; continue; }
-    right++;
-    if (lastError !== null && at <= lastError) continue;
-    streak++;
-    if (spaced(at, lastDay)) { days++; lastDay = at; }
-  }
-  const samples = recent.length;
-  const assessed = samples >= 3;
-  const accuracy = assessed ? right / samples : null;
-  const frequent = errors / (total + 2) >= .35;
-  let level = streak ? 1 : 0;
-  if (assessed && days >= 2 && streak >= 2 && accuracy >= .65) level = 2;
-  if (level === 2 && days >= (frequent ? 5 : 4) && streak >= 5 && accuracy >= .85 &&
-      (lastError == null || now - lastError >= 3 * DAY)) level = 3;
-  return {level, assessed, accuracy, samples, streak, days, total, errors, lastError,
-    recentErrors: samples - right, last: recent.at(-1) ?? null};
+export function mastery(group) {
+  const {level = 0, total = 0, valid = 0, errors = 0, lastError = null, recent = [],
+    streak = 0, days = 0, recentErrors = 0} = group ?? {};
+  const samples = recent.length, assessed = samples >= MASTERY.minAssessment;
+  const accuracy = assessed ? (samples - recentErrors) / samples : null;
+  return {level, assessed, accuracy, samples, valid, streak, days, total, errors, lastError,
+    recentErrors, last: recent.at(-1) ?? null};
+}
+
+export function overall(abilities) {
+  const core = abilities.filter(a => a.skill !== "spelling");
+  const complete = core.length > 0 && core.every(a => a.available);
+  const allAt = level => complete && core.every(a => a.mastery.level >= level);
+  const level = allAt(3) ? 3 : allAt(2) ? 2 : core.some(a => a.mastery.level > 0) ? 1 : 0;
+  return {level, category: level === 3 ? "mastered" : level === 2 ? "consolidating" : "strengthen",
+    complete, assessed: complete && core.every(a => a.mastery.assessed), stable: level === 3};
 }

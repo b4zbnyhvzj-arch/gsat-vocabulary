@@ -1,142 +1,119 @@
-# 錯題本介面契約 · v0.15.0 DEV
+# 全庫掌握度與複習介面 · v0.16.0 DEV
 
-使用原生 ES Modules。沿用現有的 `learning()`、`revision` 和已驗證的 `activeBank`。所有時間預設取自裝置，API 接受 Unix 毫秒。讀取後可格式化顯示。畫面提供選項位置或輸入文字，計分與下一題由核心決定。
+以 `review.js` 為唯一查詢與選題入口。沿用 `app.js` 的 `activeBank`（已經 bank.js 驗證）、`learning()`、`revision`。所有報告、選項、事件與工作階段快照均唯讀。資料只在本機，DEV 不上傳。UI 只負責呈現、傳入條件和實際答案，不計分、不改資料、不自行算權重、等級或分母。
 
-## 模組邊界
-
-| 入口 | 責任及依賴 |
-| --- | --- |
-| app.js | DOM、分頁、方向切換、錯題列表、發音與動畫。沿用既有選項回饋 |
-| review.js | reviewEngine、analyze、selectReview。整合資料、模式與排名，無 DOM |
-| review-session.js | 從 quiz.js 組題、凍結本輪內容、檢查當前題號、插入重測、結算 |
-| learning-record.js | recordAnswer 驗證及計分、skillKey、readEvent 舊版轉讀、exportRow |
-| mastery.js | masteryIndex 分組、mastery 評估，不使用排程預測值 |
-| review-scheduler.js | grade、schedule、dueStatus。可將相同簽章的排程函式傳為 reviewEngine 第三參數 |
-| confusion.js | confusions 有向統計、contrast 依詞條 ID 取兩張卡 |
-| learning-data.js、storage.js、attempts.js | Web Locks、還原版本、v1 錯題與成績、IndexedDB 作答和進度、失敗復原 |
-| sheets.js、study.js、pronunciation.js | studyCard 合併唯讀教材、openStudy 呈現學習卡、readEnglish 發音 |
-
-## 呼叫與生命週期
+## 查詢與啟動
 
 ```js
-import {reviewEngine, selectReview} from "./review.js";
-import {contrast} from "./confusion.js";
-import {studyCard} from "./sheets.js";
-import {openStudy} from "./study.js";
+import {reviewEngine, filterReview, selectReview, REVIEW} from "./review.js";
 
-// 以下使用 app.js 已有的依賴。跨還原版本須重新取 bank、revision 和 api。
 const api = reviewEngine(learning(), revision);
 const report = await api.query(activeBank);
-const preview = selectReview(report, {mode: "smart", limit: 20});
-const mistakes = report.items.filter(x => x.mistake);
-const pending = mistakes.filter(x => !x.mistake.familiar);
-const repeated = report.pairs.filter(p => p.repeated);
-const cards = repeated.length ? contrast(repeated[0], activeBank.words,
-  word => studyCard(word, studyRows.get(word.id))).filter(Boolean) : [];
-const history = await api.history(); // 當前還原版本。大量資料只在必要時載入
+const {total, strengthen, consolidating, mastered, untested, masteryRatio, empty} = report.stats;
+const smart = {mode: "smart", limit: REVIEW.limit, retries: 2};
+const reinforce = {...smart, category: "strengthen"};
+const consolidate = {...smart, category: "consolidating"};
+const verify = {...smart, category: "mastered"};
+const errors = {...smart, history: "mistakes"};
+const unseen = {...smart, history: "untested"};
+const spelling = {...smart, skill: "spelling"};
+const subset = filterReview(report, consolidate); // items + stats，未截斷
+const preview = selectReview(report, consolidate); // 只含可出題項，附 target、score、components
 
-const presets = {
-  smart: {mode: "smart", limit: 20, retries: 2, fallback: "zh-en"},
-  weak: {mode: "weak", includePairs: true, limit: 12},
-  study: {mode: "study", limit: 50},
-  custom: {mode: "custom", skill: "spelling", unitId: selectedUnitId,
-           level: 1, minErrors: 2, minErrorRate: .25, status: "overdue", limit: 10},
-};
-async function openMode(options) {
-  const saved = await api.resume();
-  if (saved?.status === "active" && options.mode !== "study") return saved;
-  const next = await api.start(activeBank, options);
-  if (next.status === "study") {
-    await openStudy({
-      words: next.words.map(w => studyCard(w, studyRows.get(w.id))),
-      title: "錯題學習", cursorId: "review:錯題學習",
-      aliases, settings: activeBank.quizSettings.wordSettings,
-      storage: learning(), revision, loadData,
-      onEnter: () => showScreen(studyScreen), onExit: showReview,
-    });
+async function enter(options = smart) {
+  const prior = await api.resume();
+  if (prior?.status === "active" && options.mode !== "study") {
+    // 先顯示「繼續上次複習」，不可當作新篩選結果直接開始。
+    return {resumeRequired: true, session: prior};
   }
-  return next;
+  return api.start(activeBank, options);
 }
+// 全庫 await enter()，指定分類 await enter(verify)，只練新字 await enter(unseen)
+```
+
+- `report.items` 每個有效 wordId 一筆，包含未測驗、已熟悉、選項不足、三態待補的詞。已移除的詞只在 `missing` 保留歷史錯題，不列分母。缺少可出題方向時，顯示「不可評估」。`filterReview` 保留符合條件但不可出題的字。列表可分頁，統計用完整篩選結果，練習數用 preview.length。
+- `stats` 各欄位皆為同一份列表的統計。strengthen（待加強 Lv0–1）＋ consolidating（鞏固中 Lv2）＋ mastered（已掌握 Lv3）＝ total。untested 是待加強的子集。masteryRatio 為 mastered / total，範圍 0–1。無單字時 empty 為 true，比例為 null，顯示「尚無資料」。首頁用 report.stats，篩選畫面用 subset.stats。
+- `report.counts` 是事件統計（answers、correct、first、retries、unknown），不當成有效獨立樣本數。`report.pairs` 是歷史有向混淆。需要逐筆錯誤才用 `(await api.history()).filter(e => !e.isCorrect)`。只讀本還原版本，不將缺值補成首答。
+
+## 資料型別摘要
+
+```ts
+type Skill = "zh-en" | "en-zh" | "spelling"
+type Category = "strengthen" | "consolidating" | "mastered"
+type Assessment = "untested" | "insufficient" | "assessed" | "unavailable"
+type Level = 0 | 1 | 2 | 3
+type Options = {
+  mode?: "smart" | "custom" | "weak" | "study" | "drill",
+  category?: Category, history?: "mistakes" | "untested",
+  textbook?: string, unitId?: string, unitIds?: string[], wordIds?: string[],
+  skill?: Skill | "auto", fallback?: Skill, level?: Level,
+  minErrors?: number, minErrorRate?: number, includePairs?: boolean,
+  limit?: number, retries?: number, now?: number
+}
+type Stats = {total:number, strengthen:number, consolidating:number, mastered:number,
+  untested:number, masteryRatio:number|null, empty:boolean}
+type Mistake = {wordId:string, unitId:string, missCount:number, lastMissedAt:string, familiar:boolean}
+type Mastery = {level:Level, assessed:boolean, accuracy:number|null, samples:number,
+  valid:number, streak:number, days:number, total:number, errors:number,
+  lastError:number|null, recentErrors:number, last:Attempt|null}
+type Ability = {skill:Skill, partOfSpeech:string|null, meaning:string, available:boolean,
+  assessment:Assessment, mastery:Mastery, schedule:Schedule|null}
+type Item = {wordId:string, word:Word, textbook?:string, level:Level, category:Category,
+  untested:boolean, everWrong:boolean, neverWrong:boolean, stable:boolean,
+  complete:boolean, assessed:boolean, assessment:Assessment, abilities:Ability[],
+  mistake?:Mistake, missCount:number, pairCount:number, last:Attempt|null, sessionsSince:number|null}
+type Pair = {from:string, to:string, count:number, repeated:boolean, lastAt:number}
+type Picked = Item & {target:Ability, score:number, components:Record<string,number>}
+type Report = {items:Item[], stats:Stats, pairs:Pair[], missing:Mistake[],
+  now:number, cooldown:string|null, counts:{answers:number,correct:number,first:number,retries:number,unknown:number}}
+type Schedule = {policy:"interval-v1", rating:"Again"|"Practice"|"Hard"|"Good",
+  at:number, due:number, lastCredit:number|null, stability:number, difficulty:number}
+type Attempt = {version:2, id:string, sessionId:string, mode:string, wordId:string, unitId:string,
+  textbook:string|null, material:string|null, partOfSpeech:string|null, meaning:string,
+  skill:Skill|"cloze", first:boolean, attempt:number, hinted:boolean, isCorrect:boolean,
+  at:string, elapsedMs:number, prompt:string, choices:string[], position:number|null,
+  correct:number|null, userAnswer:string, correctAnswer:string, selectedWordId:string|null,
+  order?:number, schedule?:Schedule}
+type Question = {id:string, wordId:string, unitId:string, skill:Skill, attempt:number,
+  meaning:string, partOfSpeech:string, english:string, prompt?:string,
+  options?:{wordId:string,text:string,english:string,translation:string,isCorrect:boolean}[]}
+type Session = {version:1, id:string, status:"active"|"completed", mode:string,
+  questions:Question[], initial:number, index:number, retries:number, answers:Attempt[],
+  skipped:{wordId:string,reason:string}[]}
+type Target = {wordId:string, skill:Skill, level:Level, due:number}
+type Summary = {firstAccuracy:number, retests:number, targets:Target[], unmastered:Target[]}
+```
+
+- Word 沿用 bank.js。Attempt 列新事件，歷史 v1 另見 learning-record.js 的 readEvent，缺少的欄位可能為 null 或不存在。事件 at 是 ISO UTC，其餘絕對時間是 Unix 毫秒。手動熟悉只在 mistake.familiar，不覆蓋客觀等級。missCount 取歷史摘要與可讀錯誤事件數較大者，避免重複相加。無紀錄時 everWrong 與 neverWrong 均為 false。曾測且未觀察到錯誤時 neverWrong 為 true。
+- 單字 complete 表示所有詞義的雙向翻譯都能出題，assessed 表示這些方向皆能出題且各有至少三筆有效首答。stable 對應整體 Lv3。untested 表示查無測驗紀錄和歷史錯題，與單一能力尚無紀錄不同。未測單字仍須看 complete。assessment 依序區分未測、資料限制、樣本足夠或證據不足。歷史答過但缺少對應詞義時，單字可有紀錄而能力未測。
+- abilities 每個「wordId、詞性、詞義、題型」獨立列出。available=false 優先顯示「不可評估」，保留已有的歷史數字。mastery.total、errors 是該組 v2 全部嘗試與錯誤，valid 是有效首答累計，samples 是最近至多 20 筆。accuracy=null 不可顯示 0%。streak、days 計算上次有效錯誤後的連對與成功日。lastError 和 mastery.last 只看有效作答。item.last 包含其他嘗試。
+- `category` 篩整字，`level` 篩目標能力，搭配 skill 可指定方向。auto 優先兩個翻譯方向，fallback 預設 zh-en，平手時優先。拼寫用 skill=spelling。minErrors 篩歷史次數，minErrorRate 篩樣本足夠的能力，值 0–1。條件取交集。unitIds 空陣列表示不限，wordIds 空陣列表示無候選。缺少選項不跨範圍補題。學習卡不需要四個選項。
+- smart 預設 20 字，limit 為 1–200，重測上限 retries 為 0–3，預設 2。比例與補位見 [驗證報告](REVIEW-VERIFICATION.md)。components 是排序的各項加權分數，score 為總和，配額可改變順序。custom 只在條件內依分數選題。weak 沿用未標熟悉的錯題弱項與近期混淆，可用 includePairs=false 關閉配對擴充。study 只讀錯題卡。drill 限本次測驗結果傳入非空 wordIds，獨立計本輪成績，避免立即加強灌分。
+- 舊 summarizeDue、status、statuses、ability.weakness 已退出前端契約。舊排程與 summary.targets[].due 僅供相容，不呈現日期、警示、數量或篩選。報告與選題不依賴截止日。
+
+## 進度、錯誤與更新
+
+```js
 async function answer(view, value, hinted, elapsedMs) {
-  const token = view.questions[view.index].id; // 在綁定該題時擷取
+  const token = view.questions[view.index].id; // 在綁定當題時擷取
   const next = await api.submit(token, value, {hinted, elapsedMs});
   const feedback = next.answers.at(-1);
   const result = next.status === "completed" ? await api.finish(next.id) : null;
   return {next, feedback, result};
 }
-// 離開前可 await api.pause()。已提交的進度每題自動保存。
-// 回來時 await api.resume()，用回傳快照重繪。
 ```
 
-每個 origin、還原版本同時保留一輪。開始與每次提交會先保存再回傳，暫停時只須停止畫面互動及發音。未提交的輸入不保存。未完成時再次 start 會拒絕，錯題學習仍可開啟。最後一題自動結束，finish 只讀結算，下一輪會替換上一輪快照。完整作答事件持續保留。一般單元、混合和既有例句測驗沿用每題存分，可恢復的工作階段限複習。
-
-| 畫面狀態 | 觸發與處理 |
+| 狀態 | 畫面處理 |
 | --- | --- |
-| Loading | query、start、resume 或 submit 等待中，鎖住重複入口。畫面已切走時忽略晚到的回應 |
-| Empty | start 回傳 status=empty，顯示 skipped 的原因。單元不足四個有效選項時可選拼寫 |
-| Active | 取 questions[index]，只顯示題目與選項。選擇題傳 0–3，拼寫傳非空字串，最多 200 字元 |
-| Feedback | submit 成功才顯示 feedback。錯題顯示正解及翻譯，按下一題後才呈現 next。答對沿用發音後前進 |
-| Paused | UI 暫停，核心仍為 active。重新開啟以 resume 的最新 index 為準 |
-| Study | 直接進入 openStudy。可傳兩張對照卡，使用獨立 cursorId。缺字卡回傳 null，缺補充欄位時隱藏 |
-| Completed | finish 回傳首次正確率、重測次數、未掌握清單與各題下次時間。不可提前 finish |
-| Error | Promise 拒絕或條件驗證拋錯，展示 error.message。先重讀進度，勿自動重送或清資料。其他分頁還原後整頁重開 |
+| Loading | 等待 query、resume、start、submit、finish 時停用重複操作。切畫面後捨棄晚到的回應 |
+| Empty | 分開處理空題庫、篩選為空、只有無法出題的詞。start 回傳 status=empty，skipped 可能為空。可提示改選拼寫 |
+| Active | 讀 questions[index]。選擇題傳 0–3，拼寫傳非空字串，最多 200 字元。未答前隱藏 isCorrect。若提供提示必傳 hinted=true |
+| Feedback | 提交成功才顯示回饋。答對沿用發音前進，答錯顯示正解，手動下一題。重測最多穿插兩題，保留原選項，換題目 token |
+| Paused | 每題已提交才移動游標。離開時停止發音並 await api.pause()。回來 await api.resume()，null 表示無快照。未送出的文字不保存 |
+| Completed | await api.finish(id) 讀結算。firstAccuracy 是本輪首答比例，targets.level 與 unmastered 指本次考的能力。整字進度重新 query。下一輪取代上輪快照 |
+| Study | start 回傳 status=study 與 words，交 app.js 的 studyMistakes，沿用 studyCard、openStudy 和獨立游標。對照用 confusion.js 的 contrast |
+| Error | 捕捉拒絕，展示 error.message。先重讀進度，禁止盲目重送、清資料或將錯誤當空值。還原版本變更則重開 App |
 
-事件來源為各 Promise 的回傳值、answers 末筆及既有 RESTORE_REVISION 的 storage 事件。沒有背景推播。重新進入錯題本時重新 query。UI 禁止自行寫入 IndexedDB、localStorage、題序、選項、正誤、熟悉狀態、分數、排程或游標。勿把 isCorrect 暴露在未作答畫面。已有「已熟悉」操作經 learning().writeStudy 呼叫 markFamiliar，與 Lv0–3 分開。
+每個 origin、revision 同時只有一輪複習。普通單元、混合及例句測驗由 questionSource 與 api.quiz 共用提交，沒有複習續答快照。開始、回到前景或重新進入複習時查詢最新資料。作答後快照以 submit 回傳為準，離開測驗或結算再取報告。切換條件只用原報告 filterReview、selectReview。開始時核心會在鎖內重新確認資料。
 
-## 型別摘要
-
-以下為唯讀介面摘要，TypeScript 僅供閱讀。ID 都是字串。Bank、Word 與 QuizSettings 沿用 bank.js 驗證。歷史 v1 事件缺乏的屬性可能為 null 或不存在。
-
-```ts
-type Skill = "zh-en" | "en-zh" | "spelling"
-type Due = "new" | "future" | "due" | "overdue"
-type Mode = "smart" | "weak" | "study" | "custom"
-type Options = {
-  mode?: Mode, unitId?: string, textbook?: string, skill?: Skill|"auto",
-  fallback?: Skill, level?: 0|1|2|3, status?: Due, minErrors?: number,
-  minErrorRate?: number, limit?: number, retries?: number, includePairs?: boolean
-}
-type Schedule = {
-  policy: "interval-v1", rating: "Again"|"Practice"|"Hard"|"Good",
-  at: number, due: number, lastCredit: number|null, stability: number, difficulty: number
-}
-type Attempt = {
-  version: 2, id: string, sessionId: string, mode: string, wordId: string, unitId: string,
-  textbook: string|null, material: string|null, partOfSpeech: string|null, meaning: string,
-  skill: Skill|"cloze", first: boolean, attempt: number, hinted: boolean, isCorrect: boolean,
-  at: string, elapsedMs: number, prompt: string, choices: string[],
-  position: number|null, correct: number|null, userAnswer: string, correctAnswer: string,
-  selectedWordId: string|null, order?: number, schedule?: Schedule
-}
-type Question = {
-  id: string, wordId: string, unitId: string, skill: Skill, attempt: number,
-  meaning: string, partOfSpeech: string, english: string, prompt?: string,
-  options?: {wordId:string, text:string, english:string, translation:string, isCorrect:boolean}[]
-}
-type Session = {
-  version: 1, id: string, status: "active"|"completed", mode: "smart"|"weak"|"custom",
-  questions: Question[], initial: number, index: number, retries: number, answers: Attempt[],
-  skipped: {wordId:string, reason:string}[]
-}
-type Mastery = {
-  level: 0|1|2|3, assessed: boolean, accuracy: number|null, samples: number,
-  streak: number, days: number, errors: number, total: number, lastError: number|null,
-  recentErrors: number, last: Attempt|null
-}
-type Ability = {skill:Skill, meaning:string, partOfSpeech:string, mastery:Mastery,
-                schedule:Schedule|null, status:Due, weakness:number}
-type Mistake = {wordId:string, unitId:string, missCount:number, lastMissedAt:string, familiar:boolean}
-type Pair = {from:string, to:string, count:number, repeated:boolean, lastAt:number}
-type Item = {wordId:string, word:Word, textbook?:string, mistake?:Mistake,
-             abilities:Ability[], pairCount:number, last:Attempt|null}
-type Report = {items:Item[], missing:Mistake[], pairs:Pair[], cooldown:string|null,
-               counts:{answers:number, correct:number, first:number, retries:number, unknown:number}}
-type Target = {wordId:string, skill:Skill, level:number, due:number}
-type Summary = {firstAccuracy:number, retests:number, targets:Target[], unmastered:Target[]}
-```
-
-- selectReview 回傳附加 target 與 score 的 Item 陣列。預設 smart、auto、每輪 20 個不同詞條，可設 1–200。retries 預設 2，可設 0–3。當輪只用啟動時的題目與選項。重測沿用原選項並取得新 token，至多穿插兩題。
-- smart 優先逾期與到期，兼顧待複習、最近錯誤及弱項。上輪剛出現的詞條短暫降權。weak 忽略到期限制，以近期平滑錯誤率、等級及近 30 日有混淆的配對排序。includePairs 控制是否納入未列錯題的配對字。study 只取有錯題歷史的字。custom 可以從整份題庫篩選。
-- level 對應該詞義的指定能力。auto 從已有排程的能力中選，沒有時採 fallback。minErrors 使用累計錯誤，minErrorRate 接受 0–1，正值只篩至少三個樣本的近期表現。教材按 textbook、單元按穩定 unitId 比對。
-- Lv0 尚未掌握、Lv1 初步掌握、Lv2 鞏固中、Lv3 已掌握。assessed=false 時優先顯示「尚未充分評估」，accuracy=null 不能呈現為 0%。日期顯示可轉本地時間，排程日界固定臺灣時間。stability 單位為日，difficulty 為 1–10。兩者均為啟發式排程參數。
-- 記錄中的 at 是 ISO UTC，其他絕對時間是 Unix 毫秒。elapsedMs 是該次顯示到作答的耗時。若提供提示，提交必須帶 hinted=true。現有介面沒有提示按鈕。一般測驗由 questionSource 固定每題 ID、engine.quiz 提交，保留既有單元計分。cloze 單獨記錄，不加入複習出題。
+報告不自動推播。重用同一 learning() 實例，Web Lock 內比對 revision 與 IndexedDB sequence。任一分頁提交事件後，下一次 query/start 會重播。修改熟悉標記或換題庫後，傳入新的已驗證 bank 再 query；錯題摘要、可出題性及時間分數每次重新讀算。還原後不可重用舊 api、bank 或 report。v1 完整備份不含逐題事件、工作階段、排程；換 revision 後按新資料重新評估，原逐題列保留在原裝置。

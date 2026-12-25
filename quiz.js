@@ -37,7 +37,7 @@ function meaningKeys(text) {
     .map(part=>part.replace(/\s+/g,"")).filter(Boolean);
 }
 
-function selectOptions(answer, candidates, exclusions, reverse) {
+function selectOptions(answer, candidates, exclusions, reverse, probe) {
   const selected = [answer];
   let bestSize = 1;
 
@@ -46,6 +46,7 @@ function selectOptions(answer, candidates, exclusions, reverse) {
     if (selected.length === 4) return true;
     for (let index = start; index < candidates.length; index++) {
       const candidate = candidates[index];
+      if (probe && !probe(candidate)) continue;
       if (reverse && selected.some(option=>candidate.keys.some(k=>option.keys.includes(k)))) continue;
       if (selected.some(option => option.headword === candidate.headword ||
           exclusions.get(candidate.word.id)?.has(option.word.id))) continue;
@@ -58,26 +59,29 @@ function selectOptions(answer, candidates, exclusions, reverse) {
   }
 
   if (!pick(0)) {
+    if (probe) return null;
     throw new Error(`無法出題：${answer.word.english} 只有 ${bestSize} 個有效選項，需要 4 個。`);
   }
   return selected;
 }
 
-function createQuestion(answer, pool, random, exclusions, reverse) {
+function createQuestion(answer, pool, random, exclusions, reverse, blockedKeys) {
   const isVerb = !reverse && verbParts.has(answer.partOfSpeech) && !isBaseOnlyVerb(answer.word.english);
   if (isVerb && !answer.verbText) {
+    if (!random) return null;
     throw new Error(`無法出題：${answer.word.english} 缺少完整動詞三態。`);
   }
 
-  const blocked=reverse ? new Set(pool.filter(c=>c.headword===answer.headword)
-    .flatMap(c=>c.word.chineseMeanings.flatMap(meaningKeys))) : null;
-  const preferred = [];
-  const fallback = [];
+  const blocked = reverse ? blockedKeys ?? new Set(pool.filter(c => c.headword === answer.headword)
+    .flatMap(c => c.word.chineseMeanings.flatMap(meaningKeys))) : null;
+  const eligible = c => c.headword !== answer.headword && !c.word.chineseMeanings.includes(answer.meaning) &&
+    (!isVerb || c.verbText) && (!reverse || (c.keys.length && !c.keys.some(k => blocked.has(k))));
+  // Availability uses exactly the same four-option search, without shuffling
+  // or materializing the entire distractor list for every word.
+  if (!random) return selectOptions(answer, pool, exclusions, reverse, eligible);
+  const preferred = [], fallback = [];
   for (const candidate of pool) {
-    if (reverse && (!candidate.keys.length || candidate.keys.some(k=>blocked.has(k)))) continue;
-    if (candidate.headword === answer.headword ||
-        candidate.word.chineseMeanings?.includes(answer.meaning) ||
-        (isVerb && !candidate.verbText)) continue;
+    if (!eligible(candidate)) continue;
     const tier = candidate.parts.includes(answer.partOfSpeech) ? preferred : fallback;
     tier.push(candidate);
   }
@@ -101,6 +105,48 @@ function createQuestion(answer, pool, random, exclusions, reverse) {
     partOfSpeech: answer.partOfSpeech,
     options: Object.freeze(options),
   });
+}
+
+function exclusionMap(pairs = []) {
+  const exclusions = new Map();
+  for (const [left, right] of pairs) {
+    if (!exclusions.has(left)) exclusions.set(left, new Set());
+    if (!exclusions.has(right)) exclusions.set(right, new Set());
+    exclusions.get(left).add(right);
+    exclusions.get(right).add(left);
+  }
+
+  return exclusions;
+}
+
+// A single prepared pool per unit for both preview and session construction.
+// The requested sense replaces only the answer, never another word's settings.
+export function reviewQuestions(bank) {
+  const pools = new Map(), blocked = new Map();
+  const {wordSettings, excludedPairs} = bank.quizSettings;
+  const exclusions = exclusionMap(excludedPairs);
+  for (const word of bank.words) {
+    if (word.pendingVerbForms) continue;
+    const entry = prepareWord(word, false, wordSettings[word.id]);
+    entry.keys = meaningKeys(entry.meaning);
+    if (!pools.has(word.unitId)) pools.set(word.unitId, []);
+    pools.get(word.unitId).push(entry);
+    if (!blocked.has(word.unitId)) blocked.set(word.unitId, new Map());
+    const unit = blocked.get(word.unitId);
+    if (!unit.has(entry.headword)) unit.set(entry.headword, new Set());
+    for (const meaning of word.chineseMeanings)
+      for (const key of meaningKeys(meaning)) unit.get(entry.headword).add(key);
+  }
+  return (word, {skill, meaning, partOfSpeech}, random) => {
+    if (!partOfSpeech || word.pendingVerbForms) return null;
+    if (skill === "spelling") return {wordId: word.id, meaning, partOfSpeech};
+    const pool = pools.get(word.unitId);
+    if (!pool || pool.length < 4) return null;
+    const answer = prepareWord(word, true, {...wordSettings[word.id], sense: {meaning, partOfSpeech}});
+    answer.keys = meaningKeys(meaning);
+    return createQuestion(answer, pool, random, exclusions, skill === "en-zh",
+      blocked.get(word.unitId).get(answer.headword));
+  };
 }
 
 export function createMixedQuiz(words, unitIds, {quizSettings, wordIds, reverse=false, random=Math.random}={}) {
@@ -147,15 +193,7 @@ export function createQuiz(words, unitId, { random = Math.random, wordIds, quizS
   }
 
   const settings = quizSettings?.wordSettings ?? {};
-  const exclusions = new Map();
-  for (const [left, right] of quizSettings?.excludedPairs ?? []) {
-    if (!unitWordIds.has(left) || !unitWordIds.has(right)) continue;
-    if (!exclusions.has(left)) exclusions.set(left, new Set());
-    if (!exclusions.has(right)) exclusions.set(right, new Set());
-    exclusions.get(left).add(right);
-    exclusions.get(right).add(left);
-  }
-
+  const exclusions = exclusionMap(quizSettings?.excludedPairs);
   const pool = unitWords.map(word => prepareWord(word, !requested || requested.has(word.id),
     Object.hasOwn(settings, word.id) ? settings[word.id] : undefined));
   if (reverse) for (const entry of pool) entry.keys=meaningKeys(entry.meaning??"");

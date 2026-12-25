@@ -1,4 +1,4 @@
-import {createQuiz} from "./quiz.js";
+import {reviewQuestions} from "./quiz.js";
 import {randomId, skillKey} from "./learning-record.js";
 import {masteryIndex, mastery} from "./mastery.js";
 
@@ -17,29 +17,12 @@ export function questionSource(bank) {
 export function buildSession(bank, picks, {mode = "smart", retries = 2, random = Math.random}) {
   if (!Number.isInteger(retries) || retries < 0 || retries > 3) throw Error("重測上限應為 0–3。");
   const source = questionSource(bank);
-  const pools = new Map();
-  for (const w of bank.words) {
-    if (w.pendingVerbForms) continue;
-    if (!pools.has(w.unitId)) pools.set(w.unitId, []);
-    pools.get(w.unitId).push(w);
-  }
+  const make = reviewQuestions(bank);
   const questions = [], skipped = [];
   for (const {word, target} of picks) {
-    const {skill, meaning, partOfSpeech} = target;
-    let q = {wordId: word.id, meaning, partOfSpeech};
-    if (skill !== "spelling") {
-      const settings = bank.quizSettings;
-      const quizSettings = {...settings, wordSettings: {...settings.wordSettings,
-        [word.id]: {...settings.wordSettings[word.id], sense: {partOfSpeech, meaning}}}};
-      try {
-        [q] = createQuiz(pools.get(word.unitId) ?? [], word.unitId,
-          {quizSettings, wordIds: [word.id], reverse: skill === "en-zh", random});
-      } catch (error) {
-        skipped.push({wordId: word.id, reason: error.message});
-        continue;
-      }
-    }
-    questions.push(source(q, skill));
+    const q = make(word, target, random);
+    if (q) questions.push(source(q, target.skill));
+    else skipped.push({wordId: word.id, reason: "詞義或有效選項不足。"});
   }
   if (!questions.length) return {status: "empty", skipped};
   return {version: 1, id: randomId(), mode, status: "active", questions, skipped,
@@ -75,7 +58,7 @@ export function summary(session, events) {
   const next = new Map();
   for (const e of events) if (e.sessionId === session.id) next.set(e.wordId, e);
   const targets = [...next.values()].map(e => ({wordId: e.wordId, skill: e.skill,
-    level: mastery(groups.get(skillKey(e)), Date.parse(e.at)).level, due: e.schedule.due}));
+    level: mastery(groups.get(skillKey(e))).level, due: e.schedule.due}));
   return {firstAccuracy: first.filter(e => e.isCorrect).length / first.length,
     retests: session.answers.length - first.length, unmastered: targets.filter(t => t.level < 3), targets};
 }
