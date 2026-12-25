@@ -22,7 +22,7 @@ async function setup(t) {
   return {play, stopSpeech, startSpeech, finishSpeech, synth, tick, status:controls["#speech-status"]};
 }
 
-test("quiz advances once after speech goes idle without end notification", async t => {
+test("quiz advances once immediately after speech goes idle without end notification", async t => {
   const {play, synth, tick, status} = await setup(t);
   let advances = 0;
   const result = play("apple", () => advances++);
@@ -32,8 +32,7 @@ test("quiz advances once after speech goes idle without end notification", async
   await tick(1000);
   assert.equal(advances, 0);
   synth.speaking = false;
-  await tick(200);
-  await tick(400);
+  await tick(50);
   assert.equal(advances, 1);
   synth.player.onerror?.();
   await tick(8000);
@@ -83,25 +82,20 @@ test("a stuck speaking flag after start cannot block a short quiz word indefinit
   const result = play("test", () => advances++);
   synth.speaking = true;
   synth.player.onstart?.();
-  await tick(3000);
-  await tick(400);
+  await tick(1800);
   assert.equal(advances, 1);
   await result;
   assert.equal(status.textContent, "");
 });
 
-test("speech may finish while the quiz answer is still saving", async t => {
+test("speech may finish while the quiz answer is still saving and advances immediately", async t => {
   const {startSpeech, finishSpeech, synth, tick, status} = await setup(t);
   let advances = 0;
   const handle = startSpeech("test");
   synth.player.onstart?.();
   await tick(600);
   const result = finishSpeech(handle, () => advances++);
-  await Promise.resolve();
-  await tick(399);
-  assert.equal(advances, 0);
-  await tick(1);
-  assert.equal(advances, 1);
   await result;
+  assert.equal(advances, 1);
   assert.equal(status.textContent, "");
 });

@@ -64,8 +64,6 @@ test("startSpeech speaks synchronously before async commit, resumes paused speec
   // Simulate async IndexedDB submit completing after speech started
   await Promise.resolve();
   const done = finishSpeech(handle, () => advanced++);
-  await Promise.resolve();
-  t.mock.timers.tick(400);
   await done;
   assert.equal(advanced, 1);
   assert.equal(controls["#speech-status"].textContent, "");

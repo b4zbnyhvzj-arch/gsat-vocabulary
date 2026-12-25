@@ -77,13 +77,13 @@ function speak(word, rate) {
           timer=setTimeout(()=>{
             done(true);
             try { speechSynthesis.cancel(); } catch {}
-          }, Math.max(2500, word.length * 180));
+          }, Math.max(1800, word.length * 150 + 600));
         };
         player.onstart=markStarted;
         monitor=setInterval(()=>{
           if (speechSynthesis.speaking) markStarted();
           else if (started && !speechSynthesis.pending && !speechSynthesis.paused) done(true);
-        },100);
+        },50);
       }
       speechSynthesis.speak(player);
     } catch {done(false);}
@@ -103,14 +103,18 @@ export function startSpeech(text, force=false) {
 export async function finishSpeech(handle, advance) {
   if (!handle || handle.current !== generation) return;
   last = [handle.text, advance];
+  let shouldDelay = true;
   if (handle.speaking) {
     const ok = await handle.promise;
     if (handle.current !== generation) return;
-    if (!ok) status.textContent = "無法播放，請確認裝置已安裝美式英文語音。";
+    if (ok) shouldDelay = false;
+    else status.textContent = "無法播放，請確認裝置已安裝美式英文語音。";
   }
   if (advance) {
-    // Give the browser time to show answer feedback even when muted.
-    await new Promise(resolve => setTimeout(resolve, 400));
+    if (shouldDelay) {
+      // Give the browser time to show answer feedback when muted or speech failed.
+      await new Promise(resolve => setTimeout(resolve, 400));
+    }
     if (generation === handle.current) advance();
   }
 }
