@@ -1,3 +1,4 @@
+import {masteryRatio} from "./mastery.js";
 import {openStudy, closeStudy} from "./study.js";
 import {production, defaultSheet} from "./environment.js";
 import {deviceStore, registerDevice, syncService} from "./device-sync.js";
@@ -398,7 +399,7 @@ function renderHomeReviewCard() {
     : stats.empty ? "目前沒有錯題" : "目前沒有適合推薦的錯題";
   homeReviewMeta.hidden = stats.empty;
   homeReviewMeta.textContent = stats.empty ? "" :
-    `已掌握 ${stats.mastered} / ${stats.total}（${accuracyFormat.format(stats.masteryRatio)}）`;
+    `掌握度 ${accuracyFormat.format(stats.masteryRatio)} · 鞏固中 ${stats.consolidating} · 已掌握 ${stats.mastered}`;
   renderMasteryBar(document.querySelector("#home-mastery-bar"), stats);
   homeReviewAction.textContent = activeSession ? "繼續複習" : "開始複習";
   homeReviewAction.hidden = incompatible || !activeSession && !roundCount;
@@ -424,7 +425,7 @@ function computeUnitMastery(report) {
     stat[item.category]++;
   }
   for (const stat of map.values()) {
-    stat.ratio = stat.total ? stat.mastered / stat.total : 0;
+    stat.ratio = masteryRatio(stat);
   }
   return map;
 }
@@ -438,9 +439,9 @@ function applyUnitMasteryTag(el, stat) {
   }
   el.hidden = false;
   el.className = "status-tag unit-mastery-tag" +
-    (stat.mastered === stat.total ? " is-pass" : stat.mastered > 0 ? " is-mastery" : "");
+    (stat.mastered === stat.total ? " is-pass" : stat.ratio > 0 ? " is-mastery" : "");
   el.textContent = `掌握 ${accuracyFormat.format(stat.ratio)}`;
-  el.title = `已掌握 ${numberFormat.format(stat.mastered)} / ${numberFormat.format(stat.total)} 個單字`;
+  el.title = `共 ${stat.total} 字，鞏固中 ${stat.consolidating} 字（每字計一半），已掌握 ${stat.mastered} 字`;
 }
 
 function applyUnitMasteryBadge(el, stat) {
@@ -452,9 +453,9 @@ function applyUnitMasteryBadge(el, stat) {
   }
   el.hidden = false;
   el.className = "badge " +
-    (stat.mastered === stat.total ? "badge-lv3" : stat.mastered > 0 ? "badge-lv2" : "badge-neutral");
+    (stat.mastered === stat.total ? "badge-lv3" : stat.ratio > 0 ? "badge-lv2" : "badge-neutral");
   el.textContent = `掌握 ${accuracyFormat.format(stat.ratio)}`;
-  el.title = `已掌握 ${numberFormat.format(stat.mastered)} / ${numberFormat.format(stat.total)} 個單字`;
+  el.title = `共 ${stat.total} 字，鞏固中 ${stat.consolidating} 字（每字計一半），已掌握 ${stat.mastered} 字`;
 }
 
 function updateUnitMasteryUI() {

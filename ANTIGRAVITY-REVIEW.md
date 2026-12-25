@@ -48,7 +48,7 @@ async function enter(options = smart) {
 ```
 
 - `report.items` 每個有效 wordId 一筆，包含未測驗、已熟悉、選項不足、三態待補的詞。已移除的詞只在 `missing` 保留歷史錯題，不列分母。缺少可出題方向時，顯示「不可評估」。`filterReview` 保留符合條件但不可出題的字。列表可分頁，統計用完整篩選結果，練習數用 preview.length。
-- `stats` 各欄位皆為同一份列表的統計。strengthen（待加強 Lv0–1）＋ consolidating（鞏固中 Lv2）＋ mastered（已掌握 Lv3）＝ total。untested 是待加強的子集。masteryRatio 為 mastered / total，範圍 0–1。無單字時 empty 為 true，比例為 null，顯示「尚無資料」。首頁用 home.stats，全庫用 report.stats。分類按鈕計數用相同檢視移除 category 後的 stats，列表用 subset.items。
+- `stats` 各欄位皆為同一份列表的統計。strengthen（待加強 Lv0–1）＋ consolidating（鞏固中 Lv2）＋ mastered（已掌握 Lv3）＝ total。untested 是待加強的子集。masteryRatio 為 (mastered + consolidating / 2) / total，範圍 0–1。無單字時 empty 為 true，比例為 null，顯示「尚無資料」。首頁用 home.stats，全庫用 report.stats。分類按鈕計數用相同檢視移除 category 後的 stats，列表用 subset.items。
 - `report.counts` 是事件統計（answers、correct、first、retries、unknown），不當成有效獨立樣本數。`report.pairs` 是歷史有向混淆。需要逐筆錯誤才用 `(await api.history()).filter(e => !e.isCorrect)`。只讀本還原版本，不將缺值補成首答。
 
 ## 資料型別摘要
@@ -104,7 +104,7 @@ type Summary = {firstAccuracy:number, retests:number, targets:Target[], unmaster
 - 單字 complete 表示所有詞義的雙向翻譯都能出題，assessed 表示這些方向皆能出題且各有至少三筆有效首答。stable 對應整體 Lv3。untested 表示查無測驗紀錄和歷史錯題，與單一能力尚無紀錄不同。未測單字仍須看 complete。assessment 依序區分未測、資料限制、樣本足夠或證據不足。歷史答過但缺少對應詞義時，單字可有紀錄而能力未測。
 - abilities 每個「wordId、詞性、詞義、題型」獨立列出。available=false 優先顯示「不可評估」，保留已有的歷史數字。mastery.total、errors 是該組 v2 全部嘗試與錯誤，valid 是有效首答累計，samples 是最近至多 20 筆。accuracy=null 不可顯示 0%。streak、days 計算上次有效錯誤後的連對與成功日。lastError 和 mastery.last 只看有效作答。item.last 包含其他嘗試。
 - `category` 篩整字，`level` 篩目標能力，搭配 skill 可指定方向。auto 優先兩個翻譯方向，fallback 預設 zh-en，平手時優先。拼寫用 skill=spelling。minErrors 篩歷史次數，minErrorRate 篩樣本足夠的能力，值 0–1。條件取交集。unitIds 空陣列表示不限，wordIds 空陣列表示無候選。缺少選項不跨範圍補題。學習卡不需要四個選項。
-- smart 預設 20 字，limit 為 1–200，重測上限 retries 為 0–3，預設 2。比例與補位見 [驗證報告](REVIEW-VERIFICATION.md)。components 是排序的各項加權分數，score 為總和，配額可改變順序。custom 只在條件內依分數選題。weak 沿用未標熟悉的錯題弱項與近期混淆，可用 includePairs=false 關閉配對擴充。study 只讀錯題卡。drill 限本次測驗結果傳入非空 wordIds，獨立計本輪成績，避免立即加強灌分。
+- smart 預設 20 字，limit 為 1–200，重測上限 retries 為 0–3，預設 2。比例與補位見 [驗證報告](REVIEW-VERIFICATION.md)。components 是排序的各項加權分數，score 為總和，配額可改變順序。custom 只在條件內依分數選題。weak 沿用未標熟悉的錯題弱項與近期混淆，可用 includePairs=false 關閉配對擴充。study 只讀錯題卡。drill 限本次測驗結果傳入非空 wordIds，獨立計本輪成績，答對可進 Lv2，不額外累計 Lv3 證據。
 - 舊 summarizeDue、status、statuses、ability.weakness 已退出前端契約。舊排程與 summary.targets[].due 僅供相容，不呈現日期、警示、數量或篩選。報告與選題不依賴截止日。
 
 ## 進度、錯誤與更新

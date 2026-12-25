@@ -1,7 +1,7 @@
 import {buildSession, current, nextSession, summary} from "./review-session.js";
 export {questionSource} from "./review-session.js";
 import {recordAnswer, skillKey, senseKey, independentRecall} from "./learning-record.js";
-import {masteryIndex, mastery, overall, DAY, MASTERY} from "./mastery.js";
+import {masteryIndex, mastery, overall, masteryRatio, DAY, MASTERY} from "./mastery.js";
 import {schedule} from "./review-scheduler.js";
 import {confusions} from "./confusion.js";
 import {reviewQuestions} from "./quiz.js";
@@ -17,6 +17,7 @@ const categories = Object.keys(REVIEW.shares);
 function historyIndex(events) {
   const counts = {answers: events.length, correct: 0, first: 0, retries: 0, unknown: 0};
   const states = new Map(), previous = new Map(), misses = new Map(), sessions = new Map();
+  const wordLevels = new Map();
   let lastReview;
   const groups = masteryIndex(events, (e, key) => {
     previous.set(e.wordId, e);
@@ -29,7 +30,7 @@ function historyIndex(events) {
     if (e.sessionId && !sessions.has(e.sessionId)) sessions.set(e.sessionId, sessions.size);
     if (modes.includes(e.mode)) lastReview = e;
     states.set(key, e.schedule ?? schedule(states.get(key), e));
-  });
+  }, wordLevels);
   const recentPairs = new Map();
   const pairs = confusions(events, (id, at) => {
     if (!recentPairs.has(id)) recentPairs.set(id, []);
@@ -45,7 +46,7 @@ function historyIndex(events) {
     const n = sessions.get(e.sessionId);
     if (n != null) ages.set(id, sessions.size - 1 - n);
   }
-  return {groups, states, previous, misses, counts, pairs, recentPairs, lastReview, ages};
+  return {groups, wordLevels, states, previous, misses, counts, pairs, recentPairs, lastReview, ages};
 }
 
 function wordSenses(word, preferred) {
@@ -69,7 +70,7 @@ function statistics(items) {
     stats[item.category]++;
     if (item.untested) stats.untested++;
   }
-  if (stats.total) stats.masteryRatio = stats.mastered / stats.total;
+  if (stats.total) stats.masteryRatio = masteryRatio(stats);
   return stats;
 }
 
@@ -81,7 +82,7 @@ const validMistake = m => Number.isSafeInteger(m?.missCount) && m.missCount > 0 
   Number.isFinite(Date.parse(m.lastMissedAt));
 
 function reportFor(bank, mistakes, index, now = Date.now()) {
-  const {groups, states, previous, misses, counts, pairs, recentPairs, lastReview, ages} = index;
+  const {groups, wordLevels, states, previous, misses, counts, pairs, recentPairs, lastReview, ages} = index;
   const errors = new Map(mistakes.filter(validMistake).map(m => [m.wordId, m]));
   const books = new Map(bank.units.map(u => [u.id, u.textbook]));
   const playable = reviewQuestions(bank);
@@ -105,7 +106,7 @@ function reportFor(bank, mistakes, index, now = Date.now()) {
       }
     }
     const untested = !last && !missCount;
-    const aggregate = overall(abilities);
+    const aggregate = overall(abilities, wordLevels.get(wordId));
     const assessment = untested ? "untested" : !aggregate.complete ? "unavailable" :
       aggregate.assessed ? "assessed" : "insufficient";
     items.push({word, wordId, textbook: books.get(word.unitId), mistake, missCount,

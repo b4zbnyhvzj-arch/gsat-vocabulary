@@ -8,11 +8,14 @@ export const spaced = (ms, prior) => prior == null ||
 // Engineering defaults, not a calibrated probability of retention.
 export const MASTERY = Object.freeze({
   window: 20, minAssessment: 3,
-  consolidate: Object.freeze({count: 3, days: 2, accuracy: .80, streak: 2}),
   master: Object.freeze({count: 5, days: 4, accuracy: .85, streak: 5}),
   frequentErrors: 3, extraDays: 1, recoveryDays: 3,
   lapseWindow: 3, repeatedErrors: 2, consecutiveErrors: 3,
 });
+
+export function masteryRatio({total, mastered, consolidating}) {
+  return total ? (mastered + consolidating / 2) / total : null;
+}
 
 function advance(g, e) {
   const p = MASTERY, at = Date.parse(e.at);
@@ -41,21 +44,24 @@ function advance(g, e) {
   const rate = (g.recent.length - g.recentErrors) / g.recent.length;
   const meets = (rule, extra = 0) => g.valid >= rule.count && g.days >= rule.days + extra &&
     g.streak >= rule.streak && rate >= rule.accuracy;
-  g.level = Math.max(1, g.level);
-  if (meets(p.consolidate)) g.level = Math.max(2, g.level);
+  g.level = Math.max(2, g.level);
   if (meets(p.master, g.recentErrors >= p.frequentErrors ? p.extraDays : 0) &&
       (g.lastError === null || at - g.lastError >= p.recoveryDays * DAY)) g.level = 3;
 }
 
 // Replay in commit order. The first encounter consumes the session slot even
-// when hinted. No reads of the wall clock and no synthesized legacy evidence.
-export function masteryIndex(events, observe) {
+// when hinted. Legacy rows can affect the word label but never supply independent evidence.
+export function masteryIndex(events, observe, words) {
   const groups = new Map(), sessions = new Map();
   for (const e of events) {
     // Share the stable composite key with the schedule index on full replay.
     const key = e.version === 2 ? skillKey(e) : null;
     observe?.(e, key);
-    if (key === null || e.first == null || e.skill === "cloze") continue;
+    if (key === null) {
+      if (e.version === 1 && e.skill && e.isCorrect && !e.hinted) words?.set(e.wordId, 2);
+      continue;
+    }
+    if (e.first == null) continue;
     if (!groups.has(key)) groups.set(key, {total: 0, errors: 0, lastError: null, recent: [],
       valid: 0, recentErrors: 0, level: 0, days: 0, streak: 0, failures: 0, lastDay: null});
     const group = groups.get(key);
@@ -64,9 +70,23 @@ export function masteryIndex(events, observe) {
     if (typeof e.sessionId !== "string" || !e.sessionId.trim()) continue;
     if (!sessions.has(e.wordId)) sessions.set(e.wordId, new Set());
     const seen = sessions.get(e.wordId);
-    if (seen.has(e.sessionId)) continue;
+    const independent = !seen.has(e.sessionId) && independentRecall(e);
     seen.add(e.sessionId);
-    if (independentRecall(e)) advance(group, e);
+    if (independent) {
+      const before = group.level;
+      if (e.skill !== "cloze") advance(group, e);
+      // Keep demotion windows separate by sense and direction. Only a real
+      // downgrade may undo consolidation earned by a previous answer.
+      if (e.isCorrect) words?.set(e.wordId, 2);
+      else if (group.level < before && group.level < words?.get(e.wordId)) {
+        words.set(e.wordId, group.level);
+      }
+    } else if (e.isCorrect && e.hinted === false && (e.mode === "drill" ||
+        (!e.first && e.attempt > 0 && ["smart","weak","custom"].includes(e.mode)))) {
+      // Correcting a mistake earns Lv2, never spaced evidence toward Lv3.
+      words?.set(e.wordId, 2);
+      group.level = Math.max(2, group.level);
+    }
   }
   return groups;
 }
@@ -80,11 +100,11 @@ export function mastery(group) {
     recentErrors, last: recent.at(-1) ?? null};
 }
 
-export function overall(abilities) {
+export function overall(abilities, wordLevel = 0) {
   const core = abilities.filter(a => a.skill !== "spelling");
   const complete = core.length > 0 && core.every(a => a.available);
   const allAt = level => complete && core.every(a => a.mastery.level >= level);
-  const level = allAt(3) ? 3 : allAt(2) ? 2 : core.some(a => a.mastery.level > 0) ? 1 : 0;
+  const level = allAt(3) ? 3 : wordLevel;
   return {level, category: level === 3 ? "mastered" : level === 2 ? "consolidating" : "strengthen",
     complete, assessed: complete && core.every(a => a.mastery.assessed), stable: level === 3};
 }

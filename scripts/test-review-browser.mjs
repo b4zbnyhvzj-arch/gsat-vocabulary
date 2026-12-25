@@ -107,7 +107,9 @@ async function exercise() {
   }
   delete win.speechSynthesis;
   click("#auto-speech");
-  click("#leave-quiz"); click("#review-tab");
+  click("#leave-quiz");
+  await wait(()=>$(".unit-mastery-tag")?.textContent==="掌握 20%","two correct answers earn half credit each");
+  click("#review-tab");
   await wait(()=>!$("#start-review-quiz").disabled,"review");
   check($("#review-list").children.length===mistakes().length,"default mistakes");
   click('[data-history="all"]');
@@ -115,13 +117,14 @@ async function exercise() {
   check(!/到期|逾期|複習期限/.test(frame.contentDocument.body.textContent),"deadline labels");
   change("#review-category","mastered");
   check($("#start-review-quiz").disabled && !$("#review-list").children.length,"empty category");
-  check($("#review-strengthen-count").textContent==="5","category filter preserves sibling counts");
+  check($("#review-strengthen-count").textContent==="3","category filter preserves sibling counts");
   change("#review-category","strengthen");
   change("#review-history","untested");
   const report=await engine.query(bank);
   check($("#review-list").children.length===report.stats.untested,"cross-tab invalidation");
   check(!$("#review-list").textContent.includes("0%") && !$("#review-list").textContent.includes("錯 "),
     "untested became mistakes");
+  change("#review-category","");
   change("#review-history","mistakes");
   check($("#review-list").children.length===mistakes().length,"mistakes only");
   change("#review-history","all");
@@ -149,6 +152,8 @@ async function exercise() {
     await wait(()=>$("#quiz-screen").hidden || $("#question-count").textContent.startsWith((s.index+2)+" /"),"advance");
   }
   check($("#result-unit").textContent.includes("重測 1"),"summary "+$("#result-unit").textContent+" "+JSON.stringify((await engine.resume()).answers.map(e=>[e.attempt,e.isCorrect])));
+  const corrected=await engine.query(bank);
+  check(corrected.items.filter(item=>item.everWrong).every(item=>item.level===2),"review corrections earn Lv2");
   click("#review-tab");
   await wait(()=>!$("#start-review-quiz").disabled,"study");
   click("#start-review-quiz");
