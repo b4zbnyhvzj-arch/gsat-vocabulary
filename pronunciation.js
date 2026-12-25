@@ -1,28 +1,30 @@
 const auto = document.querySelector("#auto-speech");
 const status = document.querySelector("#speech-status");
-let generation=0, abort, last;
+let generation=0, abort;
+let autoEnabled = true;
 try {
-  auto.checked=localStorage.getItem("gsat:auto")!=="false";
+  autoEnabled = localStorage.getItem("gsat:auto") !== "false";
 } catch {}
-const mute=document.querySelector("#quick-mute");
-mute.checked=!auto.checked;
-mute.onchange=()=>{
-  auto.checked=!mute.checked;
-  auto.onchange();
+const syncAutoButton = () => {
+  auto?.setAttribute?.("aria-pressed", String(autoEnabled));
 };
-auto.onchange=()=>{
-  mute.checked=!auto.checked;
-  try {
-    localStorage.setItem("gsat:auto",String(auto.checked));
-  } catch {}
-  if (!auto.checked && last) play(...last);
-};
+syncAutoButton();
+if (auto) {
+  auto.onclick = () => {
+    autoEnabled = !autoEnabled;
+    syncAutoButton();
+    try {
+      localStorage.setItem("gsat:auto", String(autoEnabled));
+    } catch {}
+    // Mute the current utterance without invalidating an in-flight answer.
+    if (!autoEnabled) abort?.("muted");
+  };
+}
 
 export function stopSpeech() {
   generation++;
   abort?.();
   status.textContent="";
-  last=null;
 }
 
 export async function readEnglish(text, slow, report) {
@@ -51,11 +53,13 @@ function speak(word, rate) {
       clearTimeout(timer);
       clearInterval(monitor);
       abort=null;
-      if (!ok) { try { globalThis.speechSynthesis?.cancel(); } catch {} }
+      if (ok !== true) { try { globalThis.speechSynthesis?.cancel(); } catch {} }
       resolve(ok);
     };
     let timer=setTimeout(()=>done(false),rate ? Math.max(10000, word.length * 180 / rate) : 7500);
-    abort=()=>done(false);
+    abort=(reason=false)=>{
+      if (!rate || reason !== "muted") done(reason);
+    };
     try {
       if (!globalThis.speechSynthesis || !globalThis.SpeechSynthesisUtterance) return done(false);
       const voices = speechSynthesis.getVoices();
@@ -69,6 +73,7 @@ function speak(word, rate) {
       player.onerror=()=>done(false);
       if (!rate) {
         // Quiz speech can finish without an end event. Never infer success from idle alone.
+        let observedSpeaking=false, quietTicks=0, startupTicks=0;
         const markStarted=()=>{
           if (finished || started) return;
           started=true;
@@ -79,10 +84,26 @@ function speak(word, rate) {
             try { speechSynthesis.cancel(); } catch {}
           }, Math.max(1800, word.length * 150 + 600));
         };
-        player.onstart=markStarted;
+        player.onstart=()=>{
+          observedSpeaking ||= speechSynthesis.speaking;
+          markStarted();
+        };
         monitor=setInterval(()=>{
-          if (speechSynthesis.speaking) markStarted();
-          else if (started && !speechSynthesis.pending && !speechSynthesis.paused) done(true);
+          const {speaking, pending, paused} = speechSynthesis;
+          if (speaking) {
+            observedSpeaking=true;
+            quietTicks=0;
+            markStarted();
+          } else if (!started) {
+            // Give queued voices the full startup window.
+            startupTicks = pending || paused ? 0 : startupTicks + 1;
+            if (startupTicks >= 24) done(false);
+          } else if (paused) {
+            quietTicks=0;
+          } else if (!pending || (observedSpeaking && ++quietTicks >= 2)) {
+            // Some engines keep pending set after speaking has gone idle.
+            done(true);
+          }
         },50);
       }
       speechSynthesis.speak(player);
@@ -94,26 +115,26 @@ try { globalThis.speechSynthesis?.getVoices(); } catch {}
 export function startSpeech(text, force=false) {
   stopSpeech();
   const current = generation;
-  last = [text, null];
-  const speaking = Boolean((force || auto.checked) && text);
+  const speaking = Boolean((force || autoEnabled) && text);
   const promise = speaking ? speak(text) : Promise.resolve(true);
   return { text, current, speaking, promise };
 }
 
 export async function finishSpeech(handle, advance) {
   if (!handle || handle.current !== generation) return;
-  last = [handle.text, advance];
+  const feedbackAt = Date.now();
   let shouldDelay = true;
   if (handle.speaking) {
     const ok = await handle.promise;
     if (handle.current !== generation) return;
-    if (ok) shouldDelay = false;
-    else status.textContent = "無法播放，請確認裝置已安裝美式英文語音。";
+    if (ok === true) shouldDelay = false;
+    else if (ok === false) status.textContent = "無法播放，請確認裝置已安裝美式英文語音。";
   }
   if (advance) {
     if (shouldDelay) {
       // Give the browser time to show answer feedback when muted or speech failed.
-      await new Promise(resolve => setTimeout(resolve, 400));
+      const remaining = 400 - Math.max(0, Date.now() - feedbackAt);
+      if (remaining > 0) await new Promise(resolve => setTimeout(resolve, remaining));
     }
     if (generation === handle.current) advance();
   }

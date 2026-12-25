@@ -16,7 +16,7 @@ async function setup(t) {
     delete globalThis.SpeechSynthesisUtterance;
     delete globalThis.speechSynthesis;
   });
-  t.mock.timers.enable({apis:["setTimeout","setInterval"]});
+  t.mock.timers.enable({apis:["Date","setTimeout","setInterval"]});
   const {play, stopSpeech, startSpeech, finishSpeech} = await import("../pronunciation.js?" + encodeURIComponent(t.name));
   const tick = async ms => { t.mock.timers.tick(ms); await Promise.resolve(); };
   return {play, stopSpeech, startSpeech, finishSpeech, synth, tick, status:controls["#speech-status"]};
@@ -98,4 +98,76 @@ test("speech may finish while the quiz answer is still saving and advances immed
   await result;
   assert.equal(advances, 1);
   assert.equal(status.textContent, "");
+});
+
+test("a missing speech start cannot stall a correct answer for seconds", async t => {
+  const {play, synth, tick, status} = await setup(t);
+  let advances = 0;
+  const result = play("apple", () => advances++);
+  await tick(1200);
+  assert.equal(advances, 1);
+  assert.match(status.textContent, /無法播放/);
+  synth.player.onend();
+  await tick(8000);
+  await result;
+  assert.equal(advances, 1);
+});
+
+test("late speech failure does not restart the visible feedback delay", async t => {
+  const {play, synth, tick} = await setup(t);
+  let advances = 0;
+  const result = play("apple", () => advances++);
+  synth.speaking = true;
+  synth.player.onstart();
+  await tick(600);
+  synth.player.onerror();
+  await tick(0);
+  assert.equal(advances, 1);
+  await result;
+});
+
+test("muting while the answer saves preserves the pending advance", async t => {
+  const {startSpeech, finishSpeech, synth, tick, status} = await setup(t);
+  let advances = 0;
+  const handle = startSpeech("apple");
+  document.querySelector("#auto-speech").onclick();
+  await tick(500);
+  assert.equal(advances, 0);
+  const result = finishSpeech(handle, () => advances++);
+  await tick(0);
+  await tick(400);
+  assert.equal(advances, 1);
+  synth.player.onend();
+  await result;
+  assert.equal(status.textContent, "");
+  assert.equal(advances, 1);
+});
+
+test("a stale pending flag after audible speech stops costs at most 100ms", async t => {
+  const {play, synth, tick} = await setup(t);
+  let advances = 0;
+  const result = play("apple", () => advances++);
+  synth.speaking = true;
+  await tick(600);
+  synth.pending = true;
+  synth.speaking = false;
+  await tick(50);
+  assert.equal(advances, 0);
+  await tick(50);
+  assert.equal(advances, 1);
+  synth.player.onend();
+  await result;
+  assert.equal(advances, 1);
+});
+
+test("end event advances immediately even with stale engine flags", async t => {
+  const {play, synth, tick} = await setup(t);
+  let advances = 0;
+  const result = play("apple", () => advances++);
+  synth.speaking = synth.pending = true;
+  await tick(600);
+  synth.player.onend();
+  await tick(0);
+  assert.equal(advances, 1);
+  await result;
 });

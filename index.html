@@ -126,10 +126,6 @@
                 <input id="mix-limit-custom" type="number" min="1" inputmode="numeric" placeholder="題數" aria-label="自訂抽題數" hidden>
               </div>
             </div>
-            <label class="switch-row">
-              <span>靜音快答（答對立即換題）</span>
-              <input type="checkbox" id="quick-mute" class="ios-switch">
-            </label>
             <button id="mix-start" type="button" class="btn btn-primary btn-block" disabled>開始測驗</button>
             <p id="mix-error" class="form-error" role="alert" hidden></p>
           </div>
@@ -388,7 +384,7 @@
             </svg>
             <span>遮蔽中文</span>
           </button>
-          <button id="study-auto" type="button" class="learn-toggle-btn" aria-pressed="false">
+          <button id="study-auto" type="button" class="learn-toggle-btn" aria-pressed="true">
             <svg viewBox="0 0 24 24" aria-hidden="true">
               <path d="M11 5L6 9H2v6h4l5 4V5z"></path>
               <path d="M15.5 8.5a5 5 0 0 1 0 7"></path>
@@ -500,10 +496,13 @@
         <div id="quiz-options" class="quiz-options" role="group" aria-labelledby="question-meaning"></div>
 
         <div class="speech-bar">
-          <label class="speech-toggle">
-            <input type="checkbox" id="auto-speech" checked>
+          <button id="auto-speech" type="button" class="learn-toggle-btn" aria-pressed="true">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M11 5L6 9H2v6h4l5 4V5z"></path>
+              <path d="M15.5 8.5a5 5 0 0 1 0 7"></path>
+            </svg>
             <span>自動發音</span>
-          </label>
+          </button>
           <small id="speech-status" class="speech-status" role="status"></small>
           <button id="end-review-quiz" type="button" class="text-btn text-btn-danger quiz-end-review" hidden>提前結束複習</button>
         </div>

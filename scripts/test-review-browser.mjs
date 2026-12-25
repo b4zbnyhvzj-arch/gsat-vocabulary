@@ -80,6 +80,33 @@ async function exercise() {
   await wait(()=>!$("#next-question").hidden,"wrong");
   check((await historyRows()).length===2 && $(".quiz-option-translation"),"double click/translation");
   check(JSON.parse(localStorage[studyKey]).quizResults[0].totalQuestions===1,"per answer");
+  // Exercise the real answer/IndexedDB/UI path with controlled speech events.
+  click("#next-question");
+  const win=frame.contentWindow;
+  let utterance;
+  const voice={getVoices:()=>[],cancel(){},speak(u){utterance=u;this.speaking=true;u.onstart();}};
+  Object.defineProperty(win,"speechSynthesis",{configurable:true,value:voice});
+  click("#auto-speech");
+  const timings=[];
+  for (const i of [2,3]) {
+    const target=bank.words.find(w=>w.chineseMeanings[0]===$("#question-meaning").textContent);
+    utterance=null;
+    [...frame.contentDocument.querySelectorAll(".quiz-option")].find(o=>o.textContent.includes(target.english)).click();
+    check(utterance?.text===target.english,"speech must start during click");
+    await wait(()=>$(".quiz-option.is-correct"),"answer saved");
+    check($("#question-count").textContent.startsWith(i+" /"),"advanced before speech ended");
+    const end=performance.now();
+    voice.speaking=false;
+    if(i===2) utterance.onend();
+    else voice.pending=true;
+    await wait(()=>$("#question-count").textContent.startsWith((i+1)+" /"),"speech advance");
+    const elapsed=performance.now()-end;
+    timings.push(Math.round(elapsed));
+    check(elapsed < (i===2 ? 150 : 250),"delayed speech advance "+elapsed);
+    utterance.onend();
+  }
+  delete win.speechSynthesis;
+  click("#auto-speech");
   click("#leave-quiz"); click("#review-tab");
   await wait(()=>!$("#start-review-quiz").disabled,"review");
   check($("#review-list").children.length===mistakes().length,"default mistakes");
@@ -201,6 +228,7 @@ async function exercise() {
   click("#start-review-quiz");
   await wait(()=>!$("#quiz-screen").hidden,"offline weak mode");
   check($("#quiz-title").textContent.includes("弱點特訓"),"weak title");
+  return timings.join(",");
 }
 
 const profile=mkdtempSync(join(tmpdir(),"gsat-browser-"));
@@ -211,10 +239,10 @@ const server=createServer((req,res)=>{
   const url=new URL(req.url,"http://localhost");
   if(url.pathname==="/test"){
     res.setHeader("Content-Type","text/html; charset=utf-8");
-    return res.end('<body><script type="module">('+exercise.toString()+')().then(()=>fetch("/pass"),e=>fetch("/error?m="+encodeURIComponent(e.stack)))</script>');
+    return res.end('<body><script type="module">('+exercise.toString()+')().then(t=>fetch("/pass?ms="+t),e=>fetch("/error?m="+encodeURIComponent(e.stack)))</script>');
   }
   if(url.pathname==="/pass" || url.pathname==="/error"){
-    res.end(); return url.pathname==="/pass"?done.resolve():done.reject(Error(url.searchParams.get("m")));
+    res.end(); return url.pathname==="/pass"?done.resolve(url.searchParams.get("ms")):done.reject(Error(url.searchParams.get("m")));
   }
   if(url.pathname==="/offline"){offline=true;res.end();return;}
   if(offline){res.writeHead(503).end();return;}
@@ -234,7 +262,7 @@ const chrome=spawn(process.env.CHROME??"/Applications/Google Chrome.app/Contents
     "http://127.0.0.1:"+server.address().port+"/test"],{stdio:"ignore"});
 chrome.on("error",done.reject);
 const timeout=setTimeout(()=>done.reject(Error("Browser timeout")),30000);
-try {await done.promise; console.log("PASS Chrome upgrade, mastery filters, cross-tab refresh, review, reload, spelling, recovery, concurrency, restore, SW offline weak mode");}
+try {console.log("Chrome simulated speech to next question (end, stale pending) ms:", await done.promise); console.log("PASS Chrome upgrade, mastery filters, cross-tab refresh, review, reload, spelling, recovery, concurrency, restore, SW offline weak mode");}
 finally {
   clearTimeout(timeout);server.close();server.closeAllConnections();
   if(chrome.pid && chrome.exitCode===null){chrome.kill();await once(chrome,"exit");}
