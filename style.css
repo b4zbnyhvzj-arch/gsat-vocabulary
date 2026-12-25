@@ -86,6 +86,7 @@ html, body {
   margin: 0;
   background: var(--bg-grouped);
   color: var(--label-primary);
+  -webkit-tap-highlight-color: transparent;
 }
 
 body {
@@ -104,6 +105,8 @@ button, input, select, textarea { font: inherit; color: inherit; }
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
+
+[tabindex="-1"]:focus { outline: none; }
 
 .visually-hidden {
   position: absolute;
@@ -196,7 +199,10 @@ body.is-selecting .shell {
   font-size: 1.0625rem;
   font-weight: 400;
   cursor: pointer;
+  transition: opacity 120ms ease;
 }
+
+.nav-back:active { opacity: 0.55; }
 
 .nav-back svg {
   width: 1.375rem;
@@ -528,6 +534,7 @@ body.is-selecting .unit-check-wrap { display: grid; }
   color: inherit;
   text-align: start;
   cursor: pointer;
+  transition: background-color 120ms ease;
 }
 
 body.is-selecting .unit-row { padding-left: 0.25rem; }
@@ -1612,6 +1619,7 @@ body.is-focus-mode .tab-bar { display: none; }
   background: var(--accent-tint);
   color: var(--accent);
   font-weight: 600;
+  transition: opacity 120ms ease;
 }
 
 .btn-tinted:active { opacity: 0.78; }

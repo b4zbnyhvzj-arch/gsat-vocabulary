@@ -274,16 +274,16 @@ function showUnitDetail() {
   quizError.textContent = message;
   showScreen(detail);
   window.scrollTo(0, 0);
-  detailTitle.focus();
+  detailTitle.focus({ preventScroll: true });
 }
 
 function showHome() {
   if (reviewTab.disabled || !confirmLeaveRound() || !confirmLeaveEditor()) return;
-  showScreen(home);
   if (activeBank) renderHome(activeBank.units, activeBank.words);
+  showScreen(home);
   const row = Array.from(document.querySelectorAll("#unit-groups .unit-row"))
     .find(button => button.dataset.unitId === selectedUnitId);
-  (row ?? unitsTab).focus();
+  (row ?? unitsTab).focus({ preventScroll: true });
   selectedUnitId = null;
 }
 
@@ -295,7 +295,7 @@ function showSettings() {
   }
   showScreen(settingsScreen);
   window.scrollTo(0, 0);
-  document.querySelector("#settings-title").focus();
+  document.querySelector("#settings-title").focus({ preventScroll: true });
 }
 
 function renderSettingsUnits() {

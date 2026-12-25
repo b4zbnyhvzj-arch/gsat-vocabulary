@@ -683,7 +683,7 @@ export async function openStudy({words, title, aliases, settings, storage, revis
   onEnter?.();
   window.scrollTo(0, 0);
   render();
-  el("title").focus();
+  el("title").focus({preventScroll: true});
 
   const [extra, advanced] = await Promise.all(["study-content", "advanced-examples"]
     .map(name => loadData("./data/" + name + ".json").catch(() => null)));
