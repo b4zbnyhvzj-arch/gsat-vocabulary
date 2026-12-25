@@ -229,3 +229,25 @@ test("a completed summary does not change when another quiz adds evidence",async
   history.push(...events(8).map(e=>({...e,skill:"spelling"})));
   assert.deepEqual(await api.finish(session.id),before);
 });
+
+test("selectReview supports filtering multiple units via unitIds",()=>{
+  const bank={
+    schemaVersion:1,
+    units:[{id:"u0",name:"U0",textbook:"B"},{id:"u1",name:"U1",textbook:"B"},{id:"u2",name:"U2",textbook:"B"}],
+    words:[
+      {id:"w0",unitId:"u0",english:"apple",partOfSpeech:"n.",chineseMeanings:["蘋果"],source:{material:"t",page:"1"},verificationStatus:"verified"},
+      {id:"w1",unitId:"u1",english:"banana",partOfSpeech:"n.",chineseMeanings:["香蕉"],source:{material:"t",page:"2"},verificationStatus:"verified"},
+      {id:"w2",unitId:"u2",english:"cherry",partOfSpeech:"n.",chineseMeanings:["櫻桃"],source:{material:"t",page:"3"},verificationStatus:"verified"},
+    ],
+    quizSettings:{wordSettings:{},excludedPairs:[]},
+  };
+  const report=analyze(bank,[
+    {wordId:"w0",unitId:"u0",missCount:2,lastMissedAt:new Date(now).toISOString(),familiar:false},
+    {wordId:"w1",unitId:"u1",missCount:2,lastMissedAt:new Date(now).toISOString(),familiar:false},
+    {wordId:"w2",unitId:"u2",missCount:2,lastMissedAt:new Date(now).toISOString(),familiar:false},
+  ],[],now);
+  const picks=selectReview(report,{mode:"smart",unitIds:["u0","u2"]});
+  assert.deepEqual(picks.map(p=>p.wordId).sort(),["w0","w2"]);
+  assert.equal(selectReview(report,{mode:"smart",unitIds:[]}).length,3);
+  assert.throws(()=>selectReview(report,{mode:"smart",unitIds:"u0"}));
+});

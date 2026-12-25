@@ -73,17 +73,19 @@ export function analyze(bank, mistakes, events, now = Date.now()) {
   return {items, pairs, counts, cooldown, missing: [...errors.values()]};
 }
 
-export function selectReview(report, {mode = "smart", skill = "auto", unitId, textbook,
+export function selectReview(report, {mode = "smart", skill = "auto", unitId, unitIds, textbook,
   level, minErrors = 0, minErrorRate = 0, status, limit = 20, includePairs = true, fallback = "zh-en"} = {}) {
   if (!modes.includes(mode) || ![...types, "auto"].includes(skill) || !types.includes(fallback) ||
       !Number.isFinite(minErrorRate) || minErrorRate < 0 || minErrorRate > 1 ||
       level != null && ![0,1,2,3].includes(level) || status && !Object.hasOwn(rank,status) ||
+      unitIds != null && !Array.isArray(unitIds) ||
       !Number.isInteger(limit) || limit < 1 || limit > 200 || !Number.isInteger(minErrors) || minErrors < 0)
     throw Error("請檢查複習條件，題數範圍為 1–200。");
+  const unitFilter = unitIds?.length ? new Set(unitIds) : unitId ? new Set([unitId]) : null;
   const selected = [];
   for (const item of report.items) {
     const {word, mistake, abilities, pairCount} = item;
-    if ((unitId && word.unitId !== unitId) || (textbook && textbook !== item.textbook) ||
+    if ((unitFilter && !unitFilter.has(word.unitId)) || (textbook && textbook !== item.textbook) ||
         (mistake?.missCount ?? 0) < minErrors) continue;
     const pending = mistake && !mistake.familiar;
     if (mode === "study" && !mistake) continue;

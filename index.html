@@ -524,7 +524,7 @@
         <div class="page-head">
           <h1 id="review-title" class="page-title" tabindex="-1">錯題本</h1>
           <p id="review-summary-line" class="section-subtitle">
-            待複習 <strong id="review-pending-count">0</strong> · 已熟悉 <strong id="review-familiar-count">0</strong>
+            共 <strong id="review-tracked-count">0</strong> 筆錯題
           </p>
         </div>
 
@@ -576,6 +576,24 @@
               </fieldset>
             </div>
 
+            <details id="review-units-picker" class="review-disclosure review-units-picker">
+              <summary class="review-disclosure-summary">
+                <span class="review-disclosure-label">選擇單元</span>
+                <span id="review-units-hint" class="review-disclosure-hint">全部單元</span>
+                <svg class="row-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18l6-6-6-6"></path></svg>
+              </summary>
+              <div class="review-units-body">
+                <div class="review-units-toolbar">
+                  <span id="review-units-selected" class="review-units-selected">未勾選時包含全部單元</span>
+                  <div class="review-units-actions">
+                    <button id="review-units-all" type="button" class="text-btn">全選</button>
+                    <button id="review-units-clear" type="button" class="text-btn" disabled>清除</button>
+                  </div>
+                </div>
+                <div id="review-units-list" class="review-units-list" role="group" aria-label="選擇單元"></div>
+              </div>
+            </details>
+
             <details id="review-options" class="review-disclosure">
               <summary class="review-disclosure-summary">
                 <span class="review-disclosure-label">複習條件與題數</span>
@@ -589,12 +607,6 @@
                     <option value="auto">自動選擇弱項</option>
                     <option value="direction">依上方測驗方向</option>
                     <option value="spelling">拼寫</option>
-                  </select>
-                </label>
-                <label class="field-row">
-                  <span class="field-label">篩選單元</span>
-                  <select id="review-unit" aria-label="篩選單元">
-                    <option value="">全部單元</option>
                   </select>
                 </label>
                 <label class="field-row">
@@ -643,7 +655,7 @@
             </details>
 
             <button id="start-review-quiz" class="btn btn-primary btn-lg btn-block" type="button"
-              aria-describedby="review-quiz-count review-quiz-note" disabled>開始複習</button>
+              aria-describedby="review-quiz-count review-quiz-note" disabled>開始智慧複習</button>
             <p id="review-quiz-count" class="footnote review-quiz-count"></p>
             <p id="review-quiz-note" class="inline-alert" role="status" hidden></p>
             <p id="review-quiz-error" class="inline-alert is-error" role="alert" hidden></p>
@@ -654,14 +666,8 @@
             <ul id="review-confusions-list" class="group-list review-confusions-list" role="list"></ul>
           </section>
 
-          <div class="review-list-section">
-            <fieldset id="review-status" class="segmented" data-active="0">
-              <legend class="visually-hidden">熟悉狀態</legend>
-              <span class="segmented-thumb" aria-hidden="true"></span>
-              <label><input type="radio" name="review-status" value="pending" checked><span>待複習</span></label>
-              <label><input type="radio" name="review-status" value="familiar"><span>已熟悉</span></label>
-            </fieldset>
-
+          <div class="group-section review-list-section">
+            <p class="group-header">錯題列表</p>
             <p id="review-empty" class="empty-inline" role="status" hidden></p>
             <ul id="review-list" class="group-list review-list" role="list"></ul>
           </div>

@@ -58,8 +58,11 @@ const accuracyFormat = new Intl.NumberFormat("zh-TW", { style: "percent", maximu
 const dateFormat = new Intl.DateTimeFormat("zh-TW", { year: "numeric", month: "2-digit", day: "2-digit" });
 
 const reviewContent = document.querySelector("#review-content");
-const reviewUnit = document.querySelector("#review-unit");
-const reviewStatus = document.querySelector("#review-status");
+const reviewUnitsList = document.querySelector("#review-units-list");
+const reviewUnitsHint = document.querySelector("#review-units-hint");
+const reviewUnitsSelected = document.querySelector("#review-units-selected");
+const reviewUnitsAll = document.querySelector("#review-units-all");
+const reviewUnitsClear = document.querySelector("#review-units-clear");
 const reviewList = document.querySelector("#review-list");
 const reviewEmpty = document.querySelector("#review-empty");
 const reviewStart = document.querySelector("#start-review-quiz");
@@ -108,6 +111,7 @@ const wordsById = new Map();
 const unitQuizErrors = new Map();
 const writeWarnings = new Map();
 const selectedUnits = new Set();
+const selectedReviewUnits = new Set();
 
 let activeBank = null;
 let studyCache = { mistakes: [], quizResults: [] };
@@ -1006,6 +1010,7 @@ function createReviewRow(record) {
   const word = entry?.unitId === record.unitId ? entry : null;
   const reportItem = reviewReport?.itemByWordId?.get(record.wordId);
   const ability = pickDisplayAbility(reportItem);
+  const isMastered = ability?.mastery?.level === 3;
 
   const item = document.createElement("li");
   item.className = "review-card";
@@ -1024,7 +1029,7 @@ function createReviewRow(record) {
     titleRow.append(createMasteryBadge(ability.mastery.level));
   }
   const countBadge = document.createElement("span");
-  countBadge.className = record.familiar ? "badge badge-neutral" : "badge badge-miss";
+  countBadge.className = isMastered ? "badge badge-neutral" : "badge badge-miss";
   countBadge.textContent = `錯 ${numberFormat.format(record.missCount)} 次`;
   titleRow.append(countBadge);
 
@@ -1082,29 +1087,7 @@ function createReviewRow(record) {
     main.append(compare);
   }
 
-  const actionWrap = document.createElement("div");
-  actionWrap.className = "review-card-action";
-  if (record.familiar) {
-    const badge = document.createElement("span");
-    badge.className = "badge badge-pass";
-    badge.append(checkIcon(), document.createTextNode("已熟悉"));
-    actionWrap.append(badge);
-  } else {
-    const mark = document.createElement("button");
-    mark.type = "button";
-    mark.className = "review-mark-btn";
-    mark.textContent = "已熟悉";
-    mark.setAttribute("aria-label", `標記 ${word?.english ?? record.wordId} 為已熟悉`);
-    mark.addEventListener("click", async () => {
-      if (await storeChange("熟悉狀態未儲存。", storage => storage.markFamiliar(record.wordId))) {
-        if (!reviewScreen.hidden) await renderReview();
-        if (!reviewScreen.hidden) reviewStatus.querySelector(":checked")?.focus();
-      }
-    });
-    actionWrap.append(mark);
-  }
-
-  item.append(main, actionWrap);
+  item.append(main);
   return item;
 }
 
@@ -1116,6 +1099,96 @@ const reviewModeDesc = document.querySelector("#review-mode-desc");
 const reviewDirectionWrap = document.querySelector("#review-direction-wrap");
 const reviewOptionsHint = document.querySelector("#review-options-hint");
 const reviewModeButtons = [...document.querySelectorAll(".review-mode-btn")];
+
+function syncReviewUnitsUI() {
+  const total = activeBank?.units?.length ?? 0;
+  const count = selectedReviewUnits.size;
+  if (reviewUnitsHint) {
+    if (count === 0) reviewUnitsHint.textContent = "全部單元";
+    else if (count === 1) {
+      const [onlyId] = selectedReviewUnits;
+      reviewUnitsHint.textContent = unitNames.get(onlyId) ?? "已選 1 個單元";
+    } else {
+      reviewUnitsHint.textContent = `已選 ${numberFormat.format(count)} 個單元`;
+    }
+  }
+  if (reviewUnitsSelected) {
+    reviewUnitsSelected.textContent = count
+      ? `已選 ${numberFormat.format(count)} / ${numberFormat.format(total)} 個單元`
+      : "未勾選時包含全部單元";
+  }
+  if (reviewUnitsAll) reviewUnitsAll.disabled = total === 0 || count === total;
+  if (reviewUnitsClear) reviewUnitsClear.disabled = count === 0;
+}
+
+function renderReviewUnitsPicker() {
+  if (!reviewUnitsList || !activeBank) return;
+  const mistakeCounts = new Map();
+  for (const record of studyCache.mistakes) {
+    mistakeCounts.set(record.unitId, (mistakeCounts.get(record.unitId) ?? 0) + 1);
+  }
+  const rows = activeBank.units.map(unit => {
+    const label = document.createElement("label");
+    label.className = "review-unit-option";
+    const checked = selectedReviewUnits.has(unit.id);
+    label.classList.toggle("is-checked", checked);
+
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.value = unit.id;
+    input.checked = checked;
+    input.addEventListener("change", () => {
+      if (input.checked) selectedReviewUnits.add(unit.id);
+      else selectedReviewUnits.delete(unit.id);
+      label.classList.toggle("is-checked", input.checked);
+      syncReviewUnitsUI();
+      if (reviewLoaded && reviewReport) renderReviewFromCache();
+      else renderReview();
+    });
+
+    const name = document.createElement("span");
+    name.className = "review-unit-name";
+    name.textContent = unit.name;
+
+    label.append(input, name);
+    const missCount = mistakeCounts.get(unit.id) ?? 0;
+    if (missCount > 0) {
+      const badge = document.createElement("span");
+      badge.className = "review-unit-count";
+      badge.textContent = `${numberFormat.format(missCount)} 錯題`;
+      label.append(badge);
+    }
+    return label;
+  });
+  if (!rows.length) {
+    const empty = document.createElement("p");
+    empty.className = "empty-inline-row";
+    empty.textContent = "目前尚無單元。";
+    reviewUnitsList.replaceChildren(empty);
+  } else {
+    reviewUnitsList.replaceChildren(...rows);
+  }
+  syncReviewUnitsUI();
+}
+
+function setAllReviewUnits(checked) {
+  selectedReviewUnits.clear();
+  if (checked && activeBank) {
+    for (const unit of activeBank.units) selectedReviewUnits.add(unit.id);
+  }
+  if (reviewUnitsList) {
+    for (const input of reviewUnitsList.querySelectorAll('input[type="checkbox"]')) {
+      input.checked = checked;
+      input.closest(".review-unit-option")?.classList.toggle("is-checked", checked);
+    }
+  }
+  syncReviewUnitsUI();
+  if (reviewLoaded && reviewReport) renderReviewFromCache();
+  else renderReview();
+}
+
+reviewUnitsAll?.addEventListener("click", () => setAllReviewUnits(true));
+reviewUnitsClear?.addEventListener("click", () => setAllReviewUnits(false));
 
 function syncReviewModeUI() {
   const mode = control("mode").value;
@@ -1142,7 +1215,6 @@ function syncReviewModeUI() {
       else parts.push(reverseMode ? "英選中" : "中選英");
     }
     let filterCount = 0;
-    if (reviewUnit.value) filterCount++;
     if (control("book").value) filterCount++;
     if (control("level").value !== "") filterCount++;
     if (control("due").value) filterCount++;
@@ -1177,7 +1249,9 @@ if (reviewModeBar) {
 
 function reviewOptions() {
   const fallback = reverseMode ? "en-zh" : "zh-en";
-  return {mode: control("mode").value, unitId: reviewUnit.value, textbook: control("book").value,
+  return {mode: control("mode").value,
+    unitIds: selectedReviewUnits.size ? [...selectedReviewUnits] : undefined,
+    textbook: control("book").value,
     skill: control("skill").value === "direction" ? fallback : control("skill").value, fallback,
     level: control("level").value === "" ? null : Number(control("level").value),
     status: control("due").value, limit: control("limit").valueAsNumber,
@@ -1219,20 +1293,12 @@ function studyMistakes(words, title = "錯題學習") {
     storage: learning(), revision, loadData, onEnter: () => showScreen(studyScreen), onExit: showReview});
 }
 
-const REVIEW_STATUS_INDEX = { pending: "0", familiar: "1" };
-
-function getReviewStatusValue() {
-  return reviewStatus.querySelector(":checked")?.value ?? "pending";
-}
-
-function syncReviewSegment() {
-  const status = getReviewStatusValue();
-  reviewStatus.dataset.active = REVIEW_STATUS_INDEX[status] ?? "0";
-  return status;
+function matchesSelectedReviewUnit(unitId) {
+  return selectedReviewUnits.size === 0 || selectedReviewUnits.has(unitId);
 }
 
 function getFilteredReviewRecords(mistakes) {
-  return mistakes.filter(record => !reviewUnit.value || record.unitId === reviewUnit.value);
+  return mistakes.filter(record => matchesSelectedReviewUnit(record.unitId));
 }
 
 function renderReviewMetrics() {
@@ -1241,9 +1307,8 @@ function renderReviewMetrics() {
     if (strip) strip.hidden = true;
     return;
   }
-  const unitFilter = reviewUnit.value;
   const tracked = reviewReport.items.filter(item =>
-    (!unitFilter || item.word.unitId === unitFilter) &&
+    matchesSelectedReviewUnit(item.word.unitId) &&
     (item.mistake || item.abilities.some(a => a.schedule || a.mastery.total > 0))
   );
   if (!tracked.length) {
@@ -1259,7 +1324,7 @@ function renderReviewMetrics() {
     if (active.length) {
       if (active.some(a => a.mastery.level <= 1)) weakCount++;
       if (active.every(a => a.mastery.level === 3)) masteredCount++;
-    } else if (item.mistake && !item.mistake.familiar) {
+    } else if (item.mistake) {
       weakCount++;
     }
   }
@@ -1276,13 +1341,12 @@ function renderReviewConfusions() {
     if (section) section.hidden = true;
     return;
   }
-  const unitFilter = reviewUnit.value;
   const repeated = reviewReport.pairs.filter(pair => {
     if (!pair.repeated) return false;
     const fromWord = wordsById.get(pair.from);
     const toWord = wordsById.get(pair.to);
     if (!fromWord || !toWord) return false;
-    if (unitFilter && fromWord.unitId !== unitFilter && toWord.unitId !== unitFilter) return false;
+    if (selectedReviewUnits.size > 0 && !selectedReviewUnits.has(fromWord.unitId) && !selectedReviewUnits.has(toWord.unitId)) return false;
     return true;
   }).slice(0, 5);
 
@@ -1325,23 +1389,23 @@ function renderReviewConfusions() {
 }
 
 function renderReviewList(records) {
-  const status = syncReviewSegment();
-  const filtered = records.filter(record => record.familiar === (status === "familiar"));
-  filtered.sort((a, b) => b.missCount - a.missCount || Date.parse(b.lastMissedAt) - Date.parse(a.lastMissedAt));
-  reviewList.replaceChildren(...filtered.map(createReviewRow));
-  reviewEmpty.hidden = filtered.length > 0;
-  const emptyMessages = {
-    pending: "目前沒有待複習的單字。",
-    familiar: "目前沒有已熟悉的單字。",
-  };
-  reviewEmpty.textContent = records.length === 0 ? "目前沒有錯題紀錄。" : emptyMessages[status];
+  const sorted = [...records].sort((a, b) => {
+    const levelA = pickDisplayAbility(reviewReport?.itemByWordId?.get(a.wordId))?.mastery?.level ?? 0;
+    const levelB = pickDisplayAbility(reviewReport?.itemByWordId?.get(b.wordId))?.mastery?.level ?? 0;
+    const masteredA = levelA === 3 ? 1 : 0;
+    const masteredB = levelB === 3 ? 1 : 0;
+    return masteredA - masteredB || b.missCount - a.missCount || Date.parse(b.lastMissedAt) - Date.parse(a.lastMissedAt);
+  });
+  reviewList.replaceChildren(...sorted.map(createReviewRow));
+  reviewEmpty.hidden = sorted.length > 0;
+  reviewEmpty.textContent = selectedReviewUnits.size > 0
+    ? "所選單元目前沒有錯題紀錄。"
+    : "目前沒有錯題紀錄。";
 }
 
 function renderReviewFromCache() {
   const records = getFilteredReviewRecords(studyCache.mistakes);
-  const familiarCount = records.filter(record => record.familiar).length;
-  document.querySelector("#review-pending-count").textContent = numberFormat.format(records.length - familiarCount);
-  document.querySelector("#review-familiar-count").textContent = numberFormat.format(familiarCount);
+  document.querySelector("#review-tracked-count").textContent = numberFormat.format(records.length);
   renderReviewMetrics();
   renderReviewConfusions();
   renderReviewList(records);
@@ -1353,7 +1417,6 @@ async function renderReview() {
   reviewReport = null;
   resumeButton.hidden = true;
   reviewStart.disabled = true;
-  syncReviewSegment();
   syncReviewModeUI();
   if (reviewLoaded || studyCache.mistakes.length) reviewContent.hidden = false;
   let snapshot;
@@ -1365,6 +1428,7 @@ async function renderReview() {
   }
   if (sequence !== reviewRead || reviewScreen.hidden) return;
   if (JSON.stringify(activeBank) !== JSON.stringify(snapshot.bank)) applyBank(snapshot.bank);
+  renderReviewUnitsPicker();
   updateStorageWarning();
   reviewLoaded = true;
   reviewContent.hidden = false;
@@ -1619,17 +1683,14 @@ function applyBank(bank) {
   const books = new Set(bank.units.map(u => u.textbook).filter(Boolean));
   book.replaceChildren(book.options[0], ...[...books].map(name => new Option(name, name)));
   if (books.has(chosenBook)) book.value = chosenBook;
-  const reviewFilter = reviewUnit.value;
-  reviewUnit.replaceChildren(reviewUnit.options[0]);
   for (const unit of bank.units) {
     unitNames.set(unit.id, unit.name);
-    const option = document.createElement("option");
-    option.value = unit.id;
-    option.textContent = unit.name;
-    reviewUnit.append(option);
   }
-  if (unitNames.has(reviewFilter)) reviewUnit.value = reviewFilter;
+  for (const id of [...selectedReviewUnits]) {
+    if (!unitNames.has(id)) selectedReviewUnits.delete(id);
+  }
   for (const word of bank.words) wordsById.set(word.id, word);
+  renderReviewUnitsPicker();
   renderHome(bank.units, bank.words);
   if (!settingsUnitsScreen.hidden) renderSettingsUnits();
 }
@@ -2441,14 +2502,6 @@ unitsTab.addEventListener("click", () => { if (currentScreen !== home) showHome(
 reviewTab.addEventListener("click", () => { if (currentScreen !== reviewScreen) showReview(); });
 settingsTab.addEventListener("click", () => { if (currentScreen !== settingsScreen) showSettings(); });
 
-reviewUnit.addEventListener("change", () => {
-  if (reviewLoaded && reviewReport) renderReviewFromCache();
-  else renderReview();
-});
-reviewStatus.addEventListener("change", () => {
-  if (reviewLoaded) renderReviewList(getFilteredReviewRecords(studyCache.mistakes));
-  else renderReview();
-});
 reviewStart.addEventListener("click", () => startReviewQuiz());
 
 startQuizButton.addEventListener("click", () => startQuiz());
