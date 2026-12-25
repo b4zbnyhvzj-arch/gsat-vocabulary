@@ -1,4 +1,4 @@
-import {openStudy} from "./study.js";
+import {openStudy, closeStudy, summarizeStatuses} from "./study.js";
 import {production, defaultSheet} from "./environment.js";
 import {deviceStore, registerDevice, syncService} from "./device-sync.js";
 import {play, stopSpeech} from "./pronunciation.js";
@@ -35,6 +35,7 @@ const detail = document.querySelector("#unit-detail");
 const unitEditor = document.querySelector("#unit-editor");
 const wordManager = document.querySelector("#word-manager");
 const wordEditor = document.querySelector("#word-editor");
+const studyScreen = document.querySelector("#study-screen");
 const quizScreen = document.querySelector("#quiz-screen");
 const resultScreen = document.querySelector("#result-screen");
 const reviewScreen = document.querySelector("#review-screen");
@@ -171,12 +172,14 @@ function setSelectionMode(enabled) {
 function showScreen(screen) {
   const screens = [
     home, detail, unitEditor, wordManager, wordEditor,
-    quizScreen, resultScreen, reviewScreen, settingsScreen, settingsUnitsScreen,
+    studyScreen, quizScreen, resultScreen, reviewScreen, settingsScreen, settingsUnitsScreen,
   ];
+  if (screen !== studyScreen) closeStudy();
   for (const view of screens) view.hidden = view !== screen;
 
-  const isFocus = screen === quizScreen || screen === unitEditor || screen === wordEditor;
+  const isFocus = screen === quizScreen || screen === studyScreen || screen === unitEditor || screen === wordEditor;
   document.body.classList.toggle("is-focus-mode", isFocus);
+  document.body.classList.toggle("is-learning-mode", screen === studyScreen);
   if (screen !== home && selectingUnits) setSelectionMode(false);
 
   const onReviewTab = screen === reviewScreen ||
@@ -228,27 +231,35 @@ function updateReviewBadge(totalPending) {
 
 const studyButton = document.querySelector("#start-study");
 studyButton.onclick = () => openStudy({
-  words: selectedUnitWords(), title: detailTitle.textContent, aliases,
-  settings: activeBank.quizSettings.wordSettings, storage: learning(), revision, loadData
+  words: selectedUnitWords(),
+  title: detailTitle.textContent,
+  aliases,
+  settings: activeBank.quizSettings.wordSettings,
+  storage: learning(),
+  revision,
+  loadData,
+  onEnter: () => showScreen(studyScreen),
+  onExit: () => showUnitDetail(),
 });
 
 function showUnitDetail() {
-  studyButton.disabled = !selectedUnitWords().length;
-  const message = unitQuizErrors.get(selectedUnitId) ?? "";
-  detailTitle.textContent = unitNames.get(selectedUnitId);
+  const unitId = selectedUnitId;
   const words = selectedUnitWords();
+  studyButton.disabled = !words.length;
+  const message = unitQuizErrors.get(unitId) ?? "";
+  detailTitle.textContent = unitNames.get(unitId);
   const ready = message ? 0 : quizReadyWords(words).length;
   detailCount.textContent = words.length === ready ? formatWordCount(words.length) : unitWordCounts(words.length, ready);
   detailWordBadge.textContent = formatWordCount(words.length);
 
   const { best, pendingMistakes } = computeUnitStats(studyCache);
-  const stat = best.get(selectedUnitId);
-  const miss = pendingMistakes.get(selectedUnitId) ?? 0;
+  const stat = best.get(unitId);
+  const miss = pendingMistakes.get(unitId) ?? 0;
   detailProgress.replaceChildren();
   if (stat) {
     const badge = document.createElement("span");
     badge.className = "badge badge-neutral";
-    badge.textContent = `最佳 ${accuracyFormat.format(stat.accuracy)}`;
+    badge.textContent = `測驗最佳 ${accuracyFormat.format(stat.accuracy)}`;
     detailProgress.append(badge);
   }
   if (miss > 0) {
@@ -258,6 +269,20 @@ function showUnitDetail() {
     detailProgress.append(badge);
   }
   detailProgress.hidden = detailProgress.childElementCount === 0;
+
+  if (words.length) {
+    learning().readCursor(unitId).then(saved => {
+      if (detail.hidden || selectedUnitId !== unitId) return;
+      const summary = summarizeStatuses(words, saved?.statuses);
+      if (summary.familiar > 0) {
+        const badge = document.createElement("span");
+        badge.className = "badge badge-neutral";
+        badge.textContent = `已學習 ${numberFormat.format(summary.familiar)} / ${numberFormat.format(summary.total)}`;
+        detailProgress.prepend(badge);
+        detailProgress.hidden = false;
+      }
+    }).catch(() => {});
+  }
 
   startQuizButton.disabled = Boolean(message);
   quizError.hidden = !message;

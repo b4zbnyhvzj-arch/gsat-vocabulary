@@ -31,6 +31,7 @@ export async function readEnglish(text, slow, report) {
   report("");
   const ok = await speak(text, slow ? 0.72 : 1);
   if (generation === current && !ok) report("無法朗讀，請確認英文語音可用後再點一次。");
+  return generation === current && ok;
 }
 
 function speak(word, rate) {

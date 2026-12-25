@@ -59,3 +59,109 @@ test("slow repeat, rapid cancellation, stale callbacks, unsupported speech", asy
   assert.match(messages.at(-1),/無法朗讀/);
   stopSpeech();
 });
+
+test("highlightTargetSegments highlights base word and inflections safely", async () => {
+  globalThis.document = {querySelector: () => ({})};
+  const {highlightTargetSegments} = await import("../study.js");
+  delete globalThis.document;
+  const segments = highlightTargetSegments(
+    "Analysts speculated and are speculating on the shift.",
+    "speculate",
+    {base: "speculate", past: "speculated", pastParticiple: "speculated"},
+  );
+  assert.deepEqual(segments.filter(s => s.highlight).map(s => s.text), ["speculated", "speculating"]);
+  assert.equal(segments.map(s => s.text).join(""), "Analysts speculated and are speculating on the shift.");
+});
+
+test("extensionsFor merges study-content.json and word.learning and auto-hides when empty", async () => {
+  globalThis.document = {querySelector: () => ({})};
+  const {extensionsFor, examplesFor, sanitizeStatuses, summarizeStatuses} = await import("../study.js");
+  delete globalThis.document;
+
+  const aliases = new Map([["w1", "S1"]]);
+  const content = {
+    schemaVersion: 1,
+    entries: {
+      S1: {
+        ipa: "/ˈspek.jə.leɪt/",
+        wordFamily: [{word: "speculation", partOfSpeech: "n.", meaning: "推測"}],
+        phrases: [{phrase: "speculate about", meaning: "推測……"}],
+        synonyms: ["guess"],
+        antonyms: ["verify"],
+        confusables: [{word: "spectacle", meaning: "奇觀"}],
+        hints: ["spec (看) + ulate"],
+      },
+    },
+  };
+  const word = {
+    id: "w1",
+    english: "speculate",
+    learning: {
+      examples: [{en: "We speculated about the outcome.", zh: "我們推測了結果。"}],
+      englishDefinition: "to form a theory without firm evidence",
+    },
+  };
+  const ext = extensionsFor(word, aliases, content);
+  assert.equal(ext.hasExtensions, true);
+  assert.equal(ext.ipa, "/ˈspek.jə.leɪt/");
+  assert.equal(ext.englishDefinition, "to form a theory without firm evidence");
+  assert.equal(ext.derivatives[0].word, "speculation");
+  assert.equal(ext.collocations[0].phrase, "speculate about");
+  assert.equal(ext.synonyms[0].word, "guess");
+  assert.equal(ext.antonyms[0].word, "verify");
+  assert.equal(ext.confusables[0].word, "spectacle");
+  assert.equal(ext.memoryTip, "spec (看) + ulate");
+
+  const exs = examplesFor(word, aliases, content, []);
+  assert.equal(exs.length, 1);
+  assert.equal(exs[0].sentence, "We speculated about the outcome.");
+
+  assert.equal(extensionsFor({id: "w2", english: "plain"}, aliases, content).hasExtensions, false);
+
+  const statuses = sanitizeStatuses({w1: "familiar", w2: "unfamiliar", bad: "invalid"});
+  assert.deepEqual(statuses, {w1: "familiar", w2: "unfamiliar"});
+  assert.deepEqual(summarizeStatuses([word, {id: "w2"}], statuses), {familiar: 1, unfamiliar: 1, total: 2});
+});
+
+test("bank.js validates and preserves optional word.learning across merge, backup, and Sheets sync", async () => {
+  const {BANK_SCHEMA_VERSION, validateBank, mergeBanks} = await import("../bank.js");
+  const {makeLearningBackup, parseLearningBackup} = await import("../learning-data.js");
+  const {prepareSheets} = await import("../sheets.js");
+
+  const unitId = "gsheet-" + encodeURIComponent("Book1 U1");
+  const priorWord = {
+    id: "S1",
+    unitId,
+    english: "apple",
+    chineseMeanings: ["蘋果"],
+    partOfSpeech: "n.",
+    source: {material: "Sheets S1", page: "n."},
+    verificationStatus: "unverified",
+    learning: {
+      examples: [{en: "She ate an apple.", zh: "她吃了一顆蘋果。"}],
+      memoryTip: "基本名詞",
+    },
+  };
+  const bank = {
+    schemaVersion: BANK_SCHEMA_VERSION,
+    units: [{id: unitId, name: "Book1 U1", textbook: "Book1"}],
+    words: [priorWord],
+    quizSettings: {wordSettings: {}, excludedPairs: []},
+  };
+  assert.doesNotThrow(() => validateBank(bank));
+  assert.throws(() => validateBank({...bank, words: [{...priorWord, learning: {badField: 1}}]}), /延伸學習資料無效/);
+
+  const merged = mergeBanks(bank, {...bank, words: [{...priorWord, learning: undefined}]});
+  assert.equal(merged.words[0].learning.memoryTip, "基本名詞");
+
+  const parsed = parseLearningBackup(JSON.stringify(makeLearningBackup(merged, {mistakes: [], quizResults: []})));
+  assert.equal(parsed.bank.words[0].learning.examples[0].en, "She ate an apple.");
+
+  const {bank: synced} = prepareSheets(bank, [
+    [["Book1", "U1", "1"]],
+    [["S1", "Book1", "U1", "apple", "蘋果（新）", "n.", "單字", "", "", ""]],
+    [],
+  ], new Map([["S1", JSON.stringify(priorWord)]]));
+  assert.equal(synced.words[0].learning.examples[0].en, "She ate an apple.");
+});
+

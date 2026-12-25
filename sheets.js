@@ -39,7 +39,7 @@ export function prepareSheets(bank, [index, rows, legacy], baseline=new Map()) {
       aliases.set(prior.id,id);
       // Only refresh unedited imports. Local edits and quiz settings win.
       if (prior.id!==id || baseline.get(id)!==JSON.stringify(prior) || prior.source.material !== "Sheets "+id || prior.verificationStatus!=="unverified" ||
-          prior.senses || Object.hasOwn(bank.quizSettings.wordSettings,prior.id)) continue;
+          prior.senses || prior.learning || Object.hasOwn(bank.quizSettings.wordSettings,prior.id)) continue;
     }
     const triple = forms.split(/[；：]/).at(-1).split(/\s+\/\s+/);
     const verb = triple.length===3 && triple[0]===english;

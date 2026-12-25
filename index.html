@@ -58,33 +58,6 @@
         </div>
       </dialog>
 
-      <dialog id="study" class="sheet-dialog" aria-label="單字學習">
-        <div class="sheet-body">
-          <div class="study-row"><strong id="study-title"></strong><button id="study-close" class="toolbar-action">關閉</button></div>
-          <div class="study-row">
-            <label><input type="checkbox" id="study-random"> 隨機順序</label>
-            <label><input type="checkbox" id="study-auto"> 自動發音</label>
-          </div>
-          <p class="footnote" id="study-position"></p>
-          <progress id="study-progress"></progress>
-          <h2 id="study-word" lang="en" aria-live="polite"></h2>
-          <div class="study-row">
-            <button class="btn" id="study-speak">朗讀單字</button>
-            <label><input type="checkbox" id="study-slow"> 慢速</label>
-          </div>
-          <p id="study-forms" lang="en"></p>
-          <button id="study-reveal" class="btn btn-plain"></button>
-          <div id="study-meaning"></div>
-          <div id="study-examples"></div>
-          <p class="footnote" id="study-audio" role="status"></p>
-          <p class="footnote" id="study-save" role="status"></p>
-          <div class="study-row">
-            <button class="btn" id="study-prev">上一個</button>
-            <button class="btn btn-primary" id="study-next">下一個</button>
-          </div>
-        </div>
-      </dialog>
-
       <!-- 首頁：直接呈現單元列表 -->
       <section id="home" aria-label="單元列表" hidden>
         <div class="home-toolbar">
@@ -144,16 +117,24 @@
           <div id="detail-progress" class="detail-progress-line" hidden></div>
         </div>
 
-        <button id="start-study" class="btn btn-lg">單字學習</button>
         <div class="action-stack detail-cta">
-          <fieldset class="segmented direction" data-active="0">
-            <legend class="visually-hidden">測驗方向</legend>
-            <span class="segmented-thumb" aria-hidden="true"></span>
-            <label><input type="radio" name="unit-direction" value="zh" checked><span>中選英</span></label>
-            <label><input type="radio" name="unit-direction" value="en"><span>英選中</span></label>
-          </fieldset>
-          <button id="start-quiz" type="button" class="btn btn-primary btn-lg">開始測驗</button>
-          <p id="quiz-error" class="form-error" role="alert" hidden></p>
+          <button id="start-study" type="button" class="btn btn-tinted btn-lg">
+            <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path>
+              <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path>
+            </svg>
+            <span>單字學習</span>
+          </button>
+          <div class="detail-quiz-box">
+            <fieldset class="segmented direction" data-active="0">
+              <legend class="visually-hidden">測驗方向</legend>
+              <span class="segmented-thumb" aria-hidden="true"></span>
+              <label><input type="radio" name="unit-direction" value="zh" checked><span>中選英</span></label>
+              <label><input type="radio" name="unit-direction" value="en"><span>英選中</span></label>
+            </fieldset>
+            <button id="start-quiz" type="button" class="btn btn-primary btn-lg">開始測驗</button>
+            <p id="quiz-error" class="form-error" role="alert" hidden></p>
+          </div>
         </div>
 
         <div class="group-section">
@@ -348,6 +329,155 @@
             <button type="button" class="btn btn-block" data-cancel-editor>取消</button>
           </div>
         </form>
+      </section>
+
+      <!-- 單字學習（專注模式） -->
+      <section id="study-screen" aria-labelledby="study-title" hidden>
+        <div class="quiz-topbar learn-topbar">
+          <button id="study-close" type="button" class="nav-back" aria-label="返回單元">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"></path></svg>
+            <span>返回</span>
+          </button>
+          <div class="quiz-topbar-center">
+            <h1 id="study-title" class="quiz-unit-title" tabindex="-1"></h1>
+          </div>
+          <span id="study-counter" class="quiz-counter" aria-live="polite"></span>
+        </div>
+
+        <progress id="study-progress" class="quiz-progress-bar" max="1" value="0" aria-label="學習進度"></progress>
+
+        <div class="learn-toolbar">
+          <div class="learn-toolbar-group">
+            <button id="study-hide-toggle" type="button" class="learn-toggle-btn" aria-pressed="false">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z"></path>
+                <circle cx="12" cy="12" r="3"></circle>
+              </svg>
+              <span>遮蔽中文</span>
+            </button>
+            <button id="study-random" type="button" class="learn-toggle-btn" aria-pressed="false">
+              <span>隨機</span>
+            </button>
+          </div>
+          <div class="learn-toolbar-group">
+            <button id="study-slow" type="button" class="learn-toggle-btn" aria-pressed="false">
+              <span>慢速</span>
+            </button>
+            <button id="study-auto" type="button" class="learn-toggle-btn" aria-pressed="false">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M11 5L6 9H2v6h4l5 4V5z"></path>
+                <path d="M15.5 8.5a5 5 0 0 1 0 7"></path>
+              </svg>
+              <span>自動發音</span>
+            </button>
+          </div>
+        </div>
+
+        <div id="study-stage" class="learn-stage">
+          <article class="learn-primary">
+            <div class="learn-meta-row">
+              <span id="study-pos" class="pos-pill"></span>
+              <span id="study-status-pill" class="learn-status-pill" hidden></span>
+            </div>
+
+            <div class="learn-head-row">
+              <h2 id="study-word" class="learn-word" lang="en" aria-live="polite"></h2>
+              <button id="study-speak" type="button" class="learn-audio-btn" aria-label="朗讀單字">
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M11 5L6 9H2v6h4l5 4V5z"></path>
+                  <path d="M15.5 8.5a5 5 0 0 1 0 7"></path>
+                  <path d="M18.5 5.5a9 9 0 0 1 0 13"></path>
+                </svg>
+                <span>發音</span>
+              </button>
+            </div>
+
+            <p id="study-ipa" class="learn-ipa" lang="en" hidden></p>
+            <p id="study-forms" class="learn-verb-forms" lang="en" hidden></p>
+            <p id="study-audio" class="learn-speech-status" role="status" hidden></p>
+            <p id="study-save" class="learn-speech-status" role="status" hidden></p>
+
+            <div class="learn-meaning-box">
+              <div id="study-meaning-content" class="learn-meaning-content">
+                <p id="study-meaning" class="learn-meaning"></p>
+                <ul id="study-senses" class="learn-senses" role="list" hidden></ul>
+              </div>
+              <button id="study-reveal-btn" type="button" class="learn-reveal-btn" hidden>
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z"></path>
+                  <circle cx="12" cy="12" r="3"></circle>
+                </svg>
+                <span>點擊顯示中文釋義</span>
+              </button>
+            </div>
+          </article>
+
+          <section id="study-examples-section" class="learn-section" aria-label="例句" hidden>
+            <p class="group-header">例句</p>
+            <ul id="study-examples" class="group-list learn-examples-list" role="list"></ul>
+          </section>
+
+          <section id="study-extensions" class="learn-section" aria-label="延伸學習" hidden>
+            <p class="group-header">延伸學習</p>
+            <div class="group-list learn-ext-list">
+              <div id="study-ext-en-def" class="learn-ext-row" hidden>
+                <span class="learn-ext-label">英英解釋</span>
+                <p id="study-ext-en-def-text" class="learn-ext-text" lang="en"></p>
+              </div>
+              <div id="study-ext-derivatives" class="learn-ext-row" hidden>
+                <span class="learn-ext-label">衍生字</span>
+                <ul id="study-ext-derivatives-list" class="learn-ext-items" role="list"></ul>
+              </div>
+              <div id="study-ext-collocations" class="learn-ext-row" hidden>
+                <span class="learn-ext-label">常見搭配詞</span>
+                <ul id="study-ext-collocations-list" class="learn-ext-items" role="list"></ul>
+              </div>
+              <div id="study-ext-relatives" class="learn-ext-row" hidden>
+                <span class="learn-ext-label">同義字與反義字</span>
+                <div id="study-ext-relatives-list" class="learn-ext-items"></div>
+              </div>
+              <div id="study-ext-confusables" class="learn-ext-row" hidden>
+                <span class="learn-ext-label">易混淆單字</span>
+                <ul id="study-ext-confusables-list" class="learn-ext-items" role="list"></ul>
+              </div>
+              <div id="study-ext-tip" class="learn-ext-row" hidden>
+                <span class="learn-ext-label">記憶提示</span>
+                <p id="study-ext-tip-text" class="learn-ext-text"></p>
+              </div>
+            </div>
+          </section>
+        </div>
+
+        <div class="learn-dock">
+          <div class="learn-dock-inner">
+            <div class="learn-assess-row" role="group" aria-label="熟悉度自評">
+              <button id="study-mark-unfamiliar" type="button" class="learn-assess-btn is-unfamiliar" aria-pressed="false">
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <circle cx="12" cy="12" r="9"></circle>
+                  <path d="M12 8v4M12 16h.01"></path>
+                </svg>
+                <span>不熟悉</span>
+              </button>
+              <button id="study-mark-familiar" type="button" class="learn-assess-btn is-familiar" aria-pressed="false">
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M20 6L9 17l-5-5"></path>
+                </svg>
+                <span>已熟悉</span>
+              </button>
+            </div>
+            <div class="learn-nav-row">
+              <button id="study-prev" type="button" class="learn-nav-btn">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"></path></svg>
+                <span>上一個</span>
+              </button>
+              <span id="study-familiar-summary" class="learn-summary"></span>
+              <button id="study-next" type="button" class="learn-nav-btn">
+                <span>下一個</span>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18l6-6-6-6"></path></svg>
+              </button>
+            </div>
+          </div>
+        </div>
       </section>
 
       <!-- 測驗作答（專注模式） -->

@@ -8,7 +8,11 @@ const partsOfSpeech = new Set([
   ...verbParts, "n.", "a.", "adj.", "adv.", "pron.", "prep.", "conj.", "interj.", "art.", "det.", "aux.", "phr.", "未標示",
 ]);
 const unitFields = ["name", "textbook", "level", "unitNumber", "expectedWordCount"];
-const wordFields = ["english", "chineseMeanings", "partOfSpeech", "source", "verificationStatus", "verbForms", "senses", "pendingVerbForms"];
+const wordFields = ["english", "chineseMeanings", "partOfSpeech", "source", "verificationStatus", "verbForms", "senses", "pendingVerbForms", "learning"];
+const learningFields = [
+  "examples", "derivatives", "synonyms", "antonyms",
+  "collocations", "confusables", "englishDefinition", "memoryTip",
+];
 
 const isRecord = value => typeof value === "object" && value !== null && !Array.isArray(value);
 const isText = value => typeof value === "string" && value.trim().length > 0;
@@ -46,6 +50,28 @@ function validSenses(senses, word, parts) {
       sense.countability.every(value => ["countable", "uncountable"].includes(value)))) &&
     (sense.plural == null || ["fixed", "plural"].includes(sense.plural)) &&
     (sense.sources === undefined || (Array.isArray(sense.sources) && sense.sources.every(validSenseSource))));
+}
+
+function validLearning(learning) {
+  if (!onlyFields(learning, learningFields)) return false;
+  const validExample = item => onlyFields(item, ["en", "zh"]) && isText(item.en) && optionalText(item.zh);
+  const validDerivative = item => isText(item) || (onlyFields(item, ["word", "partOfSpeech", "meaning"]) &&
+    isText(item.word) && optionalText(item.partOfSpeech) && optionalText(item.meaning));
+  const validTerm = item => isText(item) || (onlyFields(item, ["word", "meaning"]) &&
+    isText(item.word) && optionalText(item.meaning));
+  const validCollocation = item => isText(item) || (onlyFields(item, ["phrase", "meaning"]) &&
+    isText(item.phrase) && optionalText(item.meaning));
+  const validConfusable = item => isText(item) || (onlyFields(item, ["word", "partOfSpeech", "meaning", "note"]) &&
+    isText(item.word) && optionalText(item.partOfSpeech) && optionalText(item.meaning) && optionalText(item.note));
+  if (learning.examples !== undefined && (!Array.isArray(learning.examples) || !learning.examples.every(validExample))) return false;
+  if (learning.derivatives !== undefined && (!Array.isArray(learning.derivatives) || !learning.derivatives.every(validDerivative))) return false;
+  if (learning.synonyms !== undefined && (!Array.isArray(learning.synonyms) || !learning.synonyms.every(validTerm))) return false;
+  if (learning.antonyms !== undefined && (!Array.isArray(learning.antonyms) || !learning.antonyms.every(validTerm))) return false;
+  if (learning.collocations !== undefined && (!Array.isArray(learning.collocations) || !learning.collocations.every(validCollocation))) return false;
+  if (learning.confusables !== undefined && (!Array.isArray(learning.confusables) || !learning.confusables.every(validConfusable))) return false;
+  if (learning.englishDefinition !== undefined && !isText(learning.englishDefinition)) return false;
+  if (learning.memoryTip !== undefined && !isText(learning.memoryTip)) return false;
+  return true;
 }
 
 function pairKey(pair) {
@@ -132,6 +158,7 @@ export function validateBank(bank) {
     }
     requireBank(word.pendingVerbForms===undefined||word.pendingVerbForms===true,"三態待補標記無效。");
     requireBank(word.senses === undefined || validSenses(word.senses, word, parts), "逐義資料無效（"+id+"）。");
+    requireBank(word.learning === undefined || validLearning(word.learning), `延伸學習資料無效（${id}）。`);
     words.set(id, word);
     wordParts.set(id, parts);
   }
@@ -185,7 +212,15 @@ export function mergeBanks(current, incoming) {
       throw new Error(`單字 ID 已屬於其他詞條（${word.id}），無法匯入。`);
     }
     const preserved=existing?.senses?.filter(sense=>recordHasSense({...word,senses:undefined},sense));
-    words.set(word.id,preserved?.length?{...word,senses:mergeSenses(word.senses??[],preserved)}:word);
+    const mergedLearning = existing?.learning && word.learning
+      ? { ...existing.learning, ...word.learning }
+      : (word.learning ?? existing?.learning);
+    const mergedWord = {
+      ...word,
+      ...(preserved?.length ? { senses: mergeSenses(word.senses ?? [], preserved) } : {}),
+      ...(mergedLearning ? { learning: mergedLearning } : {}),
+    };
+    words.set(word.id, mergedWord);
   }
   const pairs = new Map([...current.quizSettings.excludedPairs, ...incoming.quizSettings.excludedPairs]
     .map(pair => [pairKey(pair), pair]));
@@ -245,6 +280,7 @@ function makeWord(current, fields) {
   const word = { ...current, ...fields };
   if (word.verbForms === null) delete word.verbForms;
   if (word.pendingVerbForms === null) delete word.pendingVerbForms;
+  if (word.learning === null) delete word.learning;
   if (current.senses && fields && !Object.hasOwn(fields,"senses")) {
     const parts=word.partOfSpeech.split(/\s*&\s*/);
     word.senses=current.senses.filter(sense=>parts.includes(sense.partOfSpeech)&&word.chineseMeanings.includes(sense.meaning));
