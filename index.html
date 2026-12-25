@@ -117,6 +117,15 @@
                 <button id="mix-clear" type="button" class="text-btn">清除</button>
               </div>
             </div>
+            <div id="mix-limit-row" class="mix-limit-row" hidden>
+              <label for="mix-limit" class="mix-limit-label">隨機抽題</label>
+              <div class="mix-limit-controls">
+                <select id="mix-limit" aria-label="隨機抽題題數">
+                  <option value="all" selected>全部</option>
+                </select>
+                <input id="mix-limit-custom" type="number" min="1" inputmode="numeric" placeholder="題數" aria-label="自訂抽題數" hidden>
+              </div>
+            </div>
             <label class="switch-row">
               <span>靜音快答（答對立即換題）</span>
               <input type="checkbox" id="quick-mute" class="ios-switch">

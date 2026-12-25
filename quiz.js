@@ -149,16 +149,19 @@ export function reviewQuestions(bank) {
   };
 }
 
-export function createMixedQuiz(words, unitIds, {quizSettings, wordIds, reverse=false, random=Math.random}={}) {
+export function createMixedQuiz(words, unitIds, {quizSettings, wordIds, limit, reverse=false, random=Math.random}={}) {
   if (!Array.isArray(unitIds) || unitIds.length<2 || new Set(unitIds).size!==unitIds.length)
     throw Error("請勾選至少兩個不同單元。");
+  if (limit !== undefined && limit !== null && (!Number.isInteger(limit) || limit < 1))
+    throw Error("抽題數必須是正整數。");
   const requested=wordIds && new Set(wordIds);
   const questions=unitIds.flatMap(unitId=>{
     const ids=requested ? words.filter(w=>w.unitId===unitId && requested.has(w.id)).map(w=>w.id) : undefined;
     return createQuiz(words,unitId,{quizSettings,random,reverse,wordIds:ids}).map(q=>Object.freeze({...q,unitId}));
   });
   if (requested && questions.length!==wordIds.length) throw Error("錯題單字與所選單元不符。");
-  return Object.freeze(shuffled(questions,random));
+  const mixed = shuffled(questions,random);
+  return Object.freeze(limit == null ? mixed : mixed.slice(0, limit));
 }
 
 function getRequestedIds(wordIds, words, unitWordIds) {
