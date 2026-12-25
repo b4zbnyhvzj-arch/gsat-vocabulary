@@ -251,6 +251,61 @@ function showScreen(screen) {
   }
 }
 
+// Centralized left-to-right swipe-back gesture for sub-pages (iOS-style)
+const SWIPE_BACK_IGNORE = "input, textarea, select, .segmented, .ios-switch";
+const SWIPE_BACK_HANDLERS = new Map([
+  [detail, () => showHome()],
+  [settingsUnitsScreen, () => showSettings()],
+  [wordManager, () => (wordManagerReturn === "settings-units" ? showSettingsUnits() : showUnitDetail())],
+  [unitEditor, () => cancelEditor()],
+  [wordEditor, () => cancelEditor()],
+  [resultScreen, () => (lastResultWasReview ? showReview() : showHome())],
+]);
+let swipeBack = null;
+
+document.addEventListener("touchstart", event => {
+  if (!SWIPE_BACK_HANDLERS.has(currentScreen) || currentScreen.hidden || event.touches.length !== 1) {
+    swipeBack = null;
+    return;
+  }
+  if (document.querySelector("dialog[open]") || event.target?.closest?.(SWIPE_BACK_IGNORE)) {
+    swipeBack = null;
+    return;
+  }
+  const touch = event.touches[0];
+  swipeBack = { x: touch.clientX, y: touch.clientY, time: Date.now(), screen: currentScreen };
+}, { passive: true });
+
+document.addEventListener("touchmove", event => {
+  if (!swipeBack || event.touches.length !== 1) {
+    swipeBack = null;
+    return;
+  }
+  const touch = event.touches[0];
+  const dx = touch.clientX - swipeBack.x;
+  const dy = touch.clientY - swipeBack.y;
+  if (Math.abs(dy) > 24 && Math.abs(dy) > Math.abs(dx)) swipeBack = null;
+}, { passive: true });
+
+document.addEventListener("touchend", event => {
+  if (!swipeBack || event.changedTouches.length !== 1) {
+    swipeBack = null;
+    return;
+  }
+  const { x, y, time, screen } = swipeBack;
+  swipeBack = null;
+  if (screen !== currentScreen || screen.hidden) return;
+  const touch = event.changedTouches[0];
+  const dx = touch.clientX - x;
+  const dy = touch.clientY - y;
+  if (Date.now() - time < 700 && dx >= 56 && dx > Math.abs(dy) * 1.4) {
+    clearPressed();
+    SWIPE_BACK_HANDLERS.get(screen)?.();
+  }
+}, { passive: true });
+
+document.addEventListener("touchcancel", () => { swipeBack = null; }, { passive: true });
+
 // Learning progress summary from existing quizResults & mistakes (read-only)
 function computeUnitStats(history) {
   const best = new Map();
