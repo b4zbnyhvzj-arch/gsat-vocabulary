@@ -335,7 +335,7 @@ export async function openStudy({words, title, cursorId, aliases, settings, stor
   const {cards, index: initialIndex} = session(words, saved ? {id: saved.id} : null);
   let index = initialIndex;
   let hideMeaning = saved?.hidden === true;
-  let autoSpeech = saved?.auto === true;
+  let autoSpeech = saved?.auto !== false;
   let revealed = false;
   let content = null;
   let questions = [];

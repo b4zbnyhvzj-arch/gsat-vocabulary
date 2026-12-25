@@ -1,28 +1,30 @@
 const auto = document.querySelector("#auto-speech");
 const status = document.querySelector("#speech-status");
-let generation=0, abort, last;
+let generation=0, active;
+let autoEnabled = true;
 try {
-  auto.checked=localStorage.getItem("gsat:auto")!=="false";
+  autoEnabled = localStorage.getItem("gsat:auto") !== "false";
 } catch {}
-const mute=document.querySelector("#quick-mute");
-mute.checked=!auto.checked;
-mute.onchange=()=>{
-  auto.checked=!mute.checked;
-  auto.onchange();
+const syncAutoButton = () => {
+  auto?.setAttribute?.("aria-pressed", String(autoEnabled));
 };
-auto.onchange=()=>{
-  mute.checked=!auto.checked;
-  try {
-    localStorage.setItem("gsat:auto",String(auto.checked));
-  } catch {}
-  if (!auto.checked && last) play(...last);
-};
+syncAutoButton();
+if (auto) {
+  auto.onclick = () => {
+    autoEnabled = !autoEnabled;
+    syncAutoButton();
+    try {
+      localStorage.setItem("gsat:auto", String(autoEnabled));
+    } catch {}
+    // Mute the current utterance without invalidating an in-flight answer.
+    if (!autoEnabled) active?.abort("muted");
+  };
+}
 
 export function stopSpeech() {
   generation++;
-  abort?.();
+  active?.abort();
   status.textContent="";
-  last=null;
 }
 
 export async function readEnglish(text, slow, report) {
@@ -42,26 +44,50 @@ function pickEnglishVoice(voices) {
     || null;
 }
 
-function speak(word, rate) {
+// Voice objects can be recreated between calls to getVoices(). Keep failures
+// in memory only, and never replace a local voice with a network service.
+const stalledVoices = new Set();
+const voiceId = v => v.voiceURI || v.name || v.lang;
+function quizVoice(voices) {
+  const us = voices.filter(v => v.localService && /^en[-_]US$/i.test(v.lang));
+  if (!us.length) return pickEnglishVoice(voices);
+  const candidates = us.filter(v => !stalledVoices.has(voiceId(v)));
+  if (!candidates.length) {
+    // No permanently blacklisted voices after a transient OS-wide interruption.
+    stalledVoices.clear();
+    return us.find(v => v.default) || us[0];
+  }
+  return candidates.find(v => v.default) || candidates[0];
+}
+
+function speak(word, rate, timing) {
   return new Promise(resolve=>{
-    let player, monitor, started=false, finished=false;
-    const done=ok=>{
+    let monitor, started=false, finished=false;
+    const done=(ok, reason = ok === true ? "end" : "error")=>{
       if (finished) return;
       finished=true;
       clearTimeout(timer);
       clearInterval(monitor);
-      abort=null;
-      if (!ok) { try { globalThis.speechSynthesis?.cancel(); } catch {} }
+      active=null;
+      if (timing) {
+        timing.end = performance.now();
+        timing.reason = reason;
+      }
+      if (ok !== true) { try { globalThis.speechSynthesis?.cancel(); } catch {} }
       resolve(ok);
     };
     let timer=setTimeout(()=>done(false),rate ? Math.max(10000, word.length * 180 / rate) : 7500);
-    abort=()=>done(false);
+    // Retain the actual utterance and its native event handlers until settlement.
+    active={abort(reason=false) {
+      if (!rate || reason !== "muted") done(reason, reason || "cancel");
+    }};
     try {
       if (!globalThis.speechSynthesis || !globalThis.SpeechSynthesisUtterance) return done(false);
       const voices = speechSynthesis.getVoices();
-      const voice = pickEnglishVoice(voices);
+      const voice = rate ? pickEnglishVoice(voices) : quizVoice(voices);
       if (speechSynthesis.paused) speechSynthesis.resume();
-      player=new SpeechSynthesisUtterance(word);
+      const player=new SpeechSynthesisUtterance(word);
+      active.player=player;
       player.lang=voice?.lang || "en-US";
       player.rate=rate ?? 1;
       if (voice) player.voice=voice;
@@ -69,21 +95,50 @@ function speak(word, rate) {
       player.onerror=()=>done(false);
       if (!rate) {
         // Quiz speech can finish without an end event. Never infer success from idle alone.
-        const markStarted=()=>{
-          if (finished || started) return;
+        let observedSpeaking=false, quietTicks=0, startupTicks=0;
+        // WebKit can set speaking as soon as an utterance is queued. The first
+        // native start supersedes that estimate, never the other way around.
+        let nativeStarted=false;
+        const markStarted=(native=false)=>{
+          if (finished || nativeStarted || (started && !native)) return;
+          nativeStarted=native;
           started=true;
+          timing.start=performance.now();
           clearTimeout(timer);
           // A stuck speaking flag must not block the next question.
           timer=setTimeout(()=>{
-            done(true);
+            if (finished) return;
+            if (voice?.localService) stalledVoices.add(voiceId(voice));
+            done(true, "timeout");
             try { speechSynthesis.cancel(); } catch {}
           }, Math.max(1800, word.length * 150 + 600));
         };
-        player.onstart=markStarted;
-        monitor=setInterval(()=>{
-          if (speechSynthesis.speaking) markStarted();
-          else if (started && !speechSynthesis.pending && !speechSynthesis.paused) done(true);
-        },50);
+        player.onstart=()=>{
+          observedSpeaking ||= speechSynthesis.speaking;
+          markStarted(true);
+        };
+        const sample=()=>{
+          const {speaking, pending, paused} = speechSynthesis;
+          if (speaking) {
+            observedSpeaking=true;
+            quietTicks=0;
+            markStarted();
+          } else if (!started) {
+            // Give queued voices the full startup window.
+            startupTicks = pending || paused ? 0 : startupTicks + 1;
+            if (startupTicks >= 24) done(false);
+          } else if (paused) {
+            quietTicks=0;
+          } else if (!pending || (observedSpeaking && ++quietTicks >= 2)) {
+            // Some engines keep pending set after speaking has gone idle.
+            done(true, pending ? "pending" : "idle");
+          }
+        };
+        monitor=setInterval(sample,50);
+        speechSynthesis.speak(player);
+        // A short utterance can complete before the first timer is serviced.
+        if (!finished && speechSynthesis.speaking) sample();
+        return;
       }
       speechSynthesis.speak(player);
     } catch {done(false);}
@@ -94,26 +149,27 @@ try { globalThis.speechSynthesis?.getVoices(); } catch {}
 export function startSpeech(text, force=false) {
   stopSpeech();
   const current = generation;
-  last = [text, null];
-  const speaking = Boolean((force || auto.checked) && text);
-  const promise = speaking ? speak(text) : Promise.resolve(true);
-  return { text, current, speaking, promise };
+  const speaking = Boolean((force || autoEnabled) && text);
+  const timing = {requested: performance.now(), reason: "muted"};
+  const promise = speaking ? speak(text, undefined, timing) : Promise.resolve(true);
+  return { text, current, speaking, promise, timing };
 }
 
 export async function finishSpeech(handle, advance) {
   if (!handle || handle.current !== generation) return;
-  last = [handle.text, advance];
+  const feedbackAt = Date.now();
   let shouldDelay = true;
   if (handle.speaking) {
     const ok = await handle.promise;
     if (handle.current !== generation) return;
-    if (ok) shouldDelay = false;
-    else status.textContent = "無法播放，請確認裝置已安裝美式英文語音。";
+    if (ok === true) shouldDelay = false;
+    else if (ok === false) status.textContent = "無法播放，請確認裝置已安裝美式英文語音。";
   }
   if (advance) {
     if (shouldDelay) {
       // Give the browser time to show answer feedback when muted or speech failed.
-      await new Promise(resolve => setTimeout(resolve, 400));
+      const remaining = 400 - Math.max(0, Date.now() - feedbackAt);
+      if (remaining > 0) await new Promise(resolve => setTimeout(resolve, remaining));
     }
     if (generation === handle.current) advance();
   }

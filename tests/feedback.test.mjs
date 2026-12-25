@@ -3,12 +3,13 @@ import assert from "node:assert/strict";
 
 test("muted feedback stays visible and respects cancellation", async t => {
   const controls = {};
-  globalThis.document = { querySelector: id => controls[id] ??= {} };
-  globalThis.localStorage = { getItem: () => "false" };
+  const makeControl = () => ({ attrs: {}, setAttribute(k, v) { this.attrs[k] = v; } });
+  globalThis.document = { querySelector: id => controls[id] ??= makeControl() };
+  globalThis.localStorage = { getItem: () => "false", setItem() {} };
   t.after(() => { delete globalThis.document; delete globalThis.localStorage; });
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const { play, stopSpeech } = await import("../pronunciation.js");
-  assert.equal(controls["#auto-speech"].checked, false);
+  assert.equal(controls["#auto-speech"].attrs["aria-pressed"], "false");
   let count = 0;
   const advance = () => count++;
   const correct = play("test", advance);
@@ -25,6 +26,24 @@ test("muted feedback stays visible and respects cancellation", async t => {
   await play("test", null);
   t.mock.timers.tick(1000);
   assert.equal(count, 1);
+});
+
+test("auto-speech toggle button defaults to enabled and toggles aria-pressed", async t => {
+  const controls = {};
+  const stored = new Map();
+  const makeControl = () => ({ attrs: {}, setAttribute(k, v) { this.attrs[k] = v; } });
+  globalThis.document = { querySelector: id => controls[id] ??= makeControl() };
+  globalThis.localStorage = { getItem: k => stored.get(k) ?? null, setItem: (k, v) => stored.set(k, v) };
+  t.after(() => { delete globalThis.document; delete globalThis.localStorage; });
+  await import("../pronunciation.js?default-on-test");
+  const button = controls["#auto-speech"];
+  assert.equal(button.attrs["aria-pressed"], "true");
+  button.onclick();
+  assert.equal(button.attrs["aria-pressed"], "false");
+  assert.equal(stored.get("gsat:auto"), "false");
+  button.onclick();
+  assert.equal(button.attrs["aria-pressed"], "true");
+  assert.equal(stored.get("gsat:auto"), "true");
 });
 
 test("startSpeech speaks synchronously before async commit, resumes paused speech, and falls back when en-US localService is absent", async t => {

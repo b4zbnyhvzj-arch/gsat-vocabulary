@@ -93,6 +93,10 @@ export function createLearningData(storage, locks) {
   }
 
   const open = () => access(() => ({bank:bank.read(), revision:storage.getItem(RESTORE_REVISION)}));
+  // Post-answer refresh only needs the study records, not a full backup.
+  const studySnapshot = () => access(() => ({
+    history: study.readState(), revision: storage.getItem(RESTORE_REVISION),
+  }));
   const bankSnapshot = fallback => access(() => ({
     bank: bank.read() ?? fallback,
     token: [storage.getItem(BANK_STORAGE_KEY), storage.getItem(RESTORE_REVISION)],
@@ -199,5 +203,5 @@ export function createLearningData(storage, locks) {
   const readCursor = id => access(() => JSON.parse(storage.getItem(cursorKey(id))));
   const saveCursor = (revision, id, cursor) => writeStudy(revision,
     () => put(cursorKey(id), JSON.stringify(cursor)));
-  return {withRecords, readCursor, saveCursor, open, snapshot, bankSnapshot, rescue, restore, writeBank, writeStudy, assertReadable, available};
+  return {withRecords, readCursor, saveCursor, open, studySnapshot, snapshot, bankSnapshot, rescue, restore, writeBank, writeStudy, assertReadable, available};
 }
