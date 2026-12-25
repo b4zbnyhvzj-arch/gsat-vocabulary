@@ -63,13 +63,16 @@ async function exercise() {
   const initial=await engine.query(bank);
   check(initial.stats.total===5 && initial.stats.untested===4 && initial.stats.strengthen===5,"initial partition");
   check($("#home-review-title").textContent.includes("練習 1 個"),"home count excludes fresh words");
+  check(!$(".unit-mastery-tag").hidden && $(".unit-mastery-tag").textContent==="掌握 0%","unit mastery on home");
   click("#home-review-action");
   await wait(()=>!$("#quiz-screen").hidden,"home start");
   const homeSession=await engine.resume();
   check(homeSession.initial===1 && homeSession.questions[0].wordId==="w0","home selected non-mistake");
   click("#end-review-quiz");
   await wait(()=>!$("#home-review-action").disabled && !$("#home-review-card").hidden && !$(".unit-row").closest("[hidden]"),"home return");
-  click(".unit-row"); click("#start-quiz");
+  click(".unit-row");
+  check(!$("#detail-mastery-badge").hidden && $("#detail-mastery-badge").textContent==="掌握 0%","unit mastery on detail");
+  click("#start-quiz");
   await wait(()=>!$("#quiz-screen").hidden && $(".quiz-option"),"quiz");
   const wrong=()=>[...frame.contentDocument.querySelectorAll(".quiz-option")].find(o=>
     bank.words.some(w=>w.chineseMeanings[0]!==$("#question-meaning").textContent && o.textContent.includes(w.english)));

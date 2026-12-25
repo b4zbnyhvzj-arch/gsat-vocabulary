@@ -816,6 +816,7 @@ body.is-selecting .unit-row { padding-left: 0.25rem; }
 
 .status-tag.is-pass { color: var(--green); }
 .status-tag.is-warn { color: var(--orange); }
+.status-tag.is-mastery { color: var(--accent); }
 body.is-selecting .unit-row .row-chevron { display: none; }
 
 /* Empty state */

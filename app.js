@@ -401,8 +401,70 @@ function renderHomeReviewCard() {
   }
 }
 
+let unitMastery = new Map();
+
+function computeUnitMastery(report) {
+  const map = new Map();
+  for (const item of report?.items ?? []) {
+    const unitId = item.word.unitId;
+    let stat = map.get(unitId);
+    if (!stat) {
+      stat = { total: 0, mastered: 0, consolidating: 0, strengthen: 0, ratio: 0 };
+      map.set(unitId, stat);
+    }
+    stat.total++;
+    stat[item.category]++;
+  }
+  for (const stat of map.values()) {
+    stat.ratio = stat.total ? stat.mastered / stat.total : 0;
+  }
+  return map;
+}
+
+function applyUnitMasteryTag(el, stat) {
+  if (!el) return;
+  if (!stat || !stat.total) {
+    el.hidden = true;
+    el.textContent = "";
+    return;
+  }
+  el.hidden = false;
+  el.className = "status-tag unit-mastery-tag" +
+    (stat.mastered === stat.total ? " is-pass" : stat.mastered > 0 ? " is-mastery" : "");
+  el.textContent = `掌握 ${accuracyFormat.format(stat.ratio)}`;
+  el.title = `已掌握 ${numberFormat.format(stat.mastered)} / ${numberFormat.format(stat.total)} 個單字`;
+}
+
+function applyUnitMasteryBadge(el, stat) {
+  if (!el) return;
+  if (!stat || !stat.total) {
+    el.hidden = true;
+    el.textContent = "";
+    return;
+  }
+  el.hidden = false;
+  el.className = "badge " +
+    (stat.mastered === stat.total ? "badge-lv3" : stat.mastered > 0 ? "badge-lv2" : "badge-neutral");
+  el.textContent = `掌握 ${accuracyFormat.format(stat.ratio)}`;
+  el.title = `已掌握 ${numberFormat.format(stat.mastered)} / ${numberFormat.format(stat.total)} 個單字`;
+}
+
+function updateUnitMasteryUI() {
+  for (const el of document.querySelectorAll("#unit-groups .unit-mastery-tag")) {
+    applyUnitMasteryTag(el, unitMastery.get(el.dataset.unitMastery));
+  }
+  if (!detail.hidden && selectedUnitId) {
+    const badge = document.querySelector("#detail-mastery-badge");
+    if (badge) {
+      applyUnitMasteryBadge(badge, unitMastery.get(selectedUnitId));
+      detailProgress.hidden = [...detailProgress.children].every(child => child.hidden);
+    }
+  }
+}
+
 function applyReviewReminder(report, saved) {
   if (!activeBank || !report) return reminderState;
+  unitMastery = computeUnitMastery(report);
   reminderState = {
     ready: true, ...recommendReview(report, reverseMode ? "en-zh" : "zh-en"),
     incompatible: saved?.status === "incompatible",
@@ -410,6 +472,7 @@ function applyReviewReminder(report, saved) {
   };
   reminderDirty = false;
   renderHomeReviewCard();
+  updateUnitMasteryUI();
   return reminderState;
 }
 
@@ -475,6 +538,12 @@ function showUnitDetail() {
 
   const stat = computeUnitStats(studyCache).best.get(unitId);
   detailProgress.replaceChildren();
+  if (words.length > 0) {
+    const masteryBadge = document.createElement("span");
+    masteryBadge.id = "detail-mastery-badge";
+    applyUnitMasteryBadge(masteryBadge, unitMastery.get(unitId));
+    detailProgress.append(masteryBadge);
+  }
   if (stat) {
     const badge = document.createElement("span");
     badge.className = "badge badge-neutral";
@@ -504,7 +573,8 @@ function showUnitDetail() {
     });
     detailProgress.append(badge);
   }
-  detailProgress.hidden = detailProgress.childElementCount === 0;
+  detailProgress.hidden = [...detailProgress.children].every(child => child.hidden);
+  if (words.length > 0 && !unitMastery.has(unitId)) void refreshReviewReminder();
 
   startQuizButton.disabled = Boolean(message);
   quizError.hidden = !message;
@@ -1899,6 +1969,14 @@ function createUnitRow(unit, count, ready, stats) {
     : count === ready ? formatWordCount(count)
       : unitWordCounts(count, ready);
   meta.append(countSpan);
+
+  if (count > 0) {
+    const masteryTag = document.createElement("span");
+    masteryTag.className = "status-tag unit-mastery-tag";
+    masteryTag.dataset.unitMastery = unit.id;
+    applyUnitMasteryTag(masteryTag, unitMastery.get(unit.id));
+    meta.append(masteryTag);
+  }
 
   const best = stats.best.get(unit.id);
   if (best) {
