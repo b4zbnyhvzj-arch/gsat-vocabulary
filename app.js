@@ -527,10 +527,22 @@ function showUnitDetail() {
     badge.textContent = `最佳 ${accuracyFormat.format(stat.accuracy)}`;
     detailProgress.append(badge);
   }
-  if (miss > 0) {
-    const badge = document.createElement("span");
-    badge.className = "badge badge-miss";
-    badge.textContent = `${numberFormat.format(miss)} 題待複習`;
+  const unitMistakeCount = studyCache.mistakes.filter(m => m.unitId === unitId).length;
+  if (unitMistakeCount > 0) {
+    const badge = document.createElement("button");
+    badge.type = "button";
+    badge.className = "badge badge-miss badge-action";
+    badge.setAttribute("aria-label", `查看 ${unitNames.get(unitId)} 的 ${unitMistakeCount} 題錯題`);
+    badge.append(
+      document.createTextNode(`${numberFormat.format(unitMistakeCount)} 題待複習`),
+      chevronIcon("badge-chevron"),
+    );
+    badge.addEventListener("click", () => {
+      selectedReviewUnits.clear();
+      selectedReviewUnits.add(unitId);
+      renderReviewUnitsPicker();
+      showReview();
+    });
     detailProgress.append(badge);
   }
   detailProgress.hidden = detailProgress.childElementCount === 0;
