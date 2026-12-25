@@ -29,3 +29,11 @@ test("DEV ignores empty spacer rows but keeps incomplete entries for validation"
   const values=[[["教材類別"]],[["單字 ID",...Array(8),"舊紀錄 ID"],[],["incomplete"]],[[...Array(11),"題目 ID"],[]]];
   assert.deepEqual(parseSheetRanges(values),[[],[["incomplete"]],[]]);
 });
+
+test("runtime, settings and offline worker agree on the release", async () => {
+  const {APP_VERSION} = await import("../learning-data.js");
+  const {readFileSync} = await import("node:fs");
+  const read = name => readFileSync(new URL("../"+name, import.meta.url),"utf8");
+  assert.ok(read("index.html").includes('app-version">v'+APP_VERSION+'<'));
+  assert.ok(read("sw.js").includes('const VERSION = "v'+APP_VERSION+'";'));
+});
