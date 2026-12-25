@@ -2,7 +2,7 @@ const VERSION = "v0.14.1";
 const CONTENT_REVISION = "unpublished";
 const scope = new URL(self.registration.scope);
 const cachePrefix = `gsat-vocabulary:${scope.href}:`;
-const cacheName = cachePrefix + VERSION + ":shell-r21:official:" + CONTENT_REVISION;
+const cacheName = cachePrefix + VERSION + ":shell-r22:official:" + CONTENT_REVISION;
 const index = new URL("./index.html", scope);
 const assets = [
   "./index.html",
@@ -59,18 +59,40 @@ async function checkOfficialContent(read) {
   }
 }
 
+async function fetchAsset(url, attempts = 3) {
+  let lastError;
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    try {
+      const response = await fetch(new Request(url, { cache: "reload", redirect: "error" }));
+      if (response.ok) return response;
+      lastError = new Error(`Asset ${response.status}: ${url}`);
+    } catch (error) {
+      lastError = error;
+    }
+    if (attempt < attempts) await new Promise(resolve => setTimeout(resolve, 350 * attempt));
+  }
+  throw lastError;
+}
+
 self.addEventListener("install", event => {
   // An incomplete release must fail installation and leave the active worker intact.
   event.waitUntil((async () => {
-    const request = url => new Request(url, { cache: "reload", redirect: "error" });
-    const staged = new Map(await Promise.all(officialFiles.map(async name => {
-      const response = await fetch(request(officialURL(name)));
-      if (!response.ok) throw new Error("Missing official content");
-      return [name, response];
-    })));
+    const staged = new Map();
+    for (const name of officialFiles) {
+      staged.set(name, await fetchAsset(officialURL(name)));
+    }
     await checkOfficialContent(name => staged.get(name).clone());
+
     const cache = await caches.open(cacheName);
-    await cache.addAll(assets.filter(url => !officialFiles.some(name => officialURL(name) === url)).map(request));
+    const queue = assets.filter(url => !officialFiles.some(name => officialURL(name) === url));
+    const workers = Array.from({ length: Math.min(4, queue.length) }, async () => {
+      while (queue.length) {
+        const url = queue.shift();
+        const response = await fetchAsset(url);
+        await cache.put(url, response);
+      }
+    });
+    await Promise.all(workers);
     await Promise.all(officialFiles.map(name => cache.put(officialURL(name), staged.get(name))));
   })());
 });
