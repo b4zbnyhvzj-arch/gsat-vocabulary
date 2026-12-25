@@ -129,6 +129,7 @@ let wordManagerReturn = "detail"; // "detail" | "settings-units"
 let duplicateDraft = null;
 let round = null;
 let lastResultWasReview = false;
+let lastResultFromHome = false;
 let lastResultWasAdvanced = false;
 let lastMix = null;
 let selectingUnits = false;
@@ -266,7 +267,7 @@ const SWIPE_BACK_HANDLERS = new Map([
   [wordManager, () => (wordManagerReturn === "settings-units" ? showSettingsUnits() : showUnitDetail())],
   [unitEditor, () => cancelEditor()],
   [wordEditor, () => cancelEditor()],
-  [resultScreen, () => (lastResultWasReview ? showReview() : showHome())],
+  [resultScreen, () => (lastResultWasReview && !lastResultFromHome ? showReview() : showHome())],
 ]);
 let swipeBack = null;
 
@@ -1032,6 +1033,7 @@ function showResults(completed) {
 
   lastMix = completed.mixed;
   lastResultWasReview = isReview;
+  lastResultFromHome = Boolean(completed.fromHome);
   lastResultWasAdvanced = advanced;
   lastResultMistakeWordIds = !isReview
     ? [...new Set(mistakes.map(m => m.wordId).filter(Boolean))]
@@ -1047,7 +1049,7 @@ function showResults(completed) {
         return `${unitNames.get(id)} ${score.correctCount}/${score.totalQuestions}`;
       }).join(" · ")
     : unitNames.get(unitId);
-  resultBack.textContent = isReview ? "返回錯題本" : "返回單元";
+  resultBack.textContent = isReview ? (lastResultFromHome ? "返回首頁" : "返回錯題本") : "返回單元";
   document.querySelector("#correct-total").textContent = `${correctCount} / ${total}`;
   document.querySelector("#wrong-total").textContent = mistakes.length;
   document.querySelector("#accuracy").textContent = accuracyFormat.format(accuracy);
@@ -1639,9 +1641,9 @@ function showReview() {
   return practice;
 }
 
-function openReviewSession(saved, titleOverride = null) {
+function openReviewSession(saved, titleOverride = null, { fromHome = false } = {}) {
   const first = saved.answers.filter(e => e.first);
-  round = {...saved, isReview: true, answer: null, timer: null,
+  round = {...saved, isReview: true, fromHome, answer: null, timer: null,
     correctCount: first.filter(e => e.isCorrect).length,
     mistakes: first.filter(e => !e.isCorrect).map(e => ({
       wordId: e.wordId,
@@ -1688,7 +1690,7 @@ async function startTodayReview() {
     const existing = await engine().resume();
     if (home.hidden || round) return;
     if (existing?.status === "active") {
-      openReviewSession(existing);
+      openReviewSession(existing, null, { fromHome: true });
       return;
     }
     const saved = await engine().start(activeBank, {
@@ -1703,7 +1705,7 @@ async function startTodayReview() {
       await refreshReviewReminder({ force: true });
       throw Error(saved?.skipped?.[0]?.reason ?? "目前沒有可出題的到期單字。");
     }
-    openReviewSession(saved);
+    openReviewSession(saved, null, { fromHome: true });
   } catch (error) {
     homeReviewError.textContent = error.message;
     homeReviewError.hidden = false;
@@ -2764,7 +2766,7 @@ document.querySelector("#retry-quiz").addEventListener("click", () => {
   else startQuiz(lastResultWasAdvanced);
 });
 resultBack.addEventListener("click", () => {
-  if (lastResultWasReview) showReview();
+  if (lastResultWasReview && !lastResultFromHome) showReview();
   else showHome();
 });
 document.querySelector("#leave-quiz").addEventListener("click", async () => {
