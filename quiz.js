@@ -88,6 +88,7 @@ function createQuestion(answer, pool, random, exclusions, reverse) {
     return Object.freeze({
       wordId: candidate.word.id,
       english: candidate.word.english,
+      translation: reverse ? candidate.word.english : candidate.word.chineseMeanings.join("；"),
       text: reverse ? candidate.meaning : isVerb ? candidate.verbText : candidate.word.english,
       isCorrect: candidate === answer,
     });
@@ -208,6 +209,7 @@ export function createAdvancedQuiz(words, unitId, { examples, random = Math.rand
     const [answer] = selected;
     const { meaning } = prepareWord(answer, true, Object.hasOwn(settings, wordId) ? settings[wordId] : undefined);
     const options = shuffled(ids.map((id, index) => Object.freeze({
+      translation: selected[index].chineseMeanings.join("；"),
       wordId: id, english: choices[index], text: choices[index], isCorrect: index === 0,
     })), random);
     questions.push(Object.freeze({ type: ADVANCED_QUESTION_TYPE,

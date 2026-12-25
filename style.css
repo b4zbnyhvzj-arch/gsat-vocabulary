@@ -1262,6 +1262,14 @@ body.is-selecting .unit-row .row-chevron { display: none; }
   overflow-wrap: anywhere;
 }
 
+.quiz-option-translation {
+  display: block;
+  margin-top: 0.1875rem;
+  font-size: 0.9375rem;
+  line-height: 1.4;
+  color: var(--label-secondary);
+}
+
 .verb-primary { font-weight: 600; }
 .verb-forms-rest { color: var(--label-secondary); font-size: 0.9375rem; }
 

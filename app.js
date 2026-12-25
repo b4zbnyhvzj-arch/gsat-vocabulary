@@ -752,6 +752,13 @@ function answerQuestion(currentRound, index, position) {
   round.mistakes.push({ english: correct.english, meaning: question.meaning });
   buttons[position].classList.add("is-wrong");
   buttons[position].querySelector(".quiz-option-state-slot")?.replaceWith(crossIcon("quiz-option-state"));
+  question.options.forEach((option, i) => {
+    const translation = document.createElement("span");
+    translation.className = "quiz-option-translation";
+    translation.lang = currentRound.reverse ? "en" : "zh-Hant";
+    translation.textContent = option.translation;
+    buttons[i].querySelector(".quiz-option-text").append(translation);
+  });
   nextButton.hidden = false;
   nextButton.focus({ preventScroll: true });
 }
