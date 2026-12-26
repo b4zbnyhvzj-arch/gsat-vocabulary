@@ -83,7 +83,9 @@ test("rollback disables projection, keeps subsequent answers and reuses original
   assert.equal(rollback.epoch,2);
   assert.equal((await rollbackSenseMigration(tx,first.backupId)).changed,false);
   assert.equal(readProjection(await tx.capture()).catalog,null);
-  await migrateSenses(tx,bank,source);
+  assert.equal((await migrateSenses(tx,bank,source)).changed,false);
+  assert.equal(readProjection(await tx.capture()).catalog,null);
+  await migrateSenses(tx,bank,source,{forceEnable:true});
   const after=readProjection(await tx.capture());
   assert.equal(after.events.length,4);
   assert.equal(after.bindings.at(-1).senseId,q.senseId);
@@ -125,6 +127,7 @@ async function browserRun(makeQuestion,serialized) {
     await rejects(()=>failing.withSense(null,tx=>restoreSenseBackup(tx,serialized)));
     check((await data.open()).revision===null && !(await historyRows()).length,"retry failed stage");
     const revision=await run(tx=>restoreSenseBackup(tx,serialized));
+    check(JSON.parse(localStorage["gsat:sheets-kinds:v1"])[0][1]==="片語","restored G");
     check((await data.readCursor("u")).id==="address","reading cursor");
     check(revision && (await data.open()).revision===revision,"revision");
     check((await historyRows()).every(r=>r.revision===revision && r.pending===0),"no upload");
@@ -134,6 +137,7 @@ async function browserRun(makeQuestion,serialized) {
   }
   localStorage["gsat-vocabulary:bank:v1"]=JSON.stringify(bank);
   localStorage["device"]="secret";
+  localStorage["gsat:sheets-kinds:v1"]=JSON.stringify([["look up","片語"]]);
   await data.saveCursor(null,"u",{id:"address",hidden:true,auto:false});
   const schedule=()=>({due:123});
   await data.withRecords(null,store=>store.commit({event:input.events[1],upload:true,schedule}));
@@ -154,10 +158,45 @@ async function browserRun(makeQuestion,serialized) {
   check(await loadReview(null)===null,"legacy session");
   const meta=await readSenseMeta(null);
   check(meta.some(r=>r.id[2]==="session") && meta.some(r=>r.id[2]==="schedule"),"atomic metadata");
+  check(!meta.some(r=>r.id[2]==="backup") && !(await run(tx=>tx.metadata())).some(r=>r.id[2]==="backup"),"backup on hot path");
   const backup=JSON.stringify(await run(tx=>tx.capture()));
   check(!backup.includes("secret"),"credentials");
+  const frame=document.createElement("iframe");
+  document.body.append(frame);
+  const peer=frame.contentWindow;
+  const other=await peer.Function("return import('/learning-data.js')")();
+  const tabB=other.createLearningData(peer.localStorage,peer.navigator.locks);
+  const ensure=()=>tabB.withSense(null,tx=>migrateSenses(tx,bank,source));
+  for(let i=0;i<6;i++){
+    const again=await ensure();
+    check(!again.changed && again.generation===first.generation && again.epoch===first.epoch,"migration churn");
+    const next=recordAnswer({...q,id:"next"+i,rootId:"next"+i},0,{mode:"quiz",sessionId:"r"+i});
+    await run(tx=>tx.commit({event:next,schedule,sense:{guard:tx.guard}}));
+  }
+  await data.withRecords(null,store=>store.commit({event:input.events[2],schedule}));
+  check(!(await ensure()).changed,"legacy answer triggered a rebuild");
+  check((await run(tx=>tx.read())).bindings.some(b=>b.eventId==="q1"),"missing incremental binding");
+  check((await readSenseMeta(null,{includeBackups:true})).filter(r=>r.id[2]==="backup").length===1,"backup growth");
+  const {senseReviewEngine,reviewEngine}=await import("/review.js");
+  const a=senseReviewEngine(data,null), b=senseReviewEngine(tabB,null), legacy=reviewEngine(data,null);
+  await a.snapshot();
+  await b.confirm(q.senseId,true);
+  check((await a.snapshot()).states.get(q.senseId).familiar,"stale decision cache");
+  const daily=await a.start(bank,{mode:"daily"});
+  check(daily.initial===2 && (await b.activeSession()).version===2,"daily session");
+  await rejects(()=>legacy.start(bank));
+  check(!(await ensure()).changed,"active session changed generation");
+  const question=daily.questions[0];
+  await a.submit(question.id,question.options.findIndex(o=>o.isCorrect));
+  check((await b.resume()).index===1,"peer resume");
+  await b.abandon(daily.id);
+  const oldReview=await legacy.start(bank,{skill:"spelling",limit:1});
+  check((await b.activeSession()).version===1,"legacy detection");
+  await rejects(()=>b.start(bank));
+  await legacy.abandon(oldReview.id);
   await run(tx=>rollbackSenseMigration(tx,first.backupId));
-  check((await historyRows()).length===2,"preserve after rollback");
+  check(!(await ensure()).changed && !(await run(tx=>tx.read())).catalog,"automatic rollback reversal");
+  check((await historyRows()).length===10,"preserve after rollback");
   return backup;
 }
 
@@ -172,7 +211,7 @@ if (process.env.SENSE_BROWSER==="1") test("Chrome IDB transactions, stale guards
   const server=createServer(async(req,res)=>{
     if (req.url==="/") {
       res.setHeader("Content-Type","text/html; charset=utf-8");
-      res.end('<script type="module">('+browserRun.toString()+')('+question.toString()+','+
+      res.end('<body><script type="module">('+browserRun.toString()+')('+question.toString()+','+
         JSON.stringify(serialized)+').then(body=>fetch("/ok",{method:"POST",body}),e=>fetch("/fail",{method:"POST",body:e.stack}))</script>');
     } else if (req.url==="/ok" || req.url==="/fail") {
       let body="";

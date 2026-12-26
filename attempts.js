@@ -97,7 +97,8 @@ export async function commitAnswer({storage, studyKey, revision, event, alias, u
               e.sentence===event.prompt))) s.transaction.abort();
       };
       write(s);
-      s.put({id:headKey(revision),value:{...current,sequence:order}});
+      s.put({id:headKey(revision),value:{...current,sequence:order,
+        needsBinding:current.needsBinding || current.sequence!==order-1}});
       if (sense.session) s.put({id:senseKey(revision,"session","current"),value:sense.session});
     });
   });
@@ -109,7 +110,19 @@ const senseKey = (revision,kind,id) => ["sense-v1",revision ?? "",kind,id];
 const headKey = revision => senseKey(revision,"head","current");
 const prefixRange = prefix => IDBKeyRange.bound(prefix,[...prefix,[]],false,true);
 export const readSenseHead = revision => get(headKey(revision));
-export const readSenseMeta = (revision,{includeBackups=true}={}) => transaction(s => {
+export const readSenseRecord = (revision,kind,id="current") => get(senseKey(revision,kind,String(id)));
+export const readDecisions = revision => transaction(s =>
+  s.getAll(prefixRange(["sense-v1",revision ?? "","decision"])),"readonly");
+export const decisionCount = revision => transaction(s =>
+  s.count(prefixRange(["sense-v1",revision ?? "","decision"])),"readonly");
+export const readAttempt = async (revision,id) => {
+  if (typeof id!=="string") return null;
+  const row=await get(id);
+  return row && (row.revision ?? null)===revision ? readEvent(row) : null;
+};
+export const hasSenseRecord = (revision,kind,id) => transaction(s =>
+  s.count(senseKey(revision,kind,String(id))),"readonly");
+export const readSenseMeta = (revision,{includeBackups=false}={}) => transaction(s => {
   const prefix = ["sense-v1",revision ?? ""];
   return s.getAll(includeBackups ? prefixRange(prefix) :
     IDBKeyRange.bound([...prefix,"backup",[]],[...prefix,[]],true,true));
@@ -130,6 +143,19 @@ function guarded(store,expected,write) {
     }
     write(head);
   };
+}
+
+// Append only newly resolved bindings under the same sequence and generation guard.
+export function extendBindings(expected,generation,extra) {
+  return transaction(store=>guarded(store,expected,head=>{
+    if (!head?.enabled || head.generation!==generation) return store.transaction.abort();
+    const request=store.get(senseKey(expected.revision,"binding",String(generation)));
+    request.onsuccess=()=>{
+      if (!Array.isArray(request.result?.value)) return store.transaction.abort();
+      if (extra.length) store.put({...request.result,value:request.result.value.concat(extra)});
+      store.put({id:headKey(expected.revision),value:{...head,sequence:expected.sequence,needsBinding:false}});
+    };
+  }));
 }
 
 export function writeSenseMeta(expected,rows) {

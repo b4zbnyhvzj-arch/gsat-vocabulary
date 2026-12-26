@@ -48,7 +48,7 @@ export function parseSenseBackup(textValue,scope) {
     Array.isArray(b.rows) && Array.isArray(b.meta));
   for (const [k,v] of Object.entries(b.raw)) {
     check((v===null || typeof v==="string") && ([BANK_STORAGE_KEY,STORAGE_KEY,revisionKey,
-      "gsat:sheets-aliases","gsat:sheets-imported","gsat:sheets-study:v1"].includes(k) ||
+      "gsat:sheets-aliases","gsat:sheets-imported","gsat:sheets-study:v1","gsat:sheets-kinds:v1"].includes(k) ||
       k.startsWith("gsat-vocabulary:reading:v1:")));
     if (v===null || k===revisionKey) continue;
     const value = JSON.parse(v);
@@ -126,7 +126,7 @@ export async function backupBeforeMigration(tx) {
   const serialized = JSON.stringify(backup);
   parseSenseBackup(serialized,tx.scope);
   await tx.put([row(tx,"backup",id,backup)]);
-  const saved = find(await tx.metadata(),"backup",id);
+  const saved = tx.getMeta ? await tx.getMeta("backup",id) : find(await tx.metadata({includeBackups:true}),"backup",id);
   check(JSON.stringify(saved)===serialized);
   return {id,guard:tx.guard,backup:parseSenseBackup(serialized,tx.scope)};
 }
@@ -179,18 +179,33 @@ async function digest(source) {
 }
 const result = (head,changed) => ({generation:head.generation,epoch:head.epoch,backupId:head.backupId,changed});
 
-export async function migrateSenses(tx,bank,source) {
+export async function migrateSenses(tx,bank,source,{forceEnable=false}={}) {
   const {revision,epoch,sequence,bankToken} = tx.guard;
   check(bankToken==="null" || bankToken===JSON.stringify(bank));
-  const rows = await tx.metadata();
-  const head = find(rows,"head");
-  const migrationKey = [revision,1,await digest(bank),await digest(source),sequence];
-  if (head?.enabled) {
-    const active = find(rows,"generation",head.generation);
-    check(active?.map?.generation===head.generation && Array.isArray(find(rows,"binding",head.generation)));
-    validateCatalog(active);
-    if (same(head.migrationKey,migrationKey)) return result(head,false);
+  const get = async (kind,id)=>tx.getMeta ? tx.getMeta(kind,id) : find(await tx.metadata(),kind,id);
+  const head = await get("head");
+  if (head?.enabled===false && forceEnable!==true) return result(head,false);
+  const migrationKey = [revision,2,bankToken==="null" ? JSON.stringify(bank) : bankToken,await digest(source)];
+  if (head?.enabled && same(head.migrationKey,migrationKey)) {
+    if (tx.hasMeta && head.sequence===sequence && !head.needsBinding) {
+      check(await tx.hasMeta("generation",head.generation) && await tx.hasMeta("binding",head.generation));
+      return result(head,false);
+    }
+    const active = await get("generation",head.generation);
+    const bindings = await get("binding",head.generation);
+    check(active?.map?.generation===head.generation && Array.isArray(bindings));
+    if (head.sequence!==sequence || head.needsBinding) {
+      const known = new Set(bindings.map(b=>b.eventId));
+      const events = tx.history ? await tx.history() : eventsOf(await tx.capture());
+      const extra = events.filter(e=>!e.evidence && !known.has(e.id))
+        .map(e=>resolveEvent(e,active)).filter(Boolean);
+      if (tx.extendBindings) await tx.extendBindings(head.generation,extra);
+      else await tx.put([row(tx,"binding",head.generation,bindings.concat(extra)),
+        row(tx,"head","current",{...head,sequence,needsBinding:false})]);
+    }
+    return result(head,false);
   }
+  const rows = await tx.metadata();
   check((await tx.load())?.status!=="active" && find(rows,"session")?.status!=="active");
   const {id,backup} = await backupBeforeMigration(tx);
   // A rollback changes visibility, never destroys identity assigned after the snapshot.
@@ -215,7 +230,9 @@ export async function migrateSenses(tx,bank,source) {
 export async function rollbackSenseMigration(tx,backupId) {
   const rows = await tx.metadata();
   const head = find(rows,"head");
-  const backup = parseSenseBackup(JSON.stringify(find(rows,"backup",backupId)),tx.scope);
+  const saved = tx.getMeta ? await tx.getMeta("backup",backupId) :
+    find(await tx.metadata({includeBackups:true}),"backup",backupId);
+  const backup = parseSenseBackup(JSON.stringify(saved),tx.scope);
   check(backup.revision===tx.guard.revision && head?.epoch===tx.guard.epoch);
   if (head.rolledBack===backupId) return result(head,false);
   check(head.backupId===backupId && head.epoch===backup.epoch+1 &&
@@ -228,8 +245,8 @@ export async function rollbackSenseMigration(tx,backupId) {
     }
     check(previous.bankToken===tx.guard.bankToken);
   }
-  const next = {...(previous ?? {enabled:false,generation:0}),epoch:head.epoch+1,
-    sequence:tx.guard.sequence,bankToken:tx.guard.bankToken,rolledBack:backupId,backupId};
+  const next = {...(previous ?? {enabled:false,generation:0,disabledByRollback:true}),epoch:head.epoch+1,
+    needsBinding:true,sequence:tx.guard.sequence,bankToken:tx.guard.bankToken,rolledBack:backupId,backupId};
   await tx.put([row(tx,"head","current",next)]);
   return result(next,true);
 }

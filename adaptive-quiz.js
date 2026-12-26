@@ -1,4 +1,4 @@
-import {ADAPTIVE_CONFIG as config} from "./adaptive-config.js";
+import {SYNONYM_CONFLICT_GROUPS, ADAPTIVE_CONFIG as config} from "./adaptive-config.js";
 import {quizReadyWords} from "./bank.js";
 import {randomId} from "./learning-record.js";
 import {documentedForms, isBaseOnlyVerb} from "./verb-lexicon.js";
@@ -7,6 +7,7 @@ export {config as ADAPTIVE_CONFIG};
 
 const key = value => value.normalize("NFKC").toLowerCase().replace(/\s+/gu, "");
 const glosses = value => key(value).split(/[\p{P}\p{S}]+/u).filter(Boolean);
+const conflictGroup = new Map(SYNONYM_CONFLICT_GROUPS.flatMap((terms,i)=>terms.map(term=>[key(term),i])));
 const verb = pos => ["v.", "vi.", "vt."].includes(pos);
 const posKey = pos => verb(pos) ? "v." : pos === "a." ? "adj." : pos;
 const overlaps = (a,b) => {
@@ -113,7 +114,7 @@ function freeze(value) {
 }
 
 export function createSenseFactory({bank,catalog,approvedPairs,strict}) {
-  const requireApproved = strict ?? Array.isArray(approvedPairs);
+  const requireApproved = strict ?? Boolean(approvedPairs?.length);
   const approved = requireApproved ? graph(approvedPairs) : null;
   const excluded = graph(bank.quizSettings?.excludedPairs);
   const ready = new Set(quizReadyWords(bank.words).map(w => w.id));
@@ -123,7 +124,7 @@ export function createSenseFactory({bank,catalog,approvedPairs,strict}) {
   // Aggregate even non-testable meanings and homographs before checking alternatives.
   function index(english, pos, meaning) {
     const name = key(english);
-    if (!heads.has(name)) heads.set(name,{forms:new Set([name]), meanings:new Set(), senses:[], blocked:new Set()});
+    if (!heads.has(name)) heads.set(name,{forms:new Set([name]), meanings:new Set(), senses:[], blocked:new Set(), groups:new Set()});
     const head = heads.get(name);
     for (const gloss of glosses(meaning)) {
       head.meanings.add(gloss);
@@ -149,17 +150,27 @@ export function createSenseFactory({bank,catalog,approvedPairs,strict}) {
       const head = index(word.english,sense.pos,sense.meaningZh);
       head.senses.push(sense);
       for (const form of formsFor(full,sense.pos)) head.forms.add(form);
-      for (const term of source.learning?.synonyms ?? []) head.forms.add(key(term.word ?? term));
+      const synonyms = catalog.synonyms?.[word.wordId];
+      for (const term of [...(source.learning?.synonyms ?? []),...(Array.isArray(synonyms) ? synonyms : [])]) {
+        const value = term?.word ?? term;
+        if (typeof value==="string" && value.trim()) head.forms.add(key(value));
+      }
       for (const id of excluded.get(word.wordId) ?? []) head.blocked.add(id);
       if (word.kind === "word" && ready.has(word.wordId) && glosses(sense.meaningZh).length)
         entries.set(sense.senseId,{word:full,sense,head,source,cache:new Map()});
     }
   }
 
+  for (const head of heads.values()) {
+    for (const token of [...head.forms,...head.meanings]) {
+      if (conflictGroup.has(token)) head.groups.add(conflictGroup.get(token));
+    }
+  }
+
   function compatible(a,b) {
     return (!approved || approved.get(a.sense.senseId)?.has(b.sense.senseId)) &&
       a.head !== b.head && !a.head.blocked.has(b.word.wordId) && !b.head.blocked.has(a.word.wordId) &&
-      !overlaps(a.head.forms,b.head.forms) && !overlaps(a.head.meanings,b.head.meanings);
+      !overlaps(a.head.groups,b.head.groups) && !overlaps(a.head.forms,b.head.forms) && !overlaps(a.head.meanings,b.head.meanings);
   }
 
   function pickCandidates(target,triple,random) {
@@ -298,7 +309,8 @@ export function planAdaptive(ctx,scope) {
   const ready = new Set(quizReadyWords(ctx.bank.words).map(w=>w.id));
   const events = new Map(ctx.events?.map(event=>[event.id,event]));
   const questions = [], skipped = [], pool = [];
-  const counts = new Map();
+  const counts = new Map(), availableIds = new Map();
+  const history = new Map(Object.entries(scope.draws ?? {}).map(([id,ids])=>[id,new Set(ids)]));
   for (const word of ctx.catalog.words) {
     const {wordId,kind,unitId} = word;
     if (kind !== "word" || !ready.has(wordId) || !units.has(unitId) || (words && !words.has(wordId))) continue;
@@ -313,13 +325,20 @@ export function planAdaptive(ctx,scope) {
         continue;
       }
       counts.set(wordId,0);
-      pool.push({wordId,senseId,level,skills,head:key(word.english),score:priority(state,sense,ctx.now,events)});
+      if (!availableIds.has(unitId)) availableIds.set(unitId,new Set());
+      availableIds.get(unitId).add(wordId);
+      pool.push({unitId,wordId,senseId,level,skills,head:key(word.english),score:priority(state,sense,ctx.now,events)});
     }
   }
-  const limit = Math.floor(scope.limit ?? counts.size);
+  for (const [id,ids] of availableIds) {
+    history.set(id,new Set([...(history.get(id) ?? [])].filter(w=>ids.has(w))));
+  }
+  const limit = Math.min(scope.draws ? counts.size : Infinity,Math.floor(scope.limit ?? counts.size));
   while (pool.length && questions.length < limit) {
     const round = pool.reduce((min,c)=>Math.min(min,counts.get(c.wordId)),Infinity);
-    const next = pool.filter(c=>counts.get(c.wordId) === round);
+    const cycle = pool.filter(c=>counts.get(c.wordId) === round);
+    const fresh = cycle.filter(c=>!history.get(c.unitId).has(c.wordId));
+    const next = scope.draws && fresh.length ? fresh : cycle;
     let eligible = next;
     for (let gap=config.gap;gap>0;gap--) {
       const recent = questions.slice(-gap);
@@ -333,8 +352,12 @@ export function planAdaptive(ctx,scope) {
     const item = weighted(buckets[level],c=>c.score,random);
     const skill = weighted(item.skills,()=>1,random);
     questions.push(build(item.senseId,skill,random));
+    const seen = history.get(item.unitId);
+    if (seen.size===availableIds.get(item.unitId).size) seen.clear();
+    seen.add(item.wordId);
     pool.splice(pool.indexOf(item),1);
     counts.set(item.wordId,round+1);
   }
-  return {questions,skipped,status:questions.length ? "active" : "empty"};
+  const drawnWordIds = Object.fromEntries([...history].map(([id,seen])=>[id,[...seen]]));
+  return {questions,skipped,drawnWordIds,status:questions.length ? "active" : "empty"};
 }

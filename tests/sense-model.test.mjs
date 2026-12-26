@@ -100,3 +100,33 @@ test("new senses are distinct, duplicate claims stay pending, local study transl
   assert.equal(duplicate.words[0].senses.length,3);
   assert.throws(()=>reconcileCatalog(bank,{...source,sourceKey:"other"},next.map));
 });
+
+test("G survives a rows-free reload even with complete verb triples",()=>{
+  const empty={schemaVersion:1,units:[],words:[],quizSettings:{wordSettings:{},excludedPairs:[]}};
+  const rows=[["x","B","U","look up","查閱","look up / looked up / looked up","片語"]];
+  const {bank,kinds,aliases,studyRows}=prepareSheets(empty,[[["B","U",1]],rows,[]]);
+  assert.equal(bank.words[0].partOfSpeech,"v.");
+  assert.equal(kinds.get("x"),"片語");
+  const source=senseSource([],aliases,studyRows,{sourceKey:"local",kinds:new Map([...kinds])});
+  const prior=reconcileCatalog(bank,{...source,kinds:new Map()});
+  const word=reconcileCatalog(bank,source,prior.map).words[0];
+  assert.equal(word.senses[0].senseId,prior.words[0].senses[0].senseId);
+  assert.equal(word.kind,"phrase");
+  assert.equal(word.senses.length,1);
+});
+
+test("only bound or explicitly authorized static examples grant context rights",()=>{
+  const {bank,source,input}=makeFixture();
+  const id=input.catalog.words[0].senses[0].senseId;
+  source.approved=[];
+  source.content.entries.address.examples={
+    bound:{sentence:"Write your address here.",senseId:id},
+    blank:{sentence:"Write your ___ here.",senseId:id},
+    unknown:{sentence:"That address is wrong.",quizAllowed:true}
+  };
+  source.content.entries.apple={examples:{ok:{sentence:"Eat an apple.",quizAllowed:true},
+    plain:{sentence:"An apple falls."}}};
+  const [address,apple]=reconcileCatalog(bank,source,input.catalog.map).words;
+  assert.deepEqual(address.senses.flatMap(s=>s.examples.filter(e=>e.quizAllowed).map(e=>e.exampleId)),["bound"]);
+  assert.deepEqual(apple.senses[0].examples.map(e=>e.quizAllowed),[true,false]);
+});

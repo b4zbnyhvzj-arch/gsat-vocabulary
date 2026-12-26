@@ -6,7 +6,7 @@ import {STORAGE_KEY, createStudyStorage} from "../storage.js";
 import {RESTORE_REVISION} from "../learning-data.js";
 import {exportRow, senseSkillKey} from "../learning-record.js";
 import {migrateSenses, readProjection, rollbackSenseMigration, parseSenseBackup} from "../sense-migration.js";
-import {senseReviewEngine} from "../review.js";
+import {reviewEngine,senseReviewEngine} from "../review.js";
 
 function createMockSenseData() {
   const {bank, source} = makeFixture();
@@ -45,7 +45,13 @@ function createMockSenseData() {
     });
   }
 
+  let legacy=null;
   const data = {
+    withRecords:(_,action)=>action({
+      history:async()=>rows.map(r=>r.event),mistakes:()=>[],
+      load:async()=>legacy,save:async s=>{legacy=s;},
+      senseSession:async()=>meta.find(r=>r.id[2]==="session")?.value
+    }),
     async withSense(expected, action) {
       const guard = makeGuard();
       if (expected !== null && Object.keys(guard).some(k => guard[k] !== expected[k])) {
@@ -54,7 +60,8 @@ function createMockSenseData() {
       const tx = {
         scope,
         guard,
-        load: async () => null,
+        load: async () => legacy,
+        attempt: async id=>rows.find(r=>r.id===id)?.event,
         metadata: async () => structuredClone(meta),
         capture: async () => buildBackup(),
         read: async () => readProjection(buildBackup()),
@@ -101,7 +108,7 @@ function createMockSenseData() {
       return action(tx);
     },
   };
-  return {data, bank, source, rows, scope};
+  return {data, bank, source, rows, scope, meta};
 }
 
 test("senseReviewEngine closed loop: migration, non-strict adaptive quiz, mistake aggregation, daily, confirm, rollback and backup", async () => {
@@ -213,4 +220,80 @@ test("senseReviewEngine closed loop: migration, non-strict adaptive quiz, mistak
   assert.equal(rolled.changed, true);
   assert.equal((await engine.snapshot()).catalog, null);
   assert.equal(rows.length, parsed.rows.length);
+});
+
+test("two clients share eligibility, daily passes, decisions and mutually exclusive review sessions",async()=>{
+  const {bank,source,data,meta,rows}=createMockSenseData();
+  source.content.entries.address.examples.speech={sentence:"He gave an address.",quizAllowed:true};
+  source.approved.push({wordId:"address",pos:"n.",meaningZh:"演說",exampleIds:["speech"],source:"fixture"});
+  const migrate=()=>data.withSense(null,tx=>migrateSenses(tx,bank,source));
+  const first=await migrate();
+  const a=senseReviewEngine(data,null), b=senseReviewEngine(data,null), v1=reviewEngine(data,null);
+  const ids=(await a.snapshot()).catalog.words[0].senses.filter(s=>s.pos==="n.").map(s=>s.senseId);
+  const now=Date.parse("2026-04-01T02:00:00Z");
+  const questions=await Promise.all(ids.map(async id=>(await a.plan(bank,{
+    unitIds:["u"],senseIds:[id],limit:1,random:()=>0})).questions[0]));
+  const miss=async i=>{
+    const q=questions[i];
+    await a.quiz(q,q.options.findIndex(o=>!o.isCorrect),{sessionId:"s"+i,mode:"quiz",now},
+      {id:"s"+i,unitId:"u",totalQuestions:0,correctCount:0});
+    assert.deepEqual(await migrate(),{...first,changed:false});
+  };
+  await miss(0);
+  for(const mode of ["smart","weak","custom","daily","study","drill"]){
+    assert.equal((await b.start(bank,{mode,senseIds:[ids[1]],now})).status,"empty");
+    const s=await b.start(bank,{mode,senseIds:ids,now});
+    if(mode==="study"){assert.deepEqual(s.senseIds,[ids[0]]);continue;}
+    assert.equal(s.initial,mode==="daily"?2:1);
+    assert.ok(s.questions.every(q=>q.senseId===ids[0]));
+    await b.abandon(s.id);
+  }
+  const legacy=await v1.start(bank,{skill:"spelling",limit:1});
+  assert.equal((await a.activeSession()).version,1);
+  await assert.rejects(a.start(bank,{mode:"daily"}),/未完成/);
+  await v1.abandon(legacy.id);
+  await miss(1);
+  await a.query(bank,now);
+  await b.confirm(ids[0],true);
+  assert.equal((await a.query(bank,now)).items.find(i=>i.sense.senseId===ids[0]).state.familiar,true);
+  const s=await a.start(bank,{now,mode:"daily"});
+  assert.deepEqual(s.questions.map(q=>q.skill),["zh-en","zh-en","en-zh","en-zh"]);
+  assert.deepEqual(s.questions.slice(0,2).map(q=>q.senseId),s.questions.slice(2).map(q=>q.senseId));
+  assert.equal((await b.activeSession()).version,2);
+  await assert.rejects(v1.start(bank),/未完成/);
+  assert.equal((await migrate()).changed,false);
+  const q=s.questions[0];
+  const proof=rows.find(r=>r.id===s.wrongIds[q.senseId]);
+  proof.event.isCorrect=true;
+  await assert.rejects(b.submit(q.id,0),/沒有答錯/);
+  proof.event.isCorrect=false;
+  await b.submit(q.id,q.options.findIndex(o=>o.isCorrect),{now});
+  assert.equal((await migrate()).generation,first.generation);
+  const reopened=senseReviewEngine(data,null);
+  assert.equal((await reopened.resume()).index,1);
+  await reopened.abandon(s.id);
+  assert.equal(await a.activeSession(),null);
+  assert.equal(meta.filter(r=>r.id[2]==="backup").length,1);
+});
+
+test("authorized static single-sense context closes Lv0 to Lv3 over separate days",async()=>{
+  const {bank,source,data,meta}=createMockSenseData();
+  source.content={schemaVersion:1,entries:{apple:{examples:{one:{sentence:"Eat an apple.",quizAllowed:true}}}}};
+  source.approved=[];
+  const engine=senseReviewEngine(data,null);
+  const migrate=()=>data.withSense(null,tx=>migrateSenses(tx,bank,source));
+  const first=await migrate();
+  const id=(await engine.snapshot()).catalog.words[1].senses[0].senseId;
+  const levels=[0];
+  for(let i=0;i<8;i++){
+    const now=Date.UTC(2026,0,i+1);
+    const [q]=(await engine.plan(bank,{unitIds:["u"],senseIds:[id],limit:1,now,random:()=>0})).questions;
+    if(i===5) assert.equal(q.skill,"context-sense");
+    await engine.quiz(q,q.skill==="spelling"?"apple":q.options.findIndex(o=>o.isCorrect),
+      {mode:"quiz",sessionId:"r"+i,now},{id:"r"+i,unitId:"u",totalQuestions:0,correctCount:0});
+    assert.deepEqual(await migrate(),{...first,changed:false});
+    levels.push((await engine.snapshot()).states.get(id).mastery);
+  }
+  assert.deepEqual(levels,[0,0,1,1,1,2,2,2,3]);
+  assert.equal(meta.filter(r=>r.id[2]==="backup").length,1);
 });

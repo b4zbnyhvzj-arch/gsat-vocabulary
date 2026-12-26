@@ -78,13 +78,14 @@ function examples(word,source,c,only,senseId) {
   const rows = new Map();
   const approved = new Set(approvals(source,c).flatMap(a => a.exampleIds ?? []));
   const key = source.aliases?.get(word.id) ?? word.id;
-  const entry = source.content?.entries?.[key];
+  const entry = source.content?.entries?.[key] ?? source.content?.entries?.[word.id];
   for (const [exampleId,e] of Object.entries(entry?.examples ?? {})) {
     if (!text(e?.sentence)) continue;
     const linked = e.senseId && (e.senseId === senseId || e.senseId === c.externalId);
     if (e.senseId ? !linked : !only && !approved.has(exampleId)) continue;
     rows.set(exampleId,{exampleId,sentence:e.sentence,translation:text(e.translation)?e.translation:null,
-      quizAllowed:approved.has(exampleId)});
+      quizAllowed:e.quizAllowed!==false && Boolean(approved.has(exampleId) || linked || (only && e.quizAllowed===true)) &&
+        !/[_＿\p{Script=Han}]|\(\s*\)|\[\s*\]/u.test(e.sentence) && /[.!?]["'”’)]*\s*$/.test(e.sentence)});
   }
   // Position in private content never identifies a sense or grants quiz rights.
   if (only) {
@@ -152,6 +153,12 @@ export function reconcileCatalog(bank,source,prior,newId=randomId) {
       const fp = makeFingerprint(map.sourceKey,wordId,c.pos,c.meaningZh);
       const old = byWord.get(wordId) ?? [];
       const matches = old.filter(e=>e.fingerprints.includes(fp));
+      // A newly retained G column may correct an inferred verb label. Reuse
+      // identity only for an unambiguous, otherwise identical former verb.
+      if (!matches.length && source.kinds?.get(wordId)==="片語" && old.length===1 &&
+          old[0].fingerprints.includes(makeFingerprint(map.sourceKey,wordId,"v.",c.meaningZh))) {
+        matches.push(old[0]);
+      }
       const approved = approvals(source,c);
       const a = approved[0];
       const explicit = a?.senseId && byId.get(a.senseId);
@@ -206,7 +213,18 @@ export function reconcileCatalog(bank,source,prior,newId=randomId) {
     if (blocked.has(e.wordId) && e.state !== "retired") e.state = "pending";
     else if (source.complete) e.state = "retired";
   }
-  return {words:words.map(validateWord),map,conflicts:map.pending,bankToken:JSON.stringify(bank)};
+  const synonyms = new Map();
+  for (const word of bank.words) {
+    const row = source.studyRows?.get(word.id);
+    const entries = source.content?.entries;
+    const entry = entries?.[source.aliases?.get(word.id)] ?? entries?.[word.id];
+    const terms = Array.isArray(entry?.synonyms) ? entry.synonyms.map(t=>t?.word ?? t) : [];
+    if (text(row?.[0]) && head(row[0])===head(word.english) && text(row[3]))
+      terms.push(...row[3].split(/[;,；，、\n]/));
+    const clean = terms.filter(t=>text(t) && t.trim()!=="無合適常用詞");
+    if (clean.length) synonyms.set(word.id,clean);
+  }
+  return {words:words.map(validateWord),map,synonyms:Object.fromEntries(synonyms),conflicts:map.pending,bankToken:JSON.stringify(bank)};
 }
 
 export function resolveEvent(event,catalog) {

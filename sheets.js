@@ -79,7 +79,7 @@ export function prepareSheets(bank, [index, rows, legacy], baseline=new Map()) {
     aliases.set(id,id);
   }
   check(ids.size && [...units.values()].every(g=>g.left===0));
-  return {bank:validateBank(next), aliases, imported, studyRows};
+  return {bank:validateBank(next), aliases, imported, studyRows, kinds:extractKinds(rows,aliases)};
 }
 
 // Overlay the read-only Sheet on study cards only. Never persist it in the quiz bank.
@@ -215,8 +215,12 @@ export async function verifySource(id) {
 }
 
 // Preserve the original G column even when verb-form inference took precedence.
-export function senseSource(rows, aliases, studyRows, options) {
+export function extractKinds(rows,aliases) {
   const kinds = new Map(rows.map(row => [row[0], row[6]]));
+  return new Map([...aliases].filter(([,remote])=>kinds.get(remote)).map(([local,remote]) => [local,kinds.get(remote)]));
+}
+
+export function senseSource(rows, aliases, studyRows, options={}) {
   return {...options, aliases, studyRows,
-    kinds:new Map([...aliases].map(([local,remote]) => [local,kinds.get(remote)]))};
+    kinds:rows.length ? extractKinds(rows,aliases) : options.kinds ?? new Map()};
 }

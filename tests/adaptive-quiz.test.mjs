@@ -78,6 +78,7 @@ test("scope intersection, gap, first cycle, exhaustion and skips",()=>{
   assert.equal(new Set(qs.slice(0,6).map(q=>q.wordId)).size,6);
   assert.equal(qs[6].wordId,"address");
   assert.ok(qs.every(q=>q.prompt.trim()));
+  ctx.strict = true;
   ctx.approvedPairs = [];
   for (const state of ctx.states.values()) state.mastery = 0;
   const empty = run({limit:100});
@@ -184,4 +185,61 @@ test("a new cycle avoids both recent heads, then relaxes only as necessary",()=>
   assert.deepEqual(run(3),["bridge","river","apple","bridge","river","apple"]);
   assert.deepEqual(run(2),["river","apple","river","apple"]);
   assert.deepEqual(run(1),["apple","apple"]);
+});
+
+test("bike and bicycle never share a question, even with pair approvals",async()=>{
+  const {reconcileCatalog}=await import("../sense-model.js");
+  const {SYNONYM_CONFLICT_GROUPS}=await import("../adaptive-config.js");
+  assert.ok(Object.isFrozen(SYNONYM_CONFLICT_GROUPS) && SYNONYM_CONFLICT_GROUPS.every(Object.isFrozen));
+  const {bank}=makeFixture();
+  const names=[["bike","腳踏車"],["bicycle","自行車"],["tree","樹"],["desk","書桌"],["river","河流"]];
+  const words=bank.words.slice(1,6).map((w,i)=>({...w,english:names[i][0],chineseMeanings:[names[i][1]]}));
+  bank.quizSettings.wordSettings={};
+  const source={sourceKey:"local",aliases:new Map(),approved:[],content:{}};
+  for (const n of [4,5]) {
+    bank.words=words.slice(0,n);
+    const catalog=reconcileCatalog(bank,source);
+    const ids=catalog.words.map(w=>w.senses[0].senseId);
+    const pairs=ids.flatMap((a,i)=>ids.slice(i+1).map(b=>[a,b]));
+    for(const opts of [{approvedPairs:[]},{strict:false},{strict:true,approvedPairs:pairs}]){
+      const f=createSenseFactory({bank,catalog,...opts});
+      for (const id of ids) for (const skill of ["zh-en","en-zh"]) {
+        assert.equal(f.probe(id,skill),n===5);
+        const q=f.build(id,skill,()=>0);
+        if(n===4) assert.equal(q,null);
+        else assert.ok(q.options.filter(o=>[ids[0],ids[1]].includes(o.senseId)).length<=1);
+      }
+    }
+    assert.equal(createSenseFactory({bank,catalog,strict:true,approvedPairs:[]}).probe(ids[0],"zh-en"),false);
+  }
+});
+
+test("automatic exclusions cover source synonyms and cross-language groups",async()=>{
+  const {reconcileCatalog}=await import("../sense-model.js");
+  for(const kind of ["sheet","static","group"]){
+    const {bank,source}=makeFixture();
+    bank.words=bank.words.slice(1,5);
+    bank.quizSettings.wordSettings={};
+    if(kind==="sheet") source.studyRows.set("apple",["apple","","","other；ＲＩＶＥＲ"]);
+    if(kind==="static") source.content.entries.apple={synonyms:[{word:"river"}]};
+    if(kind==="group"){
+      bank.words[0].english="bike";
+      bank.words[1].chineseMeanings=["其他；單 車"];
+    }
+    const catalog=reconcileCatalog(bank,source);
+    assert.equal(createSenseFactory({bank,catalog}).probe(catalog.words[0].senses[0].senseId,"zh-en"),false,kind);
+  }
+});
+
+test("draws rotate unseen words across reloads and exhaust before repeats",()=>{
+  const {ctx}=makeFixture();
+  const run=(draws,limit)=>planAdaptive(ctx,{...scope,draws,limit});
+  const first=run({other:["x"]},3);
+  const second=run(JSON.parse(JSON.stringify(first.drawnWordIds)),4);
+  const ids=q=>q.wordId;
+  assert.equal(new Set([...first.questions,...second.questions.slice(0,3)].map(ids)).size,6);
+  assert.equal(new Set(second.questions.map(ids)).size,4);
+  assert.deepEqual(second.drawnWordIds.other,["x"]);
+  assert.deepEqual(second.drawnWordIds.u,[second.questions[3].wordId]);
+  assert.equal(run({},99).questions.length,6);
 });

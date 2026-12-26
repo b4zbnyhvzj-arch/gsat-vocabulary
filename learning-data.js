@@ -1,7 +1,8 @@
 import {production} from "./environment.js";
 import {randomId} from "./learning-record.js";
 import {BANK_STORAGE_KEY, createBankStorage, validateBank} from "./bank.js";
-import {historyRows, readReviewMeta, readSenseMeta, readSenseHead, stageSenseBackup, finishSenseStage,
+import {readSenseRecord, hasSenseRecord, readDecisions, decisionCount, readAttempt, extendBindings,
+  historyRows, readReviewMeta, readSenseMeta, readSenseHead, stageSenseBackup, finishSenseStage,
   writeSenseMeta, commitAnswer, finishAnswer, marker, eventSequence, eventsFor, loadReview, saveReview} from "./attempts.js";
 import {STORAGE_KEY, createStudyStorage} from "./storage.js";
 
@@ -10,7 +11,7 @@ export const RESTORE_JOURNAL = "gsat-vocabulary:restore-undo:v1";
 export const RESTORE_REVISION = "gsat-vocabulary:restore-revision:v1";
 const keys = [BANK_STORAGE_KEY, STORAGE_KEY, RESTORE_REVISION];
 const emptyStudy = {mistakes: [], quizResults: []};
-const auxiliaryKeys = ["gsat:sheets-aliases","gsat:sheets-imported","gsat:sheets-study:v1"];
+const auxiliaryKeys = ["gsat:sheets-aliases","gsat:sheets-imported","gsat:sheets-study:v1","gsat:sheets-kinds:v1"];
 const auxiliary = key => auxiliaryKeys.includes(key) || key.startsWith("gsat-vocabulary:reading:v1:");
 const stageKey = "gsat-vocabulary:sense-stage:v1";
 const lockName = "gsat-vocabulary:data:v1";
@@ -215,6 +216,7 @@ export function createLearningData(storage, locks) {
       sequence: () => eventSequence(revision),
       history: () => eventsFor(revision),
       load: () => loadReview(revision),
+      senseSession: async () => (await readSenseRecord(revision,"session"))?.value,
       save: session => saveReview(revision, session),
       commit: ({event, snapshot, alias, upload, session, schedule, sense}) => {
         if (sense && (sense.guard.revision!==revision ||
@@ -267,14 +269,34 @@ export function createLearningData(storage, locks) {
           map:catalog?.map ?? null,epoch:active?.epoch ?? 0};
       };
       const tx = {...store,guard,scope,capture,
-        metadata:()=>readSenseMeta(revision),
+        metadata:options=>readSenseMeta(revision,options),
+        getMeta:async (kind,id)=>(await readSenseRecord(revision,kind,id))?.value,
+        hasMeta:(kind,id)=>hasSenseRecord(revision,kind,id),
+        decisions:()=>readDecisions(revision),
+        bindingPending:Boolean(head && (head.needsBinding || head.sequence!==sequence)),
+        decisionCount:()=>decisionCount(revision),
+        attempt:id=>readAttempt(revision,id),
+        extendBindings:(generation,extra)=>{
+          current();
+          return extendBindings(guard,generation,extra);
+        },
         put:rows=>{
           current();
           return writeSenseMeta({...guard,previousBankToken:head?.bankToken},rows);
         },
         read:async ()=>{
           const {readProjection} = await import("./sense-migration.js");
-          return readProjection(await capture());
+          current();
+          const [rows,decisions,catalog,bindings] = await Promise.all([
+            historyRows(),readDecisions(revision),
+            head?.enabled && readSenseRecord(revision,"generation",head.generation),
+            head?.enabled && readSenseRecord(revision,"binding",head.generation)
+          ]);
+          if (head?.enabled && (!catalog || !bindings)) fail("缺少詞義資料，已停止。");
+          const meta = [...decisions,{id:["sense-v1",revision ?? "","head","current"],value:head}];
+          if (catalog) meta.push(catalog,bindings);
+          return readProjection({meta,sequence,epoch:guard.epoch,raw:{[STORAGE_KEY]:before[1]},
+            rows:rows.filter(r=>(r.revision ?? null)===revision)});
         },
         restorePrivate:async backup=>{
           current();
