@@ -507,3 +507,28 @@ test("a sense without sentences reaches Lv3 by spelling and keeps it after a sen
   assert.equal((await engine.snapshot()).states.get(id).mastery, 2);
   assert.equal((await engine.plan(bank, {unitIds: ["u"], senseIds: [id], now, random: () => 0})).questions[0].skill, "context-sense");
 });
+
+test("a paused v0.17.0 catalog never promotes by spelling only to demote after re-enabling", async () => {
+  for (const quizAllowed of [true, false]) {
+    const {bank, source, data, meta} = createMockSenseData();
+    const engine = senseReviewEngine(data, null);
+    const migrate = options => data.withSense(null, tx => migrateSenses(tx, bank, source, options));
+    if (!quizAllowed) { source.approved = []; source.content = {}; }
+    await migrate();
+    for (const entry of meta.find(r => r.id[2] === "generation").value.map.entries) delete entry.contextGenerations;
+    meta.find(r => r.id[2] === "head").value.autoMigrationPaused = true;
+    const sense = (await engine.snapshot()).catalog.words[0].senses[1];
+    assert.equal(sense.examples.some(e => e.quizAllowed), quizAllowed);
+    const level = async () => (await engine.snapshot()).states.get(sense.senseId).mastery;
+    const {questions: [template]} = await engine.plan(bank, {unitIds: ["u"], senseIds: [sense.senseId], limit: 1, random: () => 0});
+    for (let i = 0; i < 8; i++) {
+      const skill = i === 6 ? "spelling" : "zh-en";
+      const q = {...template, id: "old" + i, rootId: "old" + i, skill, ...(skill === "spelling" ? {options: []} : {})};
+      await engine.quiz(q, respond(q, true), {sessionId: "o" + i, mode: "quiz", now: Date.UTC(2026, 0, i + 1)}, progress(i));
+    }
+    assert.equal(await level(), 2);
+    assert.equal((await migrate()).paused, true);
+    assert.equal((await migrate({forceEnable: true})).changed, true);
+    assert.equal(await level(), quizAllowed ? 2 : 3);
+  }
+});

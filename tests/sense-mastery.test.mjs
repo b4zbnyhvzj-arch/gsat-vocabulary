@@ -142,6 +142,7 @@ test("without a context sentence, unhinted spelling closes Lv3, and later exampl
   assert.equal(run([], ...five, {}, {...spelling, ...hint}, {at: after}, {at: after}).mastery, 2);
   assert.equal(run([], ...five, {}, spelling, {}).mastery, 2, "one day is not enough");
   // The answers above belong to generation 1.
+  assert.equal(run(undefined, ...promoted).mastery, 2, "v0.17.0 catalog without a log keeps the old rule");
   assert.equal(run([2], ...promoted).mastery, 3, "example added later");
   assert.equal(run([0], ...promoted).mastery, 2, "example existed at the time");
   assert.equal(run([0, 1], ...promoted).mastery, 3, "example removed before");

@@ -35,6 +35,9 @@ export const makeFingerprint = (sourceKey,wordId,pos,meaningZh) =>
 const head = s => s.normalize("NFKC").trim().toLowerCase();
 const phrase = (w,src) => w.partOfSpeech === "phr." || src.kinds?.get(w.id) === "片語";
 
+// A gloss needs a letter or digit; punctuation alone is not a meaning.
+const hasMeaning = s => /[\p{L}\p{N}]/u.test(s);
+
 function splitGloss(value, fallback) {
   const segments = [""];
   let depth = 0;
@@ -47,8 +50,10 @@ function splitGloss(value, fallback) {
   if (depth) return [];
   const result = [];
   let group = null;
-  for (const segment of segments.map(s => s.trim()).filter(normalizeGloss)) {
-    const label = segment.match(/^([a-z]+\.)\s*(.+)$/i);
+  for (const segment of segments.map(s => s.trim()).filter(hasMeaning)) {
+    const label = segment.match(/^([a-z]+\.)\s*(.*)$/i);
+    // "v." or "n. 。" names a part of speech without giving any meaning.
+    if (label && parts.has(label[1].toLowerCase()) && !hasMeaning(label[2])) continue;
     if (label && parts.has(label[1].toLowerCase())) {
       group = [{pos:label[1].toLowerCase(),meaningZh:label[2].trim()}];
       result.push(group);

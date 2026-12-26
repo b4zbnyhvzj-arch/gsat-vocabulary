@@ -38,6 +38,9 @@ test("parse only explicit outer labels, preserve synonyms, group phrases, reject
   assert.deepEqual(glosses("甲;乙\n丙；adj. 丁；戊"),["n.甲","n.乙","n.丙","adj.丁","adj.戊"]);
   assert.deepEqual(glosses("甲；甲；；。；"),["n.甲"]);
   assert.deepEqual(glosses("甲；乙","phr."),["phr.甲；乙"]);
+  for (const empty of ["甲；n. 。","甲；v. ","甲；v.","n.；甲","；。；甲"]) assert.deepEqual(glosses(empty),["n.甲"],empty);
+  assert.deepEqual(glosses("甲；v.；乙；adj. 、；丙"),["n.甲","n.乙","n.丙"]);
+  for (const empty of ["n.","。","n. 。；v."]) assert.deepEqual(glosses(empty),[],empty);
   w.chineseMeanings=["蘋果"];
   w.partOfSpeech="未標示";
   assert.equal(reconcileCatalog(bank,source,input.catalog.map).words[1].kind,"legacy");

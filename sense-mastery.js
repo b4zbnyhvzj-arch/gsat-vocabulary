@@ -48,10 +48,12 @@ function takeSlot(event, senseId, roots, slots) {
 }
 
 // The log lists generations where a context sentence appeared, then vanished.
-// Answers without a generation predate sense records.
+// Answers without a generation predate sense records. A v0.17.0 catalog has no
+// log, so it keeps the old context rule until migration writes one.
 function needsContext(log, event) {
+  if (!log) return true;
   const generation = event.evidence?.generation ?? 0;
-  return (log ?? []).filter(start => start <= generation).length % 2 === 1;
+  return log.filter(start => start <= generation).length % 2 === 1;
 }
 
 function grade(state, event, contextLog) {
