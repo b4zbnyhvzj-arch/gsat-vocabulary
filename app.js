@@ -396,7 +396,7 @@ function renderHomeReviewCard() {
   homeReviewLabel.textContent = activeSession ? "繼續練習" : "今日建議複習";
   homeReviewTitle.textContent = incompatible ? "請先結束舊版混合複習，已作答紀錄會保留" : activeSession
     ? `${mode} · 第 ${activeSession.index + 1} / ${activeSession.questions.length} 題`
-    : roundCount ? `建議練習 ${roundCount} 個單字 · 先中選英，再英選中 · 約 ${estimateReviewMinutes(roundCount * 2)} 分鐘`
+    : roundCount ? `建議練習 ${roundCount} 個單字 · 約 ${estimateReviewMinutes(roundCount * 2)} 分鐘`
     : stats.empty ? "目前沒有錯題" : "目前沒有適合推薦的錯題";
   homeReviewMeta.hidden = stats.empty;
   homeReviewMeta.textContent = stats.empty ? "" :
