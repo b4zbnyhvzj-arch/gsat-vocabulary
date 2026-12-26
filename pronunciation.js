@@ -48,8 +48,13 @@ function pickEnglishVoice(voices) {
 // in memory only, and never replace a local voice with a network service.
 const stalledVoices = new Set();
 const voiceId = v => v.voiceURI || v.name || v.lang;
+// WebKit marks every Apple voice as default and lists effects such as Albert
+// and Bells right after Samantha. Use them only on a device with nothing else.
+const isNovelty = v => /^com\.apple\.speech\.synthesis\.voice\./.test(v.voiceURI ?? "");
 function quizVoice(voices) {
-  const us = voices.filter(v => v.localService && /^en[-_]US$/i.test(v.lang));
+  const local = voices.filter(v => v.localService && /^en[-_]US$/i.test(v.lang));
+  const spoken = local.filter(v => !isNovelty(v));
+  const us = spoken.length ? spoken : local;
   if (!us.length) return pickEnglishVoice(voices);
   const candidates = us.filter(v => !stalledVoices.has(voiceId(v)));
   if (!candidates.length) {
@@ -59,6 +64,11 @@ function quizVoice(voices) {
   }
   return candidates.find(v => v.default) || candidates[0];
 }
+
+// Longest wait for an end event, counted from the first word boundary, which
+// WebKit fires when sound starts. It exceeds the full length, trailing silence
+// included, of every word measured with the macOS en-US voices.
+export const speechLimit = word => 700 + word.length * 70;
 
 function speak(word, rate, timing) {
   return new Promise(resolve=>{
@@ -129,6 +139,7 @@ function speak(word, rate, timing) {
         player.lang=voice?.lang || "en-US";
         player.rate=rate ?? 1;
         if (voice) player.voice=voice;
+        if (timing) Object.assign(timing, {voice:voice?.name, attempts:id, sound:null});
         player.onend=()=>{ if (current()) done(true); };
         player.onerror=e=>fail(e?.error);
         if (!rate) {
@@ -138,19 +149,30 @@ function speak(word, rate, timing) {
           // native start supersedes that estimate, never the other way around.
           let staleSpeaking=Boolean(speechSynthesis.speaking);
           let queuedTicks=0;
-          const markStarted=(native=false)=>{
-            if (!current() || nativeStarted || (started && !native)) return;
-            nativeStarted=native;
-            started=true;
-            timing.start=performance.now();
+          // A stuck speaking flag must not block the next question.
+          const limit=ms=>{
             clearTimeout(timer);
-            // A stuck speaking flag must not block the next question.
             timer=setTimeout(()=>{
               if (!current()) return;
               if (voice?.localService) stalledVoices.add(voiceId(voice));
               done(true, "timeout");
               cancel();
-            }, Math.max(1800, word.length * 150 + 600));
+            }, ms);
+          };
+          const markStarted=(native=false)=>{
+            if (!current() || nativeStarted || (started && !native)) return;
+            nativeStarted=native;
+            started=true;
+            timing.start=performance.now();
+            // onstart can precede the sound by a second on a cold engine.
+            if (timing.sound == null) limit(Math.max(1800, word.length * 150 + 600));
+          };
+          player.onboundary=()=>{
+            if (!current() || timing.sound != null) return;
+            timing.sound=performance.now();
+            staleSpeaking=false;
+            markStarted(true);
+            limit(speechLimit(word));
           };
           player.onstart=()=>{
             if (!current()) return;
