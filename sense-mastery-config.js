@@ -1,0 +1,8 @@
+export const SENSE_MASTERY_CONFIG = Object.freeze({
+  version: 1,
+  up: Object.freeze([2, 3, 3]),
+  down: Object.freeze([0, 2, 2, 1]),
+  days: 2,
+  context: 1,
+  offsetHours: 8
+});
