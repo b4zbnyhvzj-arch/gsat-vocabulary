@@ -2,7 +2,7 @@ const VERSION = "v0.16.1";
 const CONTENT_REVISION = "unpublished";
 const scope = new URL(self.registration.scope);
 const cachePrefix = `gsat-vocabulary:${scope.href}:`;
-const cacheName = cachePrefix + VERSION + ":shell-r51:official:" + CONTENT_REVISION;
+const cacheName = cachePrefix + VERSION + ":shell-r52:official:" + CONTENT_REVISION;
 const index = new URL("./index.html", scope);
 const assets = [
   "./index.html",
@@ -123,6 +123,10 @@ self.addEventListener("fetch", event => {
 });
 
 self.addEventListener("message", event => {
+  if (event.data?.type === "GSAT_SKIP_WAITING") {
+    event.waitUntil(self.skipWaiting());
+    return;
+  }
   const reply = event.ports[0];
   if (event.data?.type !== "GSAT_CHECK_OFFLINE" || !reply) return;
 

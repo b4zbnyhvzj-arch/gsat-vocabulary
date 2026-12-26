@@ -19,6 +19,16 @@
     <main class="shell">
       <p id="load-status" class="status-banner" role="status">正在載入單字資料…</p>
       <p id="storage-warning" class="status-banner is-warning" role="alert" hidden></p>
+      <div id="update-banner" class="update-banner" role="status" aria-live="polite" hidden>
+        <div class="update-banner-text">
+          <strong>有新版本可更新</strong>
+          <span id="update-banner-desc">點擊立即更新以套用最新內容並重新載入。</span>
+        </div>
+        <div class="update-banner-actions">
+          <button id="update-dismiss" type="button" class="text-btn update-dismiss-btn">稍後</button>
+          <button id="update-apply" type="button" class="btn btn-primary update-apply-btn">立即更新</button>
+        </div>
+      </div>
 
       <section id="storage-recovery" class="group-section recovery-section" aria-label="資料救援" hidden>
         <p class="group-header">資料救援</p>

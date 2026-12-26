@@ -334,6 +334,55 @@ body.is-selecting .shell {
   color: var(--red);
 }
 
+.update-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem 1rem;
+  margin-bottom: 0.75rem;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-group);
+  background: var(--accent-tint);
+  color: var(--label-primary);
+}
+
+.update-banner[hidden] { display: none; }
+
+body.is-focus-mode .update-banner { display: none; }
+
+.update-banner-text {
+  display: grid;
+  gap: 0.125rem;
+  min-width: 0;
+}
+
+.update-banner-text strong {
+  font-size: 0.9375rem;
+  font-weight: 600;
+  color: var(--label-primary);
+}
+
+.update-banner-text span {
+  font-size: 0.8125rem;
+  color: var(--label-secondary);
+}
+
+.update-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  margin-left: auto;
+  flex: none;
+}
+
+.update-apply-btn {
+  min-height: 2.25rem;
+  padding: 0.375rem 0.875rem;
+  font-size: 0.875rem;
+}
+
 /* Inset Grouped List (Core iOS pattern) */
 .group-section {
   margin-top: 1.25rem;
