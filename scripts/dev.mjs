@@ -10,8 +10,10 @@ const target = process.argv[2];
 const current = branch() || process.env.CF_PAGES_BRANCH || process.env.GITHUB_REF_NAME;
 if(current !== "develop" && !(current === "main" && target === "build-prod"))
   throw Error("Requires develop or explicit main build-prod");
-const sheet=process.env.GSAT_SHEET_ID || readFileSync(".git/gsat-sheet","utf8").trim();
-await verifySource(sheet);
+const blank = process.argv.includes("--blank-source");
+if(blank && target !== "build") throw Error("--blank-source requires DEV build");
+const sheet=blank ? null : process.env.GSAT_SHEET_ID || readFileSync(".git/gsat-sheet","utf8").trim();
+if(!blank) await verifySource(sheet);
 const files=new Map();
 const mime={html:"text/html",js:"text/javascript",css:"text/css",json:"application/json",png:"image/png",wav:"audio/wav",webmanifest:"application/manifest+json"};
 const tracked = execFileSync("git",["ls-files"],{encoding:"utf8"}).trim().split("\n");
@@ -23,7 +25,11 @@ const modules = [
 for(const name of new Set([...tracked, ...modules])){
   if(!modules.includes(name) && !/^(?:(?:app|attempts|bank|device-sync|environment|learning-data|official-bank|study|pronunciation|quiz|sheets|storage|sw|verb-lexicon)\.js|index\.html|style\.css|manifest\.webmanifest|icons\/[\w-]+\.png|speech\/[\w-]+\.wav|data\/(?:study-content|advanced-examples|official-bank-manifest|official-bank|quiz-settings|units|words)\.json)$/.test(name)) continue;
   let data=readFileSync(name);
-  if(name==="environment.js") data=Buffer.from(data.toString().replace('defaultSheet = ""','defaultSheet = '+JSON.stringify(sheet)));
+  if(name==="environment.js" && blank){
+    const original=execFileSync("git",["show","HEAD:environment.js"]);
+    if(!data.equals(original) || !/^export const defaultSheet = "";$/m.test(data.toString()))
+      throw Error("Expected committed blank environment.js");
+  } else if(name==="environment.js") data=Buffer.from(data.toString().replace('defaultSheet = ""','defaultSheet = '+JSON.stringify(sheet)));
   files.set("/"+name,data);
 }
 for(const name of ["units","words"]) if(JSON.parse(files.get("/data/"+name+".json")).length!==0) throw Error("Expected empty bank");
