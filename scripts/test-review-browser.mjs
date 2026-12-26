@@ -235,8 +235,8 @@ async function exercise() {
   let stale=false;
   try { await engine.resume(); } catch { stale=true; }
   check(stale,"stale tab permitted");
-  await wait(async()=> (await caches.keys()).some(k=>k.includes("v0.16.1")),"sw install");
-  for(const path of ["review","review-session","mastery","confusion","learning-record","review-scheduler"])
+  await wait(async()=> (await caches.keys()).some(k=>k.includes("v0.17.0")),"sw install");
+  for(const path of ["review","review-session","mastery","confusion","learning-record","review-scheduler","sense-model","sense-migration","sense-mastery-config","sense-mastery","adaptive-config","adaptive-quiz","sense-review"])
     await wait(async()=>!!await caches.match("/"+path+".js"),"offline "+path);
   await navigator.serviceWorker.ready;
   await fetch("/bump-sw");
@@ -272,6 +272,36 @@ async function exercise() {
   await wait(()=>!$("#unit-detail").hidden,"open unit detail");
   check($("#detail-mistake-badge").hidden,"detail mistake badge cleared after correct answer");
   check(!$("#detail-progress").textContent.includes("最佳"),"unit detail hides best score badge");
+  // Verify multi-sense study screen shows mastery summary & masks Chinese when toggled
+  click("#start-study");
+  await wait(()=>!$("#study-screen").hidden && !$("#study-sense-summary").hidden,"study sense summary");
+  check($("#study-sense-summary").textContent.includes("已掌握"),"study sense mastery text");
+  click("#study-hide-toggle");
+  check($("#study-meaning-content").hidden && !$("#study-reveal-btn").hidden,"study hide chinese masks senses");
+  click("#study-hide-toggle");
+  click("#study-close");
+  await wait(()=>!$("#unit-detail").hidden,"return unit detail from study");
+  // Verify adaptive quiz option coordinates remain stable on answer (no layout jump)
+  const adaptiveRadio = frame.contentDocument.querySelector('input[name="unit-direction"][value="adaptive"]');
+  adaptiveRadio.checked = true;
+  adaptiveRadio.dispatchEvent(new Event("change", {bubbles:true}));
+  click("#start-quiz");
+  await wait(()=>!$("#quiz-screen").hidden && $("#quiz-mode").textContent.includes("自適應"),"adaptive quiz start");
+  const optButtons = [...frame.contentDocument.querySelectorAll(".quiz-option")];
+  check(optButtons.length === 4, "adaptive quiz renders 4 options");
+  const beforeTops = optButtons.map(b => Math.round(b.getBoundingClientRect().top));
+  optButtons[0].click();
+  await wait(()=>optButtons.some(b => b.classList.contains("is-correct")),"adaptive answer graded");
+  const afterTops = optButtons.map(b => Math.round(b.getBoundingClientRect().top));
+  check(optButtons.some(b => b.dataset.state === "correct" && b.querySelector(".quiz-option-state")),"non-color icon + state");
+  if (!optButtons.some(b => b.classList.contains("is-wrong"))) {
+    check(beforeTops.every((t, i) => Math.abs(t - afterTops[i]) <= 2), "no option jump on correct");
+  }
+  click("#leave-quiz");
+  await wait(()=>!$("#unit-detail").hidden,"leave adaptive quiz");
+  const zhRadio = frame.contentDocument.querySelector('input[name="unit-direction"][value="zh"]');
+  zhRadio.checked = true;
+  zhRadio.dispatchEvent(new Event("change", {bubbles:true}));
   click("#review-tab");
   await wait(()=>!$("#start-review-quiz").disabled,"offline review");
   change("#review-mode","weak");

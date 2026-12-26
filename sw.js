@@ -1,8 +1,8 @@
-const VERSION = "v0.16.1";
+const VERSION = "v0.17.0";
 const CONTENT_REVISION = "unpublished";
 const scope = new URL(self.registration.scope);
 const cachePrefix = `gsat-vocabulary:${scope.href}:`;
-const cacheName = cachePrefix + VERSION + ":shell-r56:official:" + CONTENT_REVISION;
+const cacheName = cachePrefix + VERSION + ":shell-r57:official:" + CONTENT_REVISION;
 const index = new URL("./index.html", scope);
 const assets = [
   "./index.html",
@@ -18,6 +18,13 @@ const assets = [
   "./mastery.js",
   "./review.js",
   "./review-session.js",
+  "./sense-model.js",
+  "./sense-migration.js",
+  "./sense-mastery-config.js",
+  "./sense-mastery.js",
+  "./adaptive-config.js",
+  "./adaptive-quiz.js",
+  "./sense-review.js",
   "./confusion.js",
   "./review-scheduler.js",
   "./pronunciation.js",

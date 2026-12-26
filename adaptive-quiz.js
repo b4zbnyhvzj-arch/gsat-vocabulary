@@ -112,8 +112,9 @@ function freeze(value) {
   return value;
 }
 
-export function createSenseFactory({bank,catalog,approvedPairs}) {
-  const approved = graph(approvedPairs);
+export function createSenseFactory({bank,catalog,approvedPairs,strict}) {
+  const requireApproved = strict ?? Array.isArray(approvedPairs);
+  const approved = requireApproved ? graph(approvedPairs) : null;
   const excluded = graph(bank.quizSettings?.excludedPairs);
   const ready = new Set(quizReadyWords(bank.words).map(w => w.id));
   const raw = new Map(bank.words.map(w => [w.id,w]));
@@ -156,12 +157,44 @@ export function createSenseFactory({bank,catalog,approvedPairs}) {
   }
 
   function compatible(a,b) {
-    return approved.get(a.sense.senseId)?.has(b.sense.senseId) &&
+    return (!approved || approved.get(a.sense.senseId)?.has(b.sense.senseId)) &&
       a.head !== b.head && !a.head.blocked.has(b.word.wordId) && !b.head.blocked.has(a.word.wordId) &&
       !overlaps(a.head.forms,b.head.forms) && !overlaps(a.head.meanings,b.head.meanings);
   }
 
-  function prepare(target,skill) {
+  function pickCandidates(target,triple,random) {
+    const {word,sense} = target;
+    if (approved) {
+      const candidates = [];
+      for (const id of approved.get(sense.senseId) ?? []) {
+        const entry = entries.get(id);
+        if (entry && (!triple || principalParts(entry.word)) && compatible(target,entry)) candidates.push(entry);
+      }
+      return candidates;
+    }
+    const sameUnitSamePos = [], sameUnit = [], otherPos = [];
+    for (const entry of entries.values()) {
+      if (entry === target || (triple && !principalParts(entry.word)) || !compatible(target,entry)) continue;
+      if (entry.word.unitId === word.unitId) {
+        if (posKey(entry.sense.pos) === posKey(sense.pos)) sameUnitSamePos.push(entry);
+        else sameUnit.push(entry);
+      } else {
+        otherPos.push(entry);
+      }
+    }
+    const shuffle = list => {
+      if (!random) return list;
+      const copy = [...list];
+      for (let i = copy.length - 1; i > 0; i--) {
+        const j = Math.min(i, Math.floor(random() * (i + 1)));
+        [copy[i], copy[j]] = [copy[j], copy[i]];
+      }
+      return copy;
+    };
+    return [...shuffle(sameUnitSamePos), ...shuffle(sameUnit), ...shuffle(otherPos)];
+  }
+
+  function prepare(target,skill,random=null) {
     const {word,sense,head} = target;
     const prompt = sense.pos+" "+sense.meaningZh;
     if (skill === "spelling") {
@@ -177,11 +210,7 @@ export function createSenseFactory({bank,catalog,approvedPairs}) {
     const hint = needsExample ? contextExample(word,sense) : null;
     if ((needsExample && !hint) || (triple && !principalParts(word))) return null;
 
-    const candidates = [];
-    for (const id of approved.get(sense.senseId) ?? []) {
-      const entry = entries.get(id);
-      if (entry && (!triple || principalParts(entry.word)) && compatible(target,entry)) candidates.push(entry);
-    }
+    const candidates = pickCandidates(target,triple,random);
     const selected = [target];
     function search(start) {
       if (selected.length === config.options) return true;
@@ -214,9 +243,10 @@ export function createSenseFactory({bank,catalog,approvedPairs}) {
   return {
     probe:(id,skill)=>!!template(id,skill),
     build(senseId,skill,random=Math.random) {
-      const data = template(senseId,skill);
+      const entry = entries.get(senseId);
+      const data = entry ? (approved ? template(senseId,skill) : prepare(entry,skill,random)) : null;
       if (!data) return null;
-      const {word:{wordId,unitId,english},sense,source} = entries.get(senseId);
+      const {word:{wordId,unitId,english},sense,source} = entry;
       const options = [...data.options];
       for (let i=options.length-1;i>0;i--) {
         const j = Math.min(i,Math.floor(random()*(i+1)));

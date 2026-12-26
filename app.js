@@ -3,8 +3,9 @@ import {openStudy, closeStudy} from "./study.js";
 import {production, defaultSheet} from "./environment.js";
 import {deviceStore, registerDevice, syncService} from "./device-sync.js";
 import {play, startSpeech, finishSpeech, stopSpeech, endPromptRetries} from "./pronunciation.js";
-import {studyCard, readSheets, verifySource, headers, prepareSheets, authorize, prepareIdentity} from "./sheets.js";
-import {questionSource, reviewEngine, selectReview, filterReview, recommendReview, REVIEW} from "./review.js";
+import {studyCard, readSheets, verifySource, headers, prepareSheets, authorize, prepareIdentity, senseSource} from "./sheets.js";
+import {questionSource, reviewEngine, senseReviewEngine, selectReview, filterReview, recommendReview, REVIEW} from "./review.js";
+import {migrateSenses, rollbackSenseMigration, restoreSenseBackup} from "./sense-migration.js";
 import {contrast} from "./confusion.js";
 import {randomId as newRoundId} from "./learning-record.js";
 import {pendingCount, pending as pendingEvents, markSent, historyRows} from "./attempts.js";
@@ -565,17 +566,23 @@ function refreshReviewReminder({ force = false } = {}) {
 }
 
 const studyButton = document.querySelector("#start-study");
-studyButton.onclick = () => openStudy({
-  words: selectedUnitWords().map(word => studyCard(word, studyRows.get(word.id))),
-  title: detailTitle.textContent,
-  aliases,
-  settings: activeBank.quizSettings.wordSettings,
-  storage: learning(),
-  revision,
-  loadData,
-  onEnter: () => showScreen(studyScreen),
-  onExit: () => showUnitDetail(),
-});
+studyButton.onclick = async () => {
+  await ensureSenseMigration(activeBank);
+  const snap = await senseEngine().snapshot().catch(() => null);
+  return openStudy({
+    words: selectedUnitWords().map(word => studyCard(word, studyRows.get(word.id))),
+    title: detailTitle.textContent,
+    aliases,
+    settings: activeBank.quizSettings.wordSettings,
+    storage: learning(),
+    revision,
+    loadData,
+    catalog: snap?.catalog ?? undefined,
+    states: snap?.states ?? undefined,
+    onEnter: () => showScreen(studyScreen),
+    onExit: () => showUnitDetail(),
+  });
+};
 
 function showUnitDetail() {
   const unitId = selectedUnitId;
@@ -723,6 +730,41 @@ function confirmLeaveRound() {
 }
 
 const engine = () => reviewEngine(learning(), revision);
+let cachedSenseEngine = null, cachedSenseRevision;
+const senseEngine = () => {
+  if (!cachedSenseEngine || cachedSenseRevision !== revision) {
+    cachedSenseEngine = senseReviewEngine(learning(), revision);
+    cachedSenseRevision = revision;
+  }
+  return cachedSenseEngine;
+};
+
+let senseMigrationInFlight = null;
+async function ensureSenseMigration(bank = activeBank) {
+  if (!bank?.units?.length) return null;
+  if (senseMigrationInFlight) return senseMigrationInFlight;
+  const task = (async () => {
+    try {
+      const source = senseSource([], aliases, studyRows, {
+        sourceKey: localStorage.getItem("gsat:sheet") ?? "local",
+        complete: false,
+        content: {},
+        approved: [],
+      });
+      return await learning().withSense(null, async tx => {
+        if (tx.guard.revision !== revision) return null;
+        if ((await tx.load())?.status === "active") return null;
+        return migrateSenses(tx, bank, source);
+      });
+    } catch {
+      return null;
+    } finally {
+      if (senseMigrationInFlight === task) senseMigrationInFlight = null;
+    }
+  })();
+  senseMigrationInFlight = task;
+  return task;
+}
 
 async function startQuiz(advanced = false, retryLimit) {
   const unitId = selectedUnitId;
@@ -750,22 +792,33 @@ async function startQuiz(advanced = false, retryLimit) {
   }
 }
 
-// Quiz direction (v0.12.0: zh→en / en→zh)
-let reverseMode = false;
-try { reverseMode = localStorage.getItem("gsat:direction") === "en"; } catch {}
+// Quiz direction (v0.12.0: zh→en / en→zh; v0.17.0: adaptive)
+let quizDirection = "zh";
+try {
+  const savedDir = localStorage.getItem("gsat:direction");
+  if (["zh", "en", "adaptive"].includes(savedDir)) quizDirection = savedDir;
+} catch {}
+let reverseMode = quizDirection === "en";
 const directions = document.querySelectorAll(".direction input");
 function syncDirections() {
-  for (const radio of directions) radio.checked = radio.value === (reverseMode ? "en" : "zh");
+  for (const radio of directions) {
+    const isAdaptiveGroup = radio.closest(".direction-adaptive");
+    const target = !isAdaptiveGroup && quizDirection === "adaptive" ? "zh" : quizDirection;
+    radio.checked = radio.value === target;
+  }
   for (const group of document.querySelectorAll(".segmented.direction")) {
-    group.dataset.active = reverseMode ? "1" : "0";
+    const isAdaptiveGroup = group.classList.contains("direction-adaptive");
+    const target = !isAdaptiveGroup && quizDirection === "adaptive" ? "zh" : quizDirection;
+    group.dataset.active = target === "adaptive" ? "2" : target === "en" ? "1" : "0";
   }
 }
 syncDirections();
 for (const radio of directions) {
   radio.addEventListener("change", () => {
-    reverseMode = radio.value === "en";
+    quizDirection = radio.value;
+    reverseMode = quizDirection === "en";
     syncDirections();
-    try { localStorage.setItem("gsat:direction", radio.value); } catch {}
+    try { localStorage.setItem("gsat:direction", quizDirection); } catch {}
     if (activeBank) {
       applyBank(activeBank);
       if (!detail.hidden) {
@@ -919,6 +972,9 @@ async function startMix(ids, limit = null) {
 }
 
 async function launchQuiz(unitId, advanced, examples, mixed, limit) {
+  if (!advanced && quizDirection === "adaptive") {
+    return beginAdaptiveQuiz(unitId, mixed, limit);
+  }
   if (limit == null) return beginQuiz(unitId, advanced, examples, mixed, null);
   const screen = [home, detail, resultScreen].find(el => !el.hidden);
   const bank = activeBank;
@@ -926,6 +982,41 @@ async function launchQuiz(unitId, advanced, examples, mixed, limit) {
     if (!screen || screen.hidden || bank !== activeBank || (screen === detail && selectedUnitId !== unitId)) return;
     beginQuiz(unitId, advanced, examples, mixed, limit, study);
   });
+}
+
+async function beginAdaptiveQuiz(unitId, mixed, mixLimitValue) {
+  if (round) return;
+  const screen = [home, detail, resultScreen].find(el => !el.hidden);
+  const bank = activeBank;
+  const unitIds = mixed ?? [unitId];
+  await ensureSenseMigration(bank);
+  const plan = await senseEngine().plan(bank, {
+    unitIds,
+    limit: mixLimitValue ?? undefined,
+  });
+  if (round || !screen || screen.hidden || bank !== activeBank || (screen === detail && selectedUnitId !== unitId)) return;
+  if (plan.status !== "active" || !plan.questions.length) {
+    const error = new Error("目前沒有可出自適應測驗的詞義，請確認單字數量與選項。");
+    if (mixed) throw error;
+    showUnitDetail();
+    quizError.hidden = false;
+    quizError.textContent = error.message;
+    return;
+  }
+  round = {
+    id: newRoundId(),
+    unitId, isReview: false, advanced: false, adaptive: true, senseMode: true,
+    mixed, mixLimit: mixLimitValue, reverse: false, scores: new Map(),
+    questions: plan.questions, index: 0, correctCount: 0, mistakes: [], answer: null, timer: null,
+  };
+  document.querySelector("#quiz-title").textContent = mixed ? `${mixed.length} 單元自適應測驗` : unitNames.get(unitId);
+  const mode = document.querySelector("#quiz-mode");
+  mode.hidden = false;
+  mode.textContent = "自適應";
+  document.querySelector("#quiz-coverage").textContent = `自適應 · 共 ${plan.questions.length} 題`;
+  progressBar.max = plan.questions.length;
+  showScreen(quizScreen);
+  showQuestion();
 }
 
 function beginQuiz(unitId, advanced, examples, mixed, mixLimitValue, study) {
@@ -1007,7 +1098,7 @@ function renderOptionText(textEl, text, isEnglish) {
 }
 
 const MASTERY_LABELS = ["Lv0 待加強", "Lv1 待加強", "Lv2 鞏固中", "Lv3 已掌握"];
-const SKILL_LABELS = { "zh-en": "中選英", "en-zh": "英選中", spelling: "拼寫" };
+const SKILL_LABELS = { "zh-en": "中選英", "en-zh": "英選中", spelling: "拼寫", "context-sense": "語境判義" };
 
 function createMasteryBadge(level) {
   const safe = Number.isInteger(level) && level >= 0 && level <= 3 ? level : 0;
@@ -1022,7 +1113,8 @@ function showQuestion() {
   const { index, questions } = currentRound;
   const question = questions[index];
   const spelling = question.skill === "spelling";
-  currentRound.reverse = question.skill === "en-zh";
+  const isContext = question.skill === "context-sense";
+  currentRound.reverse = question.skill === "en-zh" || isContext;
   progressBar.max = questions.length;
   document.querySelector("#answer-error").hidden = true;
   if (currentRound.mixed || currentRound.isReview)
@@ -1033,15 +1125,32 @@ function showQuestion() {
     modeLabel.classList.toggle("is-retest", Boolean(question.attempt));
     modeLabel.textContent = (question.attempt ? "重測 · " : "") +
       (SKILL_LABELS[question.skill] ?? (currentRound.reverse ? "英選中" : "中選英"));
+  } else if (currentRound.adaptive) {
+    modeLabel.hidden = false;
+    modeLabel.classList.remove("is-retest");
+    modeLabel.textContent = `自適應 · ${SKILL_LABELS[question.skill] ?? "測驗"}`;
   } else {
     modeLabel.classList.remove("is-retest");
   }
   document.querySelector("#question-count").textContent = `${index + 1} / ${questions.length}`;
   progressBar.value = index;
   const part = document.querySelector("#question-pos");
-  part.hidden = currentRound.advanced;
-  part.textContent = currentRound.advanced ? "" : question.partOfSpeech;
-  questionMeaning.textContent = question.prompt ?? question.meaning;
+  part.hidden = currentRound.advanced || isContext;
+  part.textContent = (currentRound.advanced || isContext) ? "" : question.partOfSpeech;
+  questionMeaning.classList.toggle("is-context-prompt", isContext);
+  if (isContext && Array.isArray(question.range) && typeof question.prompt === "string") {
+    const [start, end] = question.range;
+    const mark = document.createElement("mark");
+    mark.className = "context-target";
+    mark.textContent = question.prompt.slice(start, end);
+    questionMeaning.replaceChildren(
+      document.createTextNode(question.prompt.slice(0, start)),
+      mark,
+      document.createTextNode(question.prompt.slice(end)),
+    );
+  } else {
+    questionMeaning.textContent = question.prompt ?? question.meaning;
+  }
   questionMeaning.lang = currentRound.advanced || currentRound.reverse ? "en" : "zh-Hant";
   nextButton.hidden = true;
   const endReviewBtn = document.querySelector("#end-review-quiz");
@@ -1141,17 +1250,22 @@ async function answerQuestion(currentRound, index, position) {
   let event;
   try {
     if (round.isReview) {
-      const next = await engine().submit(question.id, position, {elapsedMs});
+      const activeEngine = round.senseMode ? senseEngine() : engine();
+      const next = await activeEngine.submit(question.id, position, {elapsedMs});
       currentRound.questions = next.questions;
       event = next.answers.at(-1);
-      if (next.status === "completed") currentRound.summary = await engine().finish(next.id);
+      if (next.status === "completed") currentRound.summary = await activeEngine.finish(next.id);
     } else {
       const unitId = question.unitId;
       const score = round.scores.get(unitId) ?? {unitId, totalQuestions: 0, correctCount: 0};
       const id = round.mixed ? round.id + ":" + round.mixed.indexOf(unitId) : round.id;
-      const result = await engine().quiz(question, position, {
-        sessionId: round.id, elapsedMs, alias: aliases.get(question.wordId), upload: production,
-        mode: (round.advanced ? "進階" : round.mixed ? "多單元" : "基礎") + (round.reverse ? " · 英選中" : ""),
+      const activeEngine = round.senseMode ? senseEngine() : engine();
+      const result = await activeEngine.quiz(question, position, {
+        sessionId: round.id, elapsedMs, alias: aliases.get(question.wordId),
+        upload: production && question.skill !== "context-sense",
+        mode: round.adaptive
+          ? "自適應"
+          : (round.advanced ? "進階" : round.mixed ? "多單元" : "基礎") + (round.reverse ? " · 英選中" : ""),
       }, {...score, id});
       currentRound.scores.set(unitId, result.snapshot);
       event = result.event;
@@ -1194,7 +1308,12 @@ async function answerQuestion(currentRound, index, position) {
     optionList.append(feedback);
   } else {
     buttons[correctPosition].classList.add("is-correct");
-    buttons[correctPosition].querySelector(".quiz-option-state-slot")?.replaceWith(checkIcon("quiz-option-state"));
+    buttons[correctPosition].dataset.state = "correct";
+    const okSlot = buttons[correctPosition].querySelector(".quiz-option-state-slot");
+    if (okSlot) {
+      okSlot.setAttribute("aria-label", "正確");
+      okSlot.replaceChildren(checkIcon("quiz-option-state"));
+    }
   }
   if (currentRound.reverse) {
     if (isCorrect) {
@@ -1219,12 +1338,19 @@ async function answerQuestion(currentRound, index, position) {
   }
   if (!spelling) {
     buttons[position].classList.add("is-wrong");
-    buttons[position].querySelector(".quiz-option-state-slot")?.replaceWith(crossIcon("quiz-option-state"));
+    buttons[position].dataset.state = "wrong";
+    const errSlot = buttons[position].querySelector(".quiz-option-state-slot");
+    if (errSlot) {
+      errSlot.setAttribute("aria-label", "答錯");
+      errSlot.replaceChildren(crossIcon("quiz-option-state"));
+    }
     question.options.forEach((option, i) => {
+      const extra = option.translation ?? (currentRound.reverse ? wordsById.get(option.wordId)?.english : null);
+      if (!extra) return;
       const translation = document.createElement("span");
       translation.className = "quiz-option-translation";
       translation.lang = currentRound.reverse ? "en" : "zh-Hant";
-      translation.textContent = option.translation;
+      translation.textContent = extra;
       buttons[i].querySelector(".quiz-option-text").append(translation);
     });
   }
@@ -1265,8 +1391,13 @@ function showResults(completed) {
 
   document.querySelector("#result-title").textContent = isReview ? "智慧複習完成"
     : advanced ? "進階學測型測驗完成" : "測驗完成";
+  const unmasteredCount = isReview
+    ? (completed.summary.unmastered
+      ? completed.summary.unmastered.length
+      : (completed.summary.targets ?? []).filter(t => t.level < 3).length)
+    : 0;
   document.querySelector("#result-unit").textContent = isReview
-    ? `首次作答 · 重測 ${completed.summary.retests} 次 · 尚未掌握 ${completed.summary.unmastered.length} 個`
+    ? `首次作答 · 重測 ${completed.summary.retests} 次 · 尚未掌握 ${unmasteredCount} 個`
     : lastMix
     ? lastMix.flatMap(id => {
         const score = completed.scores.get(id);
@@ -1498,6 +1629,66 @@ function createReviewRow(record) {
   }
   detail.append(abilityList);
   main.append(detail);
+
+  const senseCard = reviewReport?.senseCards?.get(record.wordId);
+  if (senseCard?.items?.length) {
+    if (senseCard.items.length > 1) {
+      const senseBadge = document.createElement("span");
+      senseBadge.className = "badge badge-neutral";
+      senseBadge.textContent = `${senseCard.items.length} 個錯義`;
+      titleRow.append(senseBadge);
+    }
+    const senseList = document.createElement("ul");
+    senseList.className = "review-sense-list";
+    senseList.setAttribute("role", "list");
+    for (const sItem of senseCard.items) {
+      const sRow = document.createElement("li");
+      sRow.className = "review-sense-row";
+
+      const info = document.createElement("div");
+      info.className = "review-sense-info";
+      const pos = document.createElement("span");
+      pos.className = "learn-sense-pos";
+      pos.textContent = sItem.sense.pos;
+      const zh = document.createElement("span");
+      zh.textContent = sItem.sense.meaningZh;
+      const lv = createMasteryBadge(sItem.state.mastery);
+      const meta = document.createElement("span");
+      meta.className = "review-meta-tag";
+      meta.textContent = `錯 ${sItem.state.wrongCount} 次` + (sItem.state.unresolvedMistake ? " · 未訂正" : "");
+      info.append(pos, zh, lv, meta);
+
+      const actions = document.createElement("div");
+      actions.className = "review-sense-actions";
+      const confirmBtn = document.createElement("button");
+      confirmBtn.type = "button";
+      confirmBtn.className = "review-sense-btn";
+      confirmBtn.setAttribute("aria-pressed", String(Boolean(sItem.state.familiar)));
+      confirmBtn.textContent = sItem.state.familiar ? "已確認" : "標記已確認";
+      confirmBtn.addEventListener("click", async () => {
+        confirmBtn.disabled = true;
+        try {
+          await senseEngine().confirm(sItem.sense.senseId, !sItem.state.familiar);
+          await renderReview();
+        } catch (error) {
+          reviewFailure(error);
+          confirmBtn.disabled = false;
+        }
+      });
+
+      const practiceBtn = document.createElement("button");
+      practiceBtn.type = "button";
+      practiceBtn.className = "review-sense-btn";
+      practiceBtn.textContent = "練此義";
+      practiceBtn.disabled = !sItem.available?.length;
+      practiceBtn.addEventListener("click", () => void startSenseSingleReview(sItem.sense.senseId, word.english));
+
+      actions.append(confirmBtn, practiceBtn);
+      sRow.append(info, actions);
+      senseList.append(sRow);
+    }
+    main.append(senseList);
+  }
 
   const pair = reviewReport?.topPair.get(record.wordId);
   if (word && pair && wordsById.has(pair.to)) {
@@ -1891,14 +2082,20 @@ async function renderReview() {
   reviewLoaded = true;
   reviewContent.hidden = false;
   try {
-    const [report, saved] = await Promise.all([engine().query(activeBank), engine().resume()]);
+    await ensureSenseMigration(activeBank);
+    const [report, saved, senseReport] = await Promise.all([
+      engine().query(activeBank),
+      engine().resume(),
+      senseEngine().query(activeBank).catch(() => null),
+    ]);
     if (sequence !== reviewRead || reviewScreen.hidden) return;
     applyReviewReminder(report, saved);
     const topPair = new Map();
     for (const pair of report.pairs) {
       if (!topPair.has(pair.from) && wordsById.has(pair.to)) topPair.set(pair.from, pair);
     }
-    reviewReport = {...report, topPair};
+    const senseCards = new Map((senseReport?.cards ?? []).map(c => [c.wordId, c]));
+    reviewReport = {...report, topPair, senseCards, senseLegacy: senseReport?.legacy ?? []};
     if (saved?.status === "incompatible") {
       resumeButton.hidden = true;
       resumeWrap.hidden = false;
@@ -1932,7 +2129,7 @@ function showReview() {
 
 function openReviewSession(saved, titleOverride = null, { fromHome = false } = {}) {
   const first = saved.answers.filter(e => e.first);
-  round = {...saved, isReview: true, fromHome, answer: null, timer: null,
+  round = {...saved, isReview: true, senseMode: saved.version === 2, fromHome, answer: null, timer: null,
     correctCount: first.filter(e => e.isCorrect).length,
     mistakes: first.filter(e => !e.isCorrect).map(e => ({
       wordId: e.wordId,
@@ -1944,6 +2141,22 @@ function openReviewSession(saved, titleOverride = null, { fromHome = false } = {
     baseTitle + (saved.skipped.length ? ` · 略過 ${saved.skipped.length} 題` : "");
   showScreen(quizScreen);
   showQuestion();
+}
+
+async function startSenseSingleReview(senseId, label) {
+  if (round || openingReview) return;
+  openingReview = true;
+  try {
+    await ensureSenseMigration(activeBank);
+    const saved = await senseEngine().start(activeBank, { mode: "smart", senseIds: [senseId] });
+    if (reviewScreen.hidden || round) return;
+    if (saved?.status !== "active") throw Error("此詞義目前沒有可練習題目。");
+    openReviewSession(saved, `單義複習 · ${label}`);
+  } catch (error) {
+    reviewFailure(error);
+  } finally {
+    openingReview = false;
+  }
 }
 
 async function startReviewQuiz(resume = false) {
@@ -2288,6 +2501,7 @@ function applyBank(bank) {
   renderHome(bank.units, bank.words);
   if (!settingsUnitsScreen.hidden) renderSettingsUnits();
   if (!home.hidden && !reviewTab.disabled) void refreshReviewReminder();
+  if (bank.units.length) void ensureSenseMigration(bank);
 }
 
 function formSnapshot(form) {
@@ -2773,6 +2987,57 @@ async function backupLearning() {
   }
 }
 document.querySelector("#backup-learning").addEventListener("click", backupLearning);
+
+const senseBackupStatus = document.querySelector("#sense-backup-status");
+const senseRestoreFile = document.querySelector("#sense-restore-file");
+document.querySelector("#backup-sense-private")?.addEventListener("click", async () => {
+  try {
+    await ensureSenseMigration(activeBank);
+    const backup = await learning().withSense(null, tx => tx.capture());
+    const stamp = new Date().toISOString().slice(0, 10);
+    downloadPrivateJSON(backup, `GSAT-Sense-Private-${stamp}.json`);
+    if (senseBackupStatus) senseBackupStatus.textContent = "已匯出詞義私人備份 JSON。";
+  } catch (error) {
+    if (senseBackupStatus) senseBackupStatus.textContent = "匯出詞義私人備份失敗：" + error.message;
+  }
+});
+document.querySelector("#restore-sense-private")?.addEventListener("click", () => {
+  senseRestoreFile?.click();
+});
+senseRestoreFile?.addEventListener("change", async () => {
+  const file = senseRestoreFile.files?.[0];
+  senseRestoreFile.value = "";
+  if (!file) return;
+  try {
+    const text = await file.text();
+    const nextRevision = await learning().withSense(null, tx => restoreSenseBackup(tx, text));
+    revision = nextRevision;
+    cachedSenseEngine = null;
+    if (senseBackupStatus) senseBackupStatus.textContent = "已還原詞義私人備份，正在重新載入…";
+    location.reload();
+  } catch (error) {
+    if (senseBackupStatus) senseBackupStatus.textContent = "還原詞義私人備份失敗：" + error.message;
+  }
+});
+document.querySelector("#rollback-sense-migration")?.addEventListener("click", async () => {
+  if (!window.confirm("確定要回滾最近一次詞義遷移嗎？已作答的紀錄都會完整保留。")) return;
+  try {
+    const res = await learning().withSense(null, async tx => {
+      const rows = await tx.metadata();
+      const head = rows.find(r => r.id[0] === "sense-v1" && r.id[2] === "head" && r.id[3] === "current")?.value;
+      if (!head?.backupId) throw new Error("目前沒有可回滾的詞義遷移快照。");
+      return rollbackSenseMigration(tx, head.backupId);
+    });
+    cachedSenseEngine = null;
+    if (senseBackupStatus) {
+      senseBackupStatus.textContent = res.changed
+        ? `已回滾詞義遷移（epoch ${res.epoch}），既有作答紀錄均已保留。`
+        : "目前已經是回滾後的狀態。";
+    }
+  } catch (error) {
+    if (senseBackupStatus) senseBackupStatus.textContent = "回滾失敗：" + error.message;
+  }
+});
 
 const restoreDialog = document.querySelector("#restore-dialog");
 const restoreFile = document.querySelector("#restore-file");

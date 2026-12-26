@@ -15,7 +15,11 @@ await verifySource(sheet);
 const files=new Map();
 const mime={html:"text/html",js:"text/javascript",css:"text/css",json:"application/json",png:"image/png",wav:"audio/wav",webmanifest:"application/manifest+json"};
 const tracked = execFileSync("git",["ls-files"],{encoding:"utf8"}).trim().split("\n");
-const modules = ["learning-record.js","mastery.js","review.js","review-session.js","confusion.js","review-scheduler.js"];
+const modules = [
+  "learning-record.js","mastery.js","review.js","review-session.js","confusion.js","review-scheduler.js",
+  "sense-model.js","sense-migration.js","sense-mastery-config.js","sense-mastery.js",
+  "adaptive-config.js","adaptive-quiz.js","sense-review.js",
+];
 for(const name of new Set([...tracked, ...modules])){
   if(!modules.includes(name) && !/^(?:(?:app|attempts|bank|device-sync|environment|learning-data|official-bank|study|pronunciation|quiz|sheets|storage|sw|verb-lexicon)\.js|index\.html|style\.css|manifest\.webmanifest|icons\/[\w-]+\.png|speech\/[\w-]+\.wav|data\/(?:study-content|advanced-examples|official-bank-manifest|official-bank|quiz-settings|units|words)\.json)$/.test(name)) continue;
   let data=readFileSync(name);

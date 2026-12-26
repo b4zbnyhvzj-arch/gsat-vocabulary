@@ -43,6 +43,7 @@
       </section>
 
       <input id="restore-file" type="file" accept=".json,application/json" hidden>
+      <input id="sense-restore-file" type="file" accept=".json,application/json" hidden>
       <input id="bank-file" type="file" accept=".json,application/json" hidden>
       <input id="snapshot-file" type="file" accept=".json,application/json" hidden>
 
@@ -114,11 +115,12 @@
 
         <div id="mix-panel" class="mix-dock" hidden>
           <div class="mix-dock-inner">
-            <fieldset class="segmented direction" data-active="0">
+            <fieldset class="segmented direction direction-adaptive" data-active="0">
               <legend class="visually-hidden">測驗方向</legend>
               <span class="segmented-thumb" aria-hidden="true"></span>
               <label><input type="radio" name="home-direction" value="zh" checked><span>中選英</span></label>
               <label><input type="radio" name="home-direction" value="en"><span>英選中</span></label>
+              <label><input type="radio" name="home-direction" value="adaptive"><span>自適應</span></label>
             </fieldset>
             <div class="mix-meta-row">
               <span id="mix-count" class="mix-count" role="status"></span>
@@ -166,11 +168,12 @@
             <span>學習</span>
           </button>
           <div class="detail-quiz-box">
-            <fieldset class="segmented direction" data-active="0">
+            <fieldset class="segmented direction direction-adaptive" data-active="0">
               <legend class="visually-hidden">測驗方向</legend>
               <span class="segmented-thumb" aria-hidden="true"></span>
               <label><input type="radio" name="unit-direction" value="zh" checked><span>中選英</span></label>
               <label><input type="radio" name="unit-direction" value="en"><span>英選中</span></label>
+              <label><input type="radio" name="unit-direction" value="adaptive"><span>自適應</span></label>
             </fieldset>
             <div id="unit-limit-row" class="mix-limit-row">
               <label for="unit-limit" class="mix-limit-label">隨機抽題</label>
@@ -416,6 +419,7 @@
           <article class="learn-primary">
             <div class="learn-meta-row">
               <span id="study-pos" class="pos-pill"></span>
+              <span id="study-sense-summary" class="badge badge-neutral learn-sense-summary" hidden></span>
             </div>
 
             <div class="learn-head-row">
@@ -895,6 +899,26 @@
           <p class="footnote group-footer">完整備份包含題庫、錯題紀錄與測驗成績；逐題作答可另外下載。逐題紀錄和未完成複習僅存在此裝置，還原後會重新評估掌握度。</p>
         </div>
 
+        <!-- 詞義學習紀錄（私人備份與遷移控制） -->
+        <div class="group-section">
+          <p class="group-header">詞義學習紀錄（私人備份）</p>
+          <div class="group-list">
+            <button id="backup-sense-private" type="button" class="list-row list-row-button">
+              <span class="row-label">匯出詞義私人備份 JSON</span>
+              <svg class="row-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18l6-6-6-6"></path></svg>
+            </button>
+            <button id="restore-sense-private" type="button" class="list-row list-row-button">
+              <span class="row-label">還原詞義私人備份（限空白環境）</span>
+              <svg class="row-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18l6-6-6-6"></path></svg>
+            </button>
+            <button id="rollback-sense-migration" type="button" class="list-row list-row-button">
+              <span class="row-label row-danger">回滾詞義遷移</span>
+              <svg class="row-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18l6-6-6-6"></path></svg>
+            </button>
+          </div>
+          <p id="sense-backup-status" class="footnote group-footer" role="status">私人備份含完整詞義對照、逐題紀錄與掌握度，與上方一般兩鍵備份分開管理；回滾僅切回先前視圖，不會刪除已作答紀錄。</p>
+        </div>
+
         <!-- 關於 -->
         <div class="group-section">
           <p class="group-header">關於</p>
@@ -905,7 +929,7 @@
             </div>
             <div class="list-row list-row-static">
               <span class="row-label">版本</span>
-              <span class="row-value app-version">v0.16.1</span>
+              <span class="row-value app-version">v0.17.0</span>
             </div>
             <div class="list-row list-row-static">
               <span class="row-label">離線狀態</span>

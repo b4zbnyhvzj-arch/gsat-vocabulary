@@ -1,4 +1,7 @@
 import {readEnglish, stopSpeech} from "./pronunciation.js";
+import {summarizeWord} from "./sense-mastery.js";
+
+const SENSE_MASTERY_LABELS = ["Lv0 待加強", "Lv1 待加強", "Lv2 鞏固中", "Lv3 已掌握"];
 
 const isRecord = value => typeof value === "object" && value !== null && !Array.isArray(value);
 const hasText = value => typeof value === "string" && value.trim().length > 0;
@@ -295,12 +298,14 @@ export function closeStudy() {
   activeCleanup = null;
 }
 
-export async function openStudy({words, title, cursorId, aliases, settings, storage, revision, loadData, onEnter, onExit}) {
+export async function openStudy({words, title, cursorId, aliases, settings, storage, revision, loadData, onEnter, onExit, catalog, states, senseIds}) {
   if (!words.length) return;
   closeStudy();
   const token = ++generation;
   const screen = el("screen");
   const unit = cursorId ?? words[0].unitId;
+  const catalogByWord = new Map((catalog?.words ?? []).map(w => [w.wordId, w]));
+  const senseFilter = senseIds?.length ? new Set(senseIds) : null;
   let speechToken = 0;
 
   const setSaveWarning = message => {
@@ -375,6 +380,20 @@ export async function openStudy({words, title, cursorId, aliases, settings, stor
     for (const node of el("ext-collocations-list").querySelectorAll(".learn-ext-sub")) {
       node.hidden = masked;
     }
+    for (const node of el("ext-derivatives-list").querySelectorAll(".learn-ext-sub")) {
+      node.hidden = masked;
+    }
+    for (const node of el("ext-confusables-list").querySelectorAll(".learn-ext-sub")) {
+      node.hidden = masked;
+    }
+    if (el("ext-relatives-list")) {
+      for (const node of el("ext-relatives-list").querySelectorAll(".learn-ext-sub")) {
+        node.hidden = masked;
+      }
+    }
+    if (el("ext-tip-text")) {
+      el("ext-tip-text").hidden = masked;
+    }
     for (const node of el("examples").querySelectorAll(".learn-example-zh")) {
       if (masked) {
         node.textContent = "顯示中文釋義後查看翻譯";
@@ -386,6 +405,48 @@ export async function openStudy({words, title, cursorId, aliases, settings, stor
     }
   }
 
+  function renderExampleRow(row, word, forms) {
+    const item = document.createElement("li");
+    item.className = "learn-example-item";
+
+    const head = document.createElement("div");
+    head.className = "learn-example-head";
+
+    const en = document.createElement("p");
+    en.className = "learn-example-en";
+    en.lang = "en";
+    for (const seg of highlightTargetSegments(row.sentence, word.english, forms)) {
+      if (seg.highlight) {
+        const mark = document.createElement("mark");
+        mark.className = "learn-highlight";
+        mark.textContent = seg.text;
+        en.append(mark);
+      } else {
+        en.append(document.createTextNode(seg.text));
+      }
+    }
+
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "learn-audio-btn learn-audio-btn-sm";
+    btn.setAttribute("aria-label", "朗讀例句");
+    btn.append(speakerIcon(), document.createTextNode("朗讀"));
+    btn.onclick = () => speak(row.sentence, btn);
+
+    head.append(en, btn);
+    item.append(head);
+
+    if (hasText(row.translation)) {
+      const zh = document.createElement("p");
+      zh.className = "learn-example-zh";
+      zh.lang = "zh-Hant";
+      zh.dataset.translation = row.translation.trim();
+      zh.textContent = row.translation.trim();
+      item.append(zh);
+    }
+    return item;
+  }
+
   function renderEnrichment() {
     const word = cards[index];
     const forms = word.verbForms ?? settings[word.id]?.supplementalVerbForms;
@@ -393,51 +454,28 @@ export async function openStudy({words, title, cursorId, aliases, settings, stor
     el("kk").textContent = typeof kk === "string" ? kk : "";
     el("kk").hidden = !el("kk").textContent;
 
-    const examples = examplesFor(word, aliases, content, questions);
+    const catalogWord = catalogByWord.get(word.id);
+    const boundKeys = new Set();
+    if (catalogWord?.kind === "word") {
+      for (const sense of catalogWord.senses) {
+        for (const ex of sense.examples ?? []) {
+          if (hasText(ex?.sentence)) boundKeys.add(ex.sentence.trim().toLowerCase());
+        }
+      }
+    }
+
+    const allExamples = examplesFor(word, aliases, content, questions);
+    const examples = boundKeys.size
+      ? allExamples.filter(row => !boundKeys.has(row.sentence.trim().toLowerCase()))
+      : allExamples;
     const list = el("examples");
     list.replaceChildren();
     el("examples-section").hidden = examples.length === 0;
+    const exHeader = el("examples-section")?.querySelector(".group-header");
+    if (exHeader) exHeader.textContent = boundKeys.size ? "其他例句（未指定詞義）" : "例句";
 
     for (const row of examples) {
-      const item = document.createElement("li");
-      item.className = "learn-example-item";
-
-      const head = document.createElement("div");
-      head.className = "learn-example-head";
-
-      const en = document.createElement("p");
-      en.className = "learn-example-en";
-      en.lang = "en";
-      for (const seg of highlightTargetSegments(row.sentence, word.english, forms)) {
-        if (seg.highlight) {
-          const mark = document.createElement("mark");
-          mark.className = "learn-highlight";
-          mark.textContent = seg.text;
-          en.append(mark);
-        } else {
-          en.append(document.createTextNode(seg.text));
-        }
-      }
-
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "learn-audio-btn learn-audio-btn-sm";
-      btn.setAttribute("aria-label", "朗讀例句");
-      btn.append(speakerIcon(), document.createTextNode("朗讀"));
-      btn.onclick = () => speak(row.sentence, btn);
-
-      head.append(en, btn);
-      item.append(head);
-
-      if (hasText(row.translation)) {
-        const zh = document.createElement("p");
-        zh.className = "learn-example-zh";
-        zh.lang = "zh-Hant";
-        zh.dataset.translation = row.translation.trim();
-        zh.textContent = row.translation.trim();
-        item.append(zh);
-      }
-      list.append(item);
+      list.append(renderExampleRow(row, word, forms));
     }
 
     const ext = extensionsFor(word, aliases, content);
@@ -571,22 +609,71 @@ export async function openStudy({words, title, cursorId, aliases, settings, stor
 
     el("meaning").textContent = word.chineseMeanings.join("；");
     const sensesEl = el("senses");
-    if (word.senses?.length > 1) {
-      sensesEl.replaceChildren(...word.senses.map(sense => {
+    const summaryEl = el("sense-summary");
+    const catalogWord = catalogByWord.get(word.id);
+    if (catalogWord?.kind === "word" && catalogWord.senses.length) {
+      const summary = summarizeWord(catalogWord, states ?? new Map());
+      if (summaryEl) {
+        summaryEl.textContent = `已掌握 ${summary.mastered}/${summary.total} 詞義`;
+        summaryEl.hidden = false;
+      }
+      const filtered = senseFilter
+        ? catalogWord.senses.filter(s => senseFilter.has(s.senseId))
+        : catalogWord.senses;
+      const list = filtered.length ? filtered : catalogWord.senses;
+      el("meaning").hidden = list.length > 1;
+      sensesEl.replaceChildren(...list.map(sense => {
         const li = document.createElement("li");
         li.className = "learn-sense-item";
+        const head = document.createElement("div");
+        head.className = "learn-sense-head";
         const pos = document.createElement("span");
         pos.className = "learn-sense-pos";
-        pos.textContent = sense.partOfSpeech;
+        pos.textContent = sense.pos;
         const text = document.createElement("span");
-        text.textContent = sense.meaning;
-        li.append(pos, text);
+        text.className = "learn-sense-meaning";
+        text.textContent = sense.meaningZh;
+        const lv = Math.max(0, Math.min(3, states?.get(sense.senseId)?.mastery ?? 0));
+        const badge = document.createElement("span");
+        badge.className = `badge badge-lv${lv} learn-sense-lv`;
+        badge.textContent = SENSE_MASTERY_LABELS[lv];
+        head.append(pos, text, badge);
+        li.append(head);
+        if (sense.examples?.length) {
+          const exList = document.createElement("ul");
+          exList.className = "learn-sense-examples";
+          exList.setAttribute("role", "list");
+          for (const ex of sense.examples) {
+            if (hasText(ex?.sentence)) exList.append(renderExampleRow(ex, word, forms));
+          }
+          if (exList.childElementCount) li.append(exList);
+        }
         return li;
       }));
       sensesEl.hidden = false;
     } else {
-      sensesEl.replaceChildren();
-      sensesEl.hidden = true;
+      if (summaryEl) {
+        summaryEl.textContent = "";
+        summaryEl.hidden = true;
+      }
+      el("meaning").hidden = false;
+      if (word.senses?.length > 1) {
+        sensesEl.replaceChildren(...word.senses.map(sense => {
+          const li = document.createElement("li");
+          li.className = "learn-sense-item";
+          const pos = document.createElement("span");
+          pos.className = "learn-sense-pos";
+          pos.textContent = sense.partOfSpeech;
+          const text = document.createElement("span");
+          text.textContent = sense.meaning;
+          li.append(pos, text);
+          return li;
+        }));
+        sensesEl.hidden = false;
+      } else {
+        sensesEl.replaceChildren();
+        sensesEl.hidden = true;
+      }
     }
 
     renderEnrichment();
