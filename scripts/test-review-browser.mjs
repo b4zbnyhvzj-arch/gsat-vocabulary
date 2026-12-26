@@ -239,6 +239,15 @@ async function exercise() {
   for(const path of ["review","review-session","mastery","confusion","learning-record","review-scheduler"])
     await wait(async()=>!!await caches.match("/"+path+".js"),"offline "+path);
   await navigator.serviceWorker.ready;
+  await fetch("/bump-sw");
+  const swReg = await frame.contentWindow.navigator.serviceWorker.getRegistration();
+  await swReg.update();
+  await wait(()=>!$("#update-banner").hidden,"update banner shown");
+  const beforeUpdateReload = new Promise(resolve => frame.addEventListener("load", resolve, {once:true}));
+  click("#update-apply");
+  await beforeUpdateReload;
+  await wait(()=>!$("#home").hidden && $("#update-banner").hidden,"reloaded with new sw");
+  check((await caches.keys()).some(k=>k.includes("-next")),"new sw cache active");
   await fetch("/offline");
   await load();
   await wait(()=>!$("#home-review-card").hidden,"offline daily");
@@ -268,7 +277,7 @@ async function exercise() {
 const profile=mkdtempSync(join(tmpdir(),"gsat-browser-"));
 const done=Promise.withResolvers();
 const app=new URL("../", import.meta.url);
-let offline=false;
+let offline=false, swBumped=false;
 const server=createServer((req,res)=>{
   const url=new URL(req.url,"http://localhost");
   if(url.pathname==="/test"){
@@ -278,6 +287,7 @@ const server=createServer((req,res)=>{
   if(url.pathname==="/pass" || url.pathname==="/error"){
     res.end(); return url.pathname==="/pass"?done.resolve(url.searchParams.get("ms")):done.reject(Error(url.searchParams.get("m")));
   }
+  if(url.pathname==="/bump-sw"){swBumped=true;res.end();return;}
   if(url.pathname==="/offline"){offline=true;res.end();return;}
   if(offline){res.writeHead(503).end();return;}
   const file=url.pathname==="/"?"index.html":url.pathname.slice(1);
@@ -286,7 +296,9 @@ const server=createServer((req,res)=>{
   }
   try {
     res.setHeader("Content-Type",({js:"text/javascript",html:"text/html",css:"text/css",png:"image/png"})[file.split(".").pop()]??"application/json");
-    res.end(readFileSync(new URL(file,app)));
+    let content=readFileSync(new URL(file,app));
+    if(file==="sw.js" && swBumped) content=content.toString("utf8").replace(/shell-r\d+/,"$&-next")+"\n// bumped\n";
+    res.end(content);
   }catch{res.writeHead(404).end();}
 });
 server.listen(0,"127.0.0.1");

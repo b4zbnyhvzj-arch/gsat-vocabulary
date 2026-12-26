@@ -2931,6 +2931,10 @@ async function prepareOffline() {
     const registration = existing?.scope === scope && existing.active
       ? existing
       : await retryDevUpdate(() => navigator.serviceWorker.register("./sw.js", { updateViaCache: "none" }));
+    swUpdater.watchRegistration(registration);
+    if (existing?.scope === scope && existing.active && navigator.onLine !== false) {
+      registration.update().catch(() => {});
+    }
     const worker = registration.active ?? registration.installing ?? registration.waiting;
     await waitForOfflineWorker(worker);
     if (!await hasOfflineCache(worker)) throw new Error("離線資源不完整。");
@@ -2987,12 +2991,14 @@ async function checkAppUpdate() {
     } else if (!registration.installing && !registration.waiting) {
       await retryDevUpdate(() => registration.update());
     }
+    swUpdater.watchRegistration(registration, { force: true });
     if (registration.installing) {
       status.textContent = "正在安裝更新…";
       await waitForInstall(registration.installing);
     }
     if (registration.waiting) {
-      status.textContent = "新版已下載。請關閉這個 App 和同網址的所有分頁，再重新開啟。";
+      swUpdater.watchRegistration(registration, { force: true });
+      status.textContent = "有新版本可更新，請點擊上方「立即更新」套用並重新載入。";
       return;
     }
     if (!registration.active || !await hasOfflineCache(registration.active)) {
@@ -3017,6 +3023,189 @@ async function checkAppUpdate() {
     button.disabled = false;
   }
 }
+
+function createSwUpdateController({
+  serviceWorker,
+  onReady,
+  onClear,
+  onApplying,
+  onError,
+  reload,
+  confirmApply = () => true,
+  setTimer = setTimeout,
+  clearTimer = clearTimeout,
+}) {
+  const watchedRegs = new WeakSet();
+  const watchedWorkers = new WeakSet();
+  let registration = null;
+  let waitingWorker = null;
+  let dismissedWorker = null;
+  let applying = false;
+  let reloaded = false;
+  let controllerBound = false;
+  let fallbackTimer = null;
+
+  function clearFallback() {
+    if (fallbackTimer !== null) {
+      clearTimer(fallbackTimer);
+      fallbackTimer = null;
+    }
+  }
+
+  function triggerReload() {
+    if (reloaded) return;
+    reloaded = true;
+    clearFallback();
+    reload();
+  }
+
+  function bindControllerChange() {
+    if (controllerBound || !serviceWorker?.addEventListener) return;
+    controllerBound = true;
+    serviceWorker.addEventListener("controllerchange", () => {
+      if (applying) triggerReload();
+    });
+  }
+
+  function notifyWaiting(worker, { force = false } = {}) {
+    if (!worker || !serviceWorker?.controller) return false;
+    waitingWorker = worker;
+    if (force || dismissedWorker !== worker) {
+      dismissedWorker = null;
+      onReady(worker);
+    }
+    return true;
+  }
+
+  function watchInstalling(worker, reg) {
+    if (!worker || watchedWorkers.has(worker)) return;
+    watchedWorkers.add(worker);
+    worker.addEventListener("statechange", () => {
+      if (worker.state === "installed" && serviceWorker?.controller) {
+        notifyWaiting(reg.waiting ?? worker);
+      } else if (worker.state === "redundant" && waitingWorker === worker) {
+        waitingWorker = null;
+        onClear();
+      }
+    });
+  }
+
+  function watchRegistration(reg, { force = false } = {}) {
+    if (!reg) return false;
+    registration = reg;
+    bindControllerChange();
+    if (!watchedRegs.has(reg)) {
+      watchedRegs.add(reg);
+      reg.addEventListener("updatefound", () => {
+        if (reg.installing) watchInstalling(reg.installing, reg);
+      });
+    }
+    if (reg.installing) watchInstalling(reg.installing, reg);
+    if (reg.waiting && serviceWorker?.controller) {
+      return notifyWaiting(reg.waiting, { force });
+    }
+    return false;
+  }
+
+  function dismiss() {
+    dismissedWorker = waitingWorker;
+    onClear();
+  }
+
+  function apply() {
+    if (applying || !confirmApply()) return false;
+    const target = registration?.waiting ?? waitingWorker;
+    applying = true;
+    onApplying();
+    bindControllerChange();
+    if (!target || target.state === "activated") {
+      triggerReload();
+      return true;
+    }
+    fallbackTimer = setTimer(() => {
+      if (reloaded) return;
+      if (target.state === "activated") {
+        triggerReload();
+        return;
+      }
+      applying = false;
+      onError("更新套用逾時，請再點一次「立即更新」或重新整理頁面。");
+    }, 6000);
+    try {
+      target.postMessage({ type: "GSAT_SKIP_WAITING" });
+    } catch {
+      clearFallback();
+      applying = false;
+      onError("無法套用更新，請重新整理頁面。");
+      return false;
+    }
+    return true;
+  }
+
+  return { watchRegistration, dismiss, apply, hasWaiting: () => Boolean(registration?.waiting ?? waitingWorker) };
+}
+
+const updateBanner = document.querySelector("#update-banner");
+const updateBannerDesc = document.querySelector("#update-banner-desc");
+const updateApplyButton = document.querySelector("#update-apply");
+const updateDismissButton = document.querySelector("#update-dismiss");
+const DEFAULT_UPDATE_DESC = "點擊立即更新以套用最新內容並重新載入。";
+
+const swUpdater = createSwUpdateController({
+  serviceWorker: navigator.serviceWorker,
+  onReady: () => {
+    if (!updateBanner) return;
+    if (updateBannerDesc) updateBannerDesc.textContent = DEFAULT_UPDATE_DESC;
+    if (updateApplyButton) {
+      updateApplyButton.disabled = false;
+      updateApplyButton.textContent = "立即更新";
+    }
+    if (updateDismissButton) updateDismissButton.disabled = false;
+    updateBanner.hidden = false;
+  },
+  onClear: () => {
+    if (updateBanner) updateBanner.hidden = true;
+  },
+  onApplying: () => {
+    if (updateApplyButton) {
+      updateApplyButton.disabled = true;
+      updateApplyButton.textContent = "更新中…";
+    }
+    if (updateDismissButton) updateDismissButton.disabled = true;
+    if (updateBannerDesc) updateBannerDesc.textContent = "正在套用新版本並重新載入…";
+  },
+  onError: message => {
+    if (updateApplyButton) {
+      updateApplyButton.disabled = false;
+      updateApplyButton.textContent = "立即更新";
+    }
+    if (updateDismissButton) updateDismissButton.disabled = false;
+    if (updateBannerDesc) updateBannerDesc.textContent = message;
+  },
+  confirmApply: () => confirmLeaveRound() && confirmLeaveEditor(),
+  reload: () => location.reload(),
+});
+
+let lastBackgroundSwCheck = 0;
+async function checkSwUpdateInBackground() {
+  if (!window.isSecureContext || !navigator.serviceWorker || navigator.onLine === false) return;
+  if (round || editor || swUpdater.hasWaiting()) return;
+  const now = Date.now();
+  if (now - lastBackgroundSwCheck < 60000) return;
+  lastBackgroundSwCheck = now;
+  try {
+    const scope = new URL("./", location.href).href;
+    const registration = await navigator.serviceWorker.getRegistration(scope);
+    if (!registration || registration.scope !== scope) return;
+    swUpdater.watchRegistration(registration);
+    if (!registration.installing && !registration.waiting) {
+      await registration.update();
+    }
+  } catch {}
+}
+
+updateApplyButton?.addEventListener("click", () => swUpdater.apply());
+updateDismissButton?.addEventListener("click", () => swUpdater.dismiss());
 
 // Event bindings
 document.querySelector("#check-update").addEventListener("click", () => void checkAppUpdate());
@@ -3149,6 +3338,7 @@ function onAppForeground() {
   const now = Date.now();
   if (now - lastForegroundCheck < 2000) return;
   lastForegroundCheck = now;
+  void checkSwUpdateInBackground();
   if (!reviewScreen.hidden && !openingReview) return void renderReview();
   invalidateReviewReminder();
   void refreshReviewReminder({ force: true });
