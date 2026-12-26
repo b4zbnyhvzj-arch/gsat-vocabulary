@@ -602,6 +602,11 @@ async function resolveActiveSession() {
 }
 
 let senseCatalogCache = { catalogByWord: new Map(), states: new Map(), loaded: false };
+let senseCatalogSeq = 0;
+function invalidateSenseCatalogCache() {
+  senseCatalogSeq++;
+  senseCatalogCache = { catalogByWord: new Map(), states: new Map(), loaded: false };
+}
 function updateSenseCatalogCache(snap) {
   if (!snap?.catalog) {
     senseCatalogCache = { catalogByWord: new Map(), states: new Map(), loaded: true };
@@ -612,6 +617,25 @@ function updateSenseCatalogCache(snap) {
     states: snap.states ?? new Map(),
     loaded: true,
   };
+}
+async function refreshSenseCatalogUI(bank = activeBank) {
+  const seq = senseCatalogSeq;
+  try {
+    if (senseMigrationInFlight) await senseMigrationInFlight;
+    if (seq !== senseCatalogSeq || bank !== activeBank) return;
+    const snap = await senseEngine().snapshot();
+    if (seq !== senseCatalogSeq || bank !== activeBank) return;
+    updateSenseCatalogCache(snap);
+    if (!wordManager.hidden && selectedUnitId) renderManagedWords();
+    if (!detail.hidden && selectedUnitId) {
+      const curWords = selectedUnitWords();
+      const curReady = (unitQuizErrors.get(selectedUnitId) ?? "") ? 0 : quizReadyWords(curWords).length;
+      detailCount.textContent = formatDetailSubtitle(curWords, curReady);
+    }
+    if (snap?.catalog && !home.hidden && !reviewTab.disabled && !reminderState.isSense) {
+      void refreshReviewReminder({ force: true });
+    }
+  } catch {}
 }
 function countPolysemousWords(words) {
   let count = 0;
@@ -895,6 +919,7 @@ async function ensureSenseMigration(bank = activeBank, { forceEnable = false } =
   if (!bank?.units?.length) return null;
   if (senseMigrationInFlight && !forceEnable) return senseMigrationInFlight;
   const task = (async () => {
+    let migrated = false;
     try {
       const content = await loadStaticStudyContent();
       const source = senseSource([], aliases, studyRows, {
@@ -904,7 +929,7 @@ async function ensureSenseMigration(bank = activeBank, { forceEnable = false } =
         content,
         approved: [],
       });
-      return await learning().withSense(null, async tx => {
+      const result = await learning().withSense(null, async tx => {
         if (tx.guard.revision !== revision) return null;
         const head = tx.getMeta ? await tx.getMeta("head") : null;
         const paused = Boolean(head && (head.autoMigrationPaused || head.rolledBack || head.enabled === false));
@@ -919,6 +944,8 @@ async function ensureSenseMigration(bank = activeBank, { forceEnable = false } =
         syncSenseEnableButton(Boolean(res?.paused));
         return res;
       });
+      migrated = Boolean(result && !result.paused && result.migrated !== false);
+      return result;
     } catch (error) {
       console.warn("詞義遷移失敗，維持原有路徑：", error);
       const statusEl = document.querySelector("#sense-backup-status");
@@ -926,6 +953,7 @@ async function ensureSenseMigration(bank = activeBank, { forceEnable = false } =
       return null;
     } finally {
       if (senseMigrationInFlight === task) senseMigrationInFlight = null;
+      if (bank === activeBank && (!senseCatalogCache.loaded || migrated)) void refreshSenseCatalogUI(bank);
     }
   })();
   senseMigrationInFlight = task;
@@ -3044,6 +3072,7 @@ function applyBank(bank) {
   }
   for (const word of bank.words) wordsById.set(word.id, word);
   invalidateReviewReminder();
+  invalidateSenseCatalogCache();
   renderReviewUnitsPicker();
   renderHome(bank.units, bank.words);
   if (!settingsUnitsScreen.hidden) renderSettingsUnits();
@@ -3221,13 +3250,7 @@ function showWordManager() {
   showScreen(wordManager);
   window.scrollTo(0, 0);
   document.querySelector("#word-manager-title").focus();
-  if (!senseCatalogCache.loaded) {
-    const unitId = selectedUnitId;
-    void senseEngine().snapshot().then(snap => {
-      updateSenseCatalogCache(snap);
-      if (!wordManager.hidden && selectedUnitId === unitId) renderManagedWords();
-    }).catch(() => {});
-  }
+  if (!senseCatalogCache.loaded) void refreshSenseCatalogUI();
 }
 
 function addCheckbox(container, name, value, text, checked) {

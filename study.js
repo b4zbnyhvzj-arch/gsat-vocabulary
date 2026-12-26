@@ -344,6 +344,7 @@ export async function openStudy({words, title, cursorId, aliases, settings, stor
   let revealed = false;
   let content = null;
   let questions = [];
+  let usingCatalogSenses = false;
 
   el("title").textContent = title;
   const syncToggles = () => {
@@ -375,8 +376,7 @@ export async function openStudy({words, title, cursorId, aliases, settings, stor
 
   function updateChineseVisibility() {
     const masked = hideMeaning && !revealed;
-    const hasSenses = !el("senses").hidden;
-    if (hasSenses) {
+    if (usingCatalogSenses) {
       el("meaning-content").hidden = false;
       for (const node of el("senses").querySelectorAll(".learn-sense-meaning")) {
         node.hidden = masked;
@@ -629,6 +629,7 @@ export async function openStudy({words, title, cursorId, aliases, settings, stor
     const summaryEl = el("sense-summary");
     const catalogWord = catalogByWord.get(word.id);
     if (catalogWord?.kind === "word" && catalogWord.senses.length) {
+      usingCatalogSenses = true;
       const view = senseView(catalogWord, states ?? new Map());
       const uniquePos = [...new Set(view.senses.map(s => s.pos).filter(Boolean))];
       if (uniquePos.length) el("pos").textContent = uniquePos.join(" · ");
@@ -691,6 +692,7 @@ export async function openStudy({words, title, cursorId, aliases, settings, stor
       }));
       sensesEl.hidden = false;
     } else {
+      usingCatalogSenses = false;
       sensesEl.classList.remove("is-polysemous");
       if (summaryEl) {
         summaryEl.textContent = "";
@@ -701,12 +703,15 @@ export async function openStudy({words, title, cursorId, aliases, settings, stor
         sensesEl.replaceChildren(...word.senses.map(sense => {
           const li = document.createElement("li");
           li.className = "learn-sense-item";
+          const head = document.createElement("div");
+          head.className = "learn-sense-head";
           const pos = document.createElement("span");
           pos.className = "learn-sense-pos";
           pos.textContent = sense.partOfSpeech;
           const text = document.createElement("span");
           text.textContent = sense.meaning;
-          li.append(pos, text);
+          head.append(pos, text);
+          li.append(head);
           return li;
         }));
         sensesEl.hidden = false;

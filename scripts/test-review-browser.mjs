@@ -562,6 +562,48 @@ async function exercise() {
     frame.contentWindow.IDBObjectStore.prototype.get = origGet;
     frame.contentWindow.IDBObjectStore.prototype.getAll = origGetAll;
   }
+  // Regression 1: editing a polysemous word invalidates senseCatalogCache and refreshes #managed-words immediately
+  click(".unit-row");
+  await wait(() => !$("#unit-detail").hidden, "open unit detail for edit cache regression");
+  click("#manage-words");
+  await wait(() => !$("#word-manager").hidden && $("#managed-words .managed-word"), "open manage words for edit cache regression");
+  const firstEditBtn = $("#managed-words .managed-word button.text-btn");
+  firstEditBtn.click();
+  await wait(() => !$("#word-editor").hidden, "word editor opened");
+  const meaningsArea = $('#word-form textarea[name="meanings"]');
+  meaningsArea.value = "計畫；n. 詭計";
+  $("#word-form").requestSubmit();
+  await wait(() => !$("#word-manager").hidden && $("#managed-words").textContent.includes("計畫") && $("#managed-words").textContent.includes("詭計"), "manage words refreshes edited senses without leaving unit");
+  check(!$("#managed-words").textContent.includes("方案"), "stale cached senses cleared after edit");
+  click("#back-from-words");
+  await wait(() => !$("#unit-detail").hidden, "back to unit detail after edit");
+  // Regression 2: study fallback branch (no catalog / legacy with word.senses.length > 1) hides #study-meaning-content when masked
+  const bankForFallback = JSON.parse(localStorage["gsat-vocabulary:bank:v1"]);
+  bankForFallback.words[0].partOfSpeech = "n.";
+  bankForFallback.words[0].chineseMeanings = ["薄荷", "造幣廠"];
+  bankForFallback.words[0].senses = [
+    {partOfSpeech: "n.", meaning: "薄荷"},
+    {partOfSpeech: "n.", meaning: "造幣廠"},
+  ];
+  localStorage["gsat-vocabulary:bank:v1"] = JSON.stringify(bankForFallback);
+  await load();
+  click(".unit-row");
+  await wait(() => !$("#unit-detail").hidden, "open unit detail for study fallback masking");
+  frame.contentWindow.IDBObjectStore.prototype.get = function(key) {
+    if (Array.isArray(key) && key[0] === "sense-v1") throw new Error("force fallback study");
+    return origGet.apply(this, arguments);
+  };
+  try {
+    click("#start-study");
+    await wait(() => !$("#study-screen").hidden && !$("#study-senses").hidden, "study opened in fallback multi-sense branch");
+    click("#study-hide-toggle");
+    check($("#study-meaning-content").hidden && !$("#study-reveal-btn").hidden, "fallback multi-sense study hides entire #study-meaning-content when masked");
+    click("#study-hide-toggle");
+    click("#study-close");
+    await wait(() => !$("#unit-detail").hidden, "closed fallback study");
+  } finally {
+    frame.contentWindow.IDBObjectStore.prototype.get = origGet;
+  }
   return timings.join(",");
 }
 

@@ -3239,6 +3239,12 @@ body.is-focus-mode .tab-bar { display: none; }
   line-height: 1.4;
 }
 
+@media (max-width: 380px) {
+  .direction-desc {
+    min-height: 2.8em;
+  }
+}
+
 .managed-word-head {
   display: flex;
   flex-wrap: wrap;
@@ -3321,11 +3327,11 @@ body.is-focus-mode .tab-bar { display: none; }
 }
 
 .result-adaptive-delta.is-up {
-  color: var(--positive);
+  color: var(--green);
 }
 
 .result-adaptive-delta.is-down {
-  color: var(--negative);
+  color: var(--red);
 }
 
 .review-legacy-banner {
