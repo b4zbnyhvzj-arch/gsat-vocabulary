@@ -1,5 +1,5 @@
 // Only this boundary turns an actual response into evidence. UI supplies no score.
-export const skills = ["en-zh", "zh-en", "spelling", "cloze"];
+export const skills = ["en-zh", "zh-en", "spelling", "cloze", "context-sense"];
 export const senseKey = ({wordId, partOfSpeech, meaning}) =>
   JSON.stringify([wordId, partOfSpeech ?? null, meaning ?? null]);
 export const skillKey = event => JSON.stringify([senseKey(event), event.skill]);
@@ -7,6 +7,16 @@ export const randomId = () => Array.from(crypto.getRandomValues(new Uint32Array(
   n => n.toString(16).padStart(8, "0")).join("");
 const text = value => typeof value === "string" && !!value.trim();
 const normalize = value => value.normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase();
+
+const validSense = id => typeof id === "string" && /^s_[0-9a-f]{32}$/.test(id);
+export const senseSkillKey = (senseId,skill) => JSON.stringify([senseId,skill]);
+
+function validEvidence(e, skill) {
+  return e?.v === 1 && Object.keys(e).length === 6 && validSense(e.senseId) && text(e.rootId) &&
+    Number.isSafeInteger(e.generation) && e.generation > 0 &&
+    (text(e.exampleId) || (skill !== "context-sense" && e.exampleId === null)) &&
+    (e.selectedSenseId === null || validSense(e.selectedSenseId));
+}
 
 // A result-screen drill has a separate score/session, but the answer has
 // just been shown. Preserve its real first-attempt flag for round scoring.
@@ -31,7 +41,23 @@ export function recordAnswer(question, response, {sessionId, mode, hinted = fals
   const userAnswer = spelling ? response : options[position].text;
   const correctAnswer = spelling ? question.english : options[correct].text;
   const isCorrect = spelling ? normalize(userAnswer) === normalize(correctAnswer) : position === correct;
-  return {version: 2, id, sessionId, mode, wordId, unitId, textbook: textbook ?? null,
+  const extra = {};
+  if (skill === "context-sense" || question.senseId !== undefined || question.evidence !== undefined) {
+    const source = question.evidence ?? question;
+    const evidence = {v:1,senseId:source.senseId,rootId:source.rootId,
+      exampleId:source.exampleId ?? null,generation:source.generation,
+      selectedSenseId:spelling ? null : options[position].senseId ?? null};
+    if (!validEvidence(evidence,skill) || (question.evidence && question.evidence.v !== 1) ||
+        (question.senseId && evidence.senseId !== question.senseId) ||
+        ((attempt === 0) !== (evidence.rootId === id)) ||
+        (!spelling && (options.length !== 4 || options[correct].senseId !== evidence.senseId ||
+          !options.every(o=>text(o.wordId) && text(o.text) && typeof o.isCorrect === "boolean" &&
+            (o.senseId === null || validSense(o.senseId)) &&
+            (o.isCorrect || (o.senseId !== evidence.senseId && o.wordId !== wordId))))) ||
+        (skill === "context-sense" && !text(question.prompt))) throw Error("題目詞義證據無效。");
+    extra.evidence = evidence;
+  }
+  return {...extra, version: 2, id, sessionId, mode, wordId, unitId, textbook: textbook ?? null,
     material: material ?? null, skill, meaning, partOfSpeech: partOfSpeech ?? null,
     attempt, first: attempt === 0, hinted, isCorrect, correctAnswer, userAnswer,
     selectedWordId: spelling || isCorrect ? null : options[position].wordId,
@@ -46,11 +72,25 @@ export function exportRow(e, alias) {
     e.correct === null ? null : e.correct + 1, e.correctAnswer, e.isCorrect, e.hinted, e.wordId];
 }
 
+function validSenseEvent(e) {
+  if (!validEvidence(e.evidence,e.skill) || !text(e.sessionId) || !text(e.meaning) ||
+      !Number.isSafeInteger(e.attempt) || e.attempt<0 || e.first!==(e.attempt===0) ||
+      e.first!==(e.evidence.rootId===e.id) || !Array.isArray(e.choices)) return false;
+  if (e.skill==="spelling") return e.evidence.selectedSenseId===null && !e.choices.length &&
+    e.correct===null && e.position===null;
+  return e.choices.length===4 && e.choices.every(text) && [e.correct,e.position].every(i=>
+    Number.isInteger(i) && i>=0 && i<4) && e.isCorrect===(e.correct===e.position) &&
+    e.choices[e.position]===e.userAnswer && e.choices[e.correct]===e.correctAnswer &&
+    (e.evidence.selectedSenseId===e.evidence.senseId)===e.isCorrect;
+}
+
 export function readEvent(entry) {
   if (entry?.event) {
     const e = entry.event;
     if (e.version !== 2 || !text(e.id) || e.id !== entry.id || !text(e.wordId) ||
-        !skills.includes(e.skill) || !Number.isFinite(Date.parse(e.at)) ||
+        !skills.includes(e.skill) ||
+        ((e.evidence !== undefined || e.skill === "context-sense") && !validSenseEvent(e)) ||
+        !Number.isFinite(Date.parse(e.at)) ||
         ![e.first, e.hinted, e.isCorrect].every(v => typeof v === "boolean")) return null;
     return e;
   }

@@ -1,6 +1,6 @@
 // Keep DB v1 for rollback. Existing string keys are attempts. Array keys hold
 // local metadata only and never enter the pending index or attempt export.
-import {readEvent, exportRow, skillKey} from "./learning-record.js";
+import {readEvent, exportRow, skillKey, senseSkillKey} from "./learning-record.js";
 
 let database;
 function open() {
@@ -61,23 +61,128 @@ export async function finishAnswer(storage, studyKey) {
 }
 
 export async function commitAnswer({storage, studyKey, revision, event, alias, upload,
-  before, after, session, schedule}) {
-  const head = meta(revision, "skill:" + skillKey(event));
+  before, after, session, schedule, sense}) {
+  if (Boolean(event.evidence) !== Boolean(sense) ||
+      (sense && (!readEvent({id:event.id,event}) || sense.guard.revision !== revision)))
+    throw Error("作答詞義版本不符。");
+  const head = sense ? senseKey(revision,"schedule",senseSkillKey(event.evidence.senseId,event.skill))
+    : meta(revision, "skill:" + skillKey(event));
   const sequence = meta(revision, "sequence");
   const [prior, counter, duplicate] = await Promise.all([get(head), get(sequence), get(event.id)]);
   if (duplicate) throw Error("這一題已送出。");
   const order = (counter?.value ?? 0) + 1;
-  const state = schedule(prior?.value, event);
+  if (sense && order!==sense.guard.sequence+1) throw Error("詞義作答進度已變更。");
+  const state = schedule(sense ? sense.prior ?? prior?.value : prior?.value, event);
   const row = exportRow(event, alias);
   storage.setItem(marker, event.id);
-  await transaction(s => {
+  const write = s => {
     if (order === 1) s.add({id: meta(revision, "before-v2"), raw: before});
-    s.add({id: event.id, revision, pending: upload ? 1 : 0, row, event: {...event, order, schedule: state}});
+    s.add({id: event.id, revision, pending: upload && event.skill !== "context-sense" ? 1 : 0, row, event: {...event, order, schedule: state}});
     s.put({id: sequence, value: order});
     s.put({id: head, value: state});
-    if (session) s.put({id: sessionKey(revision), value: session});
+    if (!sense && session) s.put({id: sessionKey(revision), value: session});
     s.put({id: redo, eventId: event.id, before, after});
+  };
+  await transaction(s => {
+    if (!sense) return write(s);
+    guarded(s,sense.guard,current=>{
+      if (!current?.enabled || current.generation !== event.evidence.generation ||
+          order !== sense.guard.sequence+1) return s.transaction.abort();
+      const generation = s.get(senseKey(revision,"generation",String(current.generation)));
+      generation.onsuccess = () => {
+        const word = generation.result?.value.words.find(w=>w.wordId===event.wordId);
+        const target = word?.senses.find(v=>v.senseId===event.evidence.senseId);
+        if (!target || target.meaningZh!==event.meaning || target.pos!==event.partOfSpeech || (event.skill==="context-sense" &&
+            !target.examples.some(e=>e.exampleId===event.evidence.exampleId && e.quizAllowed &&
+              e.sentence===event.prompt))) s.transaction.abort();
+      };
+      write(s);
+      s.put({id:headKey(revision),value:{...current,sequence:order}});
+      if (sense.session) s.put({id:senseKey(revision,"session","current"),value:sense.session});
+    });
   });
   await finishAnswer(storage, studyKey);
   return state;
+}
+
+const senseKey = (revision,kind,id) => ["sense-v1",revision ?? "",kind,id];
+const headKey = revision => senseKey(revision,"head","current");
+const prefixRange = prefix => IDBKeyRange.bound(prefix,[...prefix,[]],false,true);
+export const readSenseHead = revision => get(headKey(revision));
+export const readSenseMeta = (revision,{includeBackups=true}={}) => transaction(s => {
+  const prefix = ["sense-v1",revision ?? ""];
+  return s.getAll(includeBackups ? prefixRange(prefix) :
+    IDBKeyRange.bound([...prefix,"backup",[]],[...prefix,[]],true,true));
+},"readonly");
+export const readReviewMeta = revision => transaction(s =>
+  s.getAll(prefixRange(["review-v1",revision ?? ""])),"readonly");
+
+// Check both records inside the same transaction that will publish the writes.
+function guarded(store,expected,write) {
+  const seq = store.get(meta(expected.revision,"sequence"));
+  const request = store.get(headKey(expected.revision));
+  request.onsuccess = () => {
+    const head = request.result?.value;
+    if ((seq.result?.value ?? 0) !== expected.sequence || (head?.epoch ?? 0) !== expected.epoch ||
+        (head && head.bankToken !== (expected.previousBankToken ?? expected.bankToken))) {
+      store.transaction.abort();
+      return;
+    }
+    write(head);
+  };
+}
+
+export function writeSenseMeta(expected,rows) {
+  return transaction(store => guarded(store,expected,()=>{
+    for (const {id,value} of rows) {
+      const [,revision,kind,key] = id;
+      if (!Array.isArray(id) || id.length!==4 || id[0]!=="sense-v1" ||
+          revision!==(expected.revision ?? "") || typeof key!=="string" ||
+          !["head","generation","backup","session","schedule","decision","binding"].includes(kind) ||
+          (kind==="head" && (key!=="current" || value.epoch!==expected.epoch+1 ||
+            value.bankToken!==expected.bankToken || value.sequence!==expected.sequence))) {
+        store.transaction.abort();
+        return;
+      }
+      if (["backup","generation","decision","binding"].includes(kind)) store.add({id,value});
+      else store.put({id,value});
+    }
+  }));
+}
+
+// Destination is checked under the data lock. add() rejects duplicate IDs
+// without overwriting history, and no imported row can enter the outbox.
+export function stageSenseBackup(revision,backup) {
+  return transaction(store=>{
+    store.add({id:["sense-stage",revision],ids:backup.rows.map(r=>r.id)});
+    for (const row of backup.rows) store.add({...row,revision,pending:0});
+    for (const row of backup.meta) {
+      const [prefix,,...rest] = row.id;
+      store.add({...row,id:[prefix,revision,...rest]});
+    }
+  });
+}
+
+// Only discard an unpublished stage created by stageSenseBackup. A published
+// revision keeps every attempt, even when the browser closed during cleanup.
+export function finishSenseStage(revision,published) {
+  return transaction(store=>{
+    const key = ["sense-stage",revision];
+    const stage = store.get(key);
+    stage.onsuccess = () => {
+      if (!stage.result) return;
+      if (!published) {
+        for (const id of stage.result.ids) {
+          const request = store.get(id);
+          request.onsuccess = () => {
+            if (request.result?.revision===revision && request.result.pending===0) store.delete(id);
+            else store.transaction.abort();
+          };
+        }
+        for (const prefix of ["sense-v1","review-v1"])
+          store.delete(prefixRange([prefix,revision]));
+      }
+      store.delete(key);
+    };
+  });
 }

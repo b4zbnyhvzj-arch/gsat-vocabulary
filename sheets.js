@@ -213,3 +213,10 @@ export async function verifySource(id) {
   const bytes=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(id));
   if (Array.from(new Uint8Array(bytes),n=>n.toString(16).padStart(2,"0")).join("")!=="7f3aa9f3ffd82b0a4ffac45b3548cb32c216bdb0b1f840f7c6ccd7d71cf7c3bb") throw Error("請選取正確的私人題庫檔。");
 }
+
+// Preserve the original G column even when verb-form inference took precedence.
+export function senseSource(rows, aliases, studyRows, options) {
+  const kinds = new Map(rows.map(row => [row[0], row[6]]));
+  return {...options, aliases, studyRows,
+    kinds:new Map([...aliases].map(([local,remote]) => [local,kinds.get(remote)]))};
+}

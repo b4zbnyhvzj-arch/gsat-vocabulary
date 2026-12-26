@@ -1,5 +1,8 @@
+import {production} from "./environment.js";
+import {randomId} from "./learning-record.js";
 import {BANK_STORAGE_KEY, createBankStorage, validateBank} from "./bank.js";
-import {commitAnswer, finishAnswer, marker, eventSequence, eventsFor, loadReview, saveReview} from "./attempts.js";
+import {historyRows, readReviewMeta, readSenseMeta, readSenseHead, stageSenseBackup, finishSenseStage,
+  writeSenseMeta, commitAnswer, finishAnswer, marker, eventSequence, eventsFor, loadReview, saveReview} from "./attempts.js";
 import {STORAGE_KEY, createStudyStorage} from "./storage.js";
 
 export const APP_VERSION = "0.16.1";
@@ -7,6 +10,9 @@ export const RESTORE_JOURNAL = "gsat-vocabulary:restore-undo:v1";
 export const RESTORE_REVISION = "gsat-vocabulary:restore-revision:v1";
 const keys = [BANK_STORAGE_KEY, STORAGE_KEY, RESTORE_REVISION];
 const emptyStudy = {mistakes: [], quizResults: []};
+const auxiliaryKeys = ["gsat:sheets-aliases","gsat:sheets-imported","gsat:sheets-study:v1"];
+const auxiliary = key => auxiliaryKeys.includes(key) || key.startsWith("gsat-vocabulary:reading:v1:");
+const stageKey = "gsat-vocabulary:sense-stage:v1";
 const lockName = "gsat-vocabulary:data:v1";
 const fail = message => { throw new Error(message); };
 
@@ -66,6 +72,11 @@ export function createLearningData(storage, locks) {
           !Array.isArray(journal.before) || journal.before.some(value => value !== null && typeof value !== "string") ||
           !Array.isArray(journal.order) || journal.order.length !== 3 ||
           ![0, 1, 2].every(index => journal.order.includes(index))) fail("復原日誌格式無效。");
+      if (journal.created) {
+        if (!Array.isArray(journal.created) || !journal.created.every(auxiliary) ||
+            storage.getItem(stageKey)===null) fail("私人還原日誌格式無效。");
+        for (const key of journal.created) put(key,null);
+      }
       for (const i of [...journal.order].reverse()) put(keys[i], journal.before[i]);
       if (raw().some((value, i) => value !== journal.before[i])) fail("復原原值讀回不符。");
       storage.removeItem(RESTORE_JOURNAL);
@@ -87,6 +98,11 @@ export function createLearningData(storage, locks) {
     }
     return locks.request(lockName, async () => {
       recover();
+      const staged = storage.getItem(stageKey);
+      if (staged !== null) {
+        await finishSenseStage(staged,storage.getItem(RESTORE_REVISION)===staged);
+        storage.removeItem(stageKey);
+      }
       if (storage.getItem(marker) !== null) await finishAnswer(storage, STORAGE_KEY);
       return action();
     });
@@ -155,38 +171,54 @@ export function createLearningData(storage, locks) {
       const payload = [JSON.stringify(incoming), JSON.stringify(history)];
       if (before[0] === payload[0] && before[1] === payload[1]) return {bank: incoming, revision: before[2]};
       const revision = Array.from(crypto.getRandomValues(new Uint32Array(4))).join(".");
-      const after = [...payload, revision];
-      // Apply space-releasing writes first. Rollback reverses the same order,
-      // so a partial write can fit back into the space reserved by the journal.
-      const order = [0, 1, 2].sort((a, b) =>
-        (after[a].length - (before[a]?.length ?? 0)) - (after[b].length - (before[b]?.length ?? 0)));
-      const journal = JSON.stringify({version: 1, before, order});
-      try {
-        storage.setItem(RESTORE_JOURNAL, journal);
-        if (storage.getItem(RESTORE_JOURNAL) !== journal) fail("日誌讀回不符。");
-      }
-      catch (cause) { throw new Error("無法保存還原日誌，可能是空間不足。原始資料尚未變更。", {cause}); }
-      try {
-        for (const i of order) put(keys[i], after[i]);
-        if (raw().some((value, i) => value !== after[i])) fail("還原資料讀回不符。");
-        storage.removeItem(RESTORE_JOURNAL);
-        if (storage.getItem(RESTORE_JOURNAL) !== null) fail("無法完成還原提交。");
-      } catch (error) {
-        recover();
-        throw new Error("還原寫入失敗，已復原原始資料。", {cause: error});
-      }
-      return {bank: incoming, revision};
+      return switchRevision(before,payload,revision,incoming);
     }, true);
+  }
+
+  function switchRevision(before,payload,revision,incoming,extras=[]) {
+    const after = [...payload, revision];
+    // Apply space-releasing writes first. Rollback reverses the same order,
+    // so a partial write can fit back into the space reserved by the journal.
+    const order = [0, 1, 2].sort((a, b) =>
+      (after[a].length - (before[a]?.length ?? 0)) - (after[b].length - (before[b]?.length ?? 0)));
+    if (extras.some(([k])=>!auxiliary(k) || storage.getItem(k)!==null)) fail("私人還原目的地已有資料。");
+    const created = extras.length ? extras.map(([k])=>k) : undefined;
+    const journal = JSON.stringify({version: 1, before, order, created});
+    try {
+      storage.setItem(RESTORE_JOURNAL, journal);
+      if (storage.getItem(RESTORE_JOURNAL) !== journal) fail("日誌讀回不符。");
+    }
+    catch (cause) { throw new Error("無法保存還原日誌，可能是空間不足。原始資料尚未變更。", {cause}); }
+    try {
+      for (const i of order) put(keys[i], after[i]);
+      for (const [key,value] of extras) {
+        put(key,value);
+        if (storage.getItem(key)!==value) fail("閱讀進度或題庫對照讀回不符。");
+      }
+      if (raw().some((value, i) => value !== after[i])) fail("還原資料讀回不符。");
+      storage.removeItem(RESTORE_JOURNAL);
+      if (storage.getItem(RESTORE_JOURNAL) !== null) fail("無法完成還原提交。");
+    } catch (error) {
+      recover();
+      throw new Error("還原寫入失敗，已復原原始資料。", {cause: error});
+    }
+    return {bank: incoming, revision};
   }
   // Hold the same lock from reading the cursor through the event commit.
   function withRecords(revision, action) {
-    return writeStudy(revision, () => action({
+    return writeStudy(revision, () => action(records(revision)));
+  }
+
+  function records(revision) {
+    return {
       mistakes: () => study.getMistakes(),
       sequence: () => eventSequence(revision),
       history: () => eventsFor(revision),
       load: () => loadReview(revision),
       save: session => saveReview(revision, session),
-      commit: ({event, snapshot, alias, upload, session, schedule}) => {
+      commit: ({event, snapshot, alias, upload, session, schedule, sense}) => {
+        if (sense && (sense.guard.revision!==revision ||
+            sense.guard.bankToken!==JSON.stringify(bank.read()))) fail("作答題庫已變更。");
         const before = storage.getItem(STORAGE_KEY);
         let after = before;
         const draft = createStudyStorage({getItem: () => after, setItem: (_, raw) => { after = raw; }});
@@ -195,13 +227,78 @@ export function createLearningData(storage, locks) {
           draft.recordMistake({wordId: event.wordId, unitId: event.unitId, lastMissedAt: event.at}, true);
         }
         return commitAnswer({storage, studyKey: STORAGE_KEY, revision, event, alias, upload,
-          before, after, session, schedule});
+          before, after, session, schedule, sense});
       },
-    }));
+    };
   }
+  // All methods on tx operate under the caller's lock, never via access().
+  function withSense(expected, action) {
+    return access(async () => {
+      const before = raw();
+      const revision = before[2];
+      const sequence = await eventSequence(revision);
+      const head = (await readSenseHead(revision))?.value;
+      const bankToken = JSON.stringify(bank.read());
+      const guard = Object.freeze({revision,sequence,epoch:head?.epoch ?? 0,bankToken});
+      if (expected !== null && Object.keys(guard).some(k=>guard[k]!==expected[k]))
+        fail("詞義資料已更新，請重新載入。");
+      const scope = {environment:production?"PROD":"DEV",origin:globalThis.location?.origin ?? "local",
+        sourceKey:storage.getItem("gsat:sheet") ?? "local"};
+      const store = records(revision);
+      const current = () => {
+        if (raw().some((v,i)=>v!==before[i])) fail("學習資料已變更。");
+      };
+      const capture = async () => {
+        current();
+        const values = Object.fromEntries(keys.map((k,i)=>[k,before[i]]));
+        for (const k of auxiliaryKeys)
+          values[k] = storage.getItem(k);
+        for (let i=0;i<storage.length;i++) {
+          const k = storage.key(i);
+          if (k?.startsWith("gsat-vocabulary:reading:v1:")) values[k] = storage.getItem(k);
+        }
+        const rows = (await historyRows()).filter(r=>(r.revision ?? null)===revision);
+        const review = await readReviewMeta(revision);
+        const data = await readSenseMeta(revision,{includeBackups:false});
+        const active = data.find(r=>r.id[2]==="head")?.value;
+        const catalog = data.find(r=>r.id[2]==="generation" && r.id[3]===String(active?.generation))?.value;
+        return {schemaVersion:1,format:"gsat-sense-private",scope,revision,
+          createdAt:new Date().toISOString(),sequence,raw:values,rows,meta:[...review,...data],
+          map:catalog?.map ?? null,epoch:active?.epoch ?? 0};
+      };
+      const tx = {...store,guard,scope,capture,
+        metadata:()=>readSenseMeta(revision),
+        put:rows=>{
+          current();
+          return writeSenseMeta({...guard,previousBankToken:head?.bankToken},rows);
+        },
+        read:async ()=>{
+          const {readProjection} = await import("./sense-migration.js");
+          return readProjection(await capture());
+        },
+        restorePrivate:async backup=>{
+          current();
+          const {parseSenseBackup} = await import("./sense-migration.js");
+          const checked = parseSenseBackup(JSON.stringify(backup),scope);
+          if (before.some(v=>v!==null) || (await readSenseMeta(revision)).length || sequence || (await historyRows()).length ||
+              (await readReviewMeta(revision)).length) fail("私人備份只能還原到空白環境。");
+          const target = randomId();
+          const payload = keys.slice(0,2).map(k=>checked.raw[k]);
+          put(stageKey,target);
+          if (storage.getItem(stageKey)!==target) fail("無法保存暫存版本。");
+          await stageSenseBackup(target,checked);
+          current();
+          const extras = Object.entries(checked.raw).filter(([key,value])=>auxiliary(key) && value!==null);
+          return switchRevision(before,payload,target,JSON.parse(payload[0]),extras).revision;
+        }
+      };
+      return action(tx);
+    }, true);
+  }
+
   const cursorKey = id => "gsat-vocabulary:reading:v1:" + id;
   const readCursor = id => access(() => JSON.parse(storage.getItem(cursorKey(id))));
   const saveCursor = (revision, id, cursor) => writeStudy(revision,
     () => put(cursorKey(id), JSON.stringify(cursor)));
-  return {withRecords, readCursor, saveCursor, open, studySnapshot, snapshot, bankSnapshot, rescue, restore, writeBank, writeStudy, assertReadable, available};
+  return {withSense, withRecords, readCursor, saveCursor, open, studySnapshot, snapshot, bankSnapshot, rescue, restore, writeBank, writeStudy, assertReadable, available};
 }
