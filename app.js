@@ -419,11 +419,12 @@ function computeUnitMastery(report) {
     const unitId = item.word.unitId;
     let stat = map.get(unitId);
     if (!stat) {
-      stat = { total: 0, mastered: 0, consolidating: 0, strengthen: 0, ratio: 0 };
+      stat = { total: 0, mastered: 0, consolidating: 0, strengthen: 0, unresolvedMistakes: 0, ratio: 0 };
       map.set(unitId, stat);
     }
     stat.total++;
     stat[item.category]++;
+    if (item.unresolvedMistake) stat.unresolvedMistakes++;
   }
   for (const stat of map.values()) {
     stat.ratio = masteryRatio(stat);
@@ -459,16 +460,44 @@ function applyUnitMasteryBadge(el, stat) {
   el.title = `共 ${stat.total} 字，鞏固中 ${stat.consolidating} 字（每字計一半），已掌握 ${stat.mastered} 字`;
 }
 
+function applyUnitMistakeTag(el, count) {
+  if (!el) return;
+  const n = count ?? 0;
+  el.hidden = n <= 0;
+  el.textContent = n > 0 ? `${numberFormat.format(n)} 錯題` : "";
+}
+
+function applyUnitMistakeBadge(el, unitId, count) {
+  if (!el) return;
+  const n = count ?? 0;
+  el.hidden = n <= 0;
+  if (n <= 0) {
+    el.replaceChildren();
+    el.removeAttribute("aria-label");
+    return;
+  }
+  el.setAttribute("aria-label", `查看 ${unitNames.get(unitId)} 的 ${n} 題錯題`);
+  el.replaceChildren(
+    document.createTextNode(`${numberFormat.format(n)} 筆錯題`),
+    chevronIcon("badge-chevron"),
+  );
+}
+
 function updateUnitMasteryUI() {
   for (const el of document.querySelectorAll("#unit-groups .unit-mastery-tag")) {
     applyUnitMasteryTag(el, unitMastery.get(el.dataset.unitMastery));
   }
+  for (const el of document.querySelectorAll("#unit-groups .unit-mistake-tag")) {
+    const stat = unitMastery.get(el.dataset.unitMistakes);
+    if (stat) applyUnitMistakeTag(el, stat.unresolvedMistakes);
+  }
   if (!detail.hidden && selectedUnitId) {
+    const stat = unitMastery.get(selectedUnitId);
     const badge = document.querySelector("#detail-mastery-badge");
-    if (badge) {
-      applyUnitMasteryBadge(badge, unitMastery.get(selectedUnitId));
-      detailProgress.hidden = [...detailProgress.children].every(child => child.hidden);
-    }
+    if (badge) applyUnitMasteryBadge(badge, stat);
+    const mistakeBadge = document.querySelector("#detail-mistake-badge");
+    if (mistakeBadge && stat) applyUnitMistakeBadge(mistakeBadge, selectedUnitId, stat.unresolvedMistakes);
+    detailProgress.hidden = [...detailProgress.children].every(child => child.hidden);
   }
 }
 
@@ -566,31 +595,28 @@ function showUnitDetail() {
     badge.textContent = `最佳 ${accuracyFormat.format(stat.accuracy)}`;
     detailProgress.append(badge);
   }
-  const unitMistakeCount = studyCache.mistakes.filter(m => m.unitId === unitId).length;
-  if (unitMistakeCount > 0) {
-    const badge = document.createElement("button");
-    badge.type = "button";
-    badge.className = "badge badge-miss badge-action";
-    badge.setAttribute("aria-label", `查看 ${unitNames.get(unitId)} 的 ${unitMistakeCount} 題錯題`);
-    badge.append(
-      document.createTextNode(`${numberFormat.format(unitMistakeCount)} 筆錯題`),
-      chevronIcon("badge-chevron"),
-    );
-    badge.addEventListener("click", () => {
-      selectedReviewUnits.clear();
-      selectedReviewUnits.add(unitId);
-      control("mode").value = "smart";
-      control("history").value = "mistakes";
-      for (const key of ["book", "category", "level"]) control(key).value = "";
-      control("skill").value = "auto";
-      control("rate").value = control("errors").value = "0";
-      renderReviewUnitsPicker();
-      showReview();
-    });
-    detailProgress.append(badge);
-  }
+  const unitMistakeCount = unitMastery.has(unitId)
+    ? unitMastery.get(unitId).unresolvedMistakes
+    : (computeUnitStats(studyCache).pendingMistakes.get(unitId) ?? 0);
+  const mistakeBadge = document.createElement("button");
+  mistakeBadge.id = "detail-mistake-badge";
+  mistakeBadge.type = "button";
+  mistakeBadge.className = "badge badge-miss badge-action";
+  applyUnitMistakeBadge(mistakeBadge, unitId, unitMistakeCount);
+  mistakeBadge.addEventListener("click", () => {
+    selectedReviewUnits.clear();
+    selectedReviewUnits.add(unitId);
+    control("mode").value = "smart";
+    control("history").value = "mistakes";
+    for (const key of ["book", "category", "level"]) control(key).value = "";
+    control("skill").value = "auto";
+    control("rate").value = control("errors").value = "0";
+    renderReviewUnitsPicker();
+    showReview();
+  });
+  detailProgress.append(mistakeBadge);
   detailProgress.hidden = [...detailProgress.children].every(child => child.hidden);
-  if (words.length > 0 && !unitMastery.has(unitId)) void refreshReviewReminder();
+  if (words.length > 0 && (reminderDirty || !unitMastery.has(unitId))) void refreshReviewReminder();
 
   startQuizButton.disabled = Boolean(message);
   quizError.hidden = !message;
@@ -2125,13 +2151,14 @@ function createUnitRow(unit, count, ready, stats) {
     meta.append(scoreTag);
   }
 
-  const missCount = stats.pendingMistakes.get(unit.id) ?? 0;
-  if (missCount > 0) {
-    const missTag = document.createElement("span");
-    missTag.className = "status-tag is-warn";
-    missTag.textContent = `${numberFormat.format(missCount)} 錯題`;
-    meta.append(missTag);
-  }
+  const missCount = unitMastery.has(unit.id)
+    ? unitMastery.get(unit.id).unresolvedMistakes
+    : (stats.pendingMistakes.get(unit.id) ?? 0);
+  const missTag = document.createElement("span");
+  missTag.className = "status-tag is-warn unit-mistake-tag";
+  missTag.dataset.unitMistakes = unit.id;
+  applyUnitMistakeTag(missTag, missCount);
+  meta.append(missTag);
 
   main.append(name, meta);
   row.append(main, chevronIcon());

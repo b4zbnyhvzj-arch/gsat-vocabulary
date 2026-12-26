@@ -660,3 +660,30 @@ test("daily scores both directions, keeps their schedules and counts unmastered 
     }
   }
 });
+
+test("unresolvedMistake clears on correct answer, reappears on new miss, and preserves mistake notebook & legacy records",()=>{
+  const bank=fixture();
+  const baseMistake=mistake(0);
+  // 1. Legacy v1 mistake without events respects familiar flag
+  assert.equal(analyze(bank,[baseMistake],[]).items[0].unresolvedMistake,true);
+  assert.equal(analyze(bank,[{...baseMistake,familiar:true}],[]).items[0].unresolvedMistake,false);
+  // 2. Wrong answer keeps unresolvedMistake true
+  const rWrong=analyze(bank,[baseMistake],[wrong(0)]);
+  assert.equal(rWrong.items[0].unresolvedMistake,true);
+  assert.equal(rWrong.items[0].everWrong,true);
+  // 3. Later correct answer clears unresolvedMistake while keeping everWrong & missCount intact
+  const rCleared=analyze(bank,[baseMistake],[wrong(0),event(1)]);
+  assert.equal(rCleared.items[0].unresolvedMistake,false);
+  assert.equal(rCleared.items[0].everWrong,true);
+  assert.equal(rCleared.items[0].missCount,1);
+  // 4. Subsequent wrong answer makes unresolvedMistake reappear
+  const rAgain=analyze(bank,[{...baseMistake,missCount:2,lastMissedAt:new Date(now+2*DAY).toISOString()}],[wrong(0),event(1),wrong(2)]);
+  assert.equal(rAgain.items[0].unresolvedMistake,true);
+  assert.equal(rAgain.items[0].missCount,2);
+  // 5. Legacy mistake newer than last correct event stays unresolved unless familiar
+  const newerLegacy={...baseMistake,lastMissedAt:new Date(now+5*DAY).toISOString(),familiar:false};
+  assert.equal(analyze(bank,[newerLegacy],[event(1)]).items[0].unresolvedMistake,true);
+  assert.equal(analyze(bank,[{...newerLegacy,familiar:true}],[event(1)]).items[0].unresolvedMistake,false);
+  // 6. Never-wrong words are always false
+  assert.equal(analyze(bank,[],[]).items[1].unresolvedMistake,false);
+});

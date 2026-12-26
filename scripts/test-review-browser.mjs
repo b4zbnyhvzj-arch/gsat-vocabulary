@@ -251,6 +251,7 @@ async function exercise() {
   await fetch("/offline");
   await load();
   await wait(()=>!$("#home-review-card").hidden,"offline daily");
+  await wait(()=>!$(".unit-mistake-tag").hidden && $(".unit-mistake-tag").textContent.includes("1 錯題"),"unit mistake badge before daily");
   click("#home-review-action");
   await wait(()=>!$("#quiz-screen").hidden,"daily start");
   const daily=await other.resume();
@@ -265,6 +266,10 @@ async function exercise() {
   click("#result-back");
   await wait(()=>$("#home-review-card").hidden && !$(".unit-row").closest("[hidden]"),"daily cleared");
   check(frame.contentWindow.scrollY === 0, "home returns at top");
+  await wait(()=>$(".unit-mistake-tag").hidden,"unit mistake tag cleared after correct answer");
+  click(".unit-row");
+  await wait(()=>!$("#unit-detail").hidden,"open unit detail");
+  check($("#detail-mistake-badge").hidden,"detail mistake badge cleared after correct answer");
   click("#review-tab");
   await wait(()=>!$("#start-review-quiz").disabled,"offline review");
   change("#review-mode","weak");

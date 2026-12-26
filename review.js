@@ -84,6 +84,17 @@ export function analyze(bank, mistakes, events, now = Date.now()) {
 const validMistake = m => Number.isSafeInteger(m?.missCount) && m.missCount > 0 &&
   Number.isFinite(Date.parse(m.lastMissedAt));
 
+function hasUnresolvedMistake(mistake, last, missCount) {
+  if (!missCount) return false;
+  if (!last) return Boolean(mistake && !mistake.familiar);
+  const lastAt = Date.parse(last.at);
+  const missedAt = mistake ? Date.parse(mistake.lastMissedAt) : Number.NEGATIVE_INFINITY;
+  if (Number.isFinite(missedAt) && (!Number.isFinite(lastAt) || missedAt > lastAt)) {
+    return !mistake.familiar;
+  }
+  return last.isCorrect === false;
+}
+
 function reportFor(bank, mistakes, index, now = Date.now()) {
   const {groups, wordLevels, states, previous, misses, counts, pairs, recentPairs, lastReview, ages, dailyDone} = index;
   const errors = new Map(mistakes.filter(validMistake).map(m => [m.wordId, m]));
@@ -113,6 +124,7 @@ function reportFor(bank, mistakes, index, now = Date.now()) {
     const assessment = untested ? "untested" : !aggregate.complete ? "unavailable" :
       aggregate.assessed ? "assessed" : "insufficient";
     items.push({word, wordId, textbook: books.get(word.unitId), mistake, missCount,
+      unresolvedMistake: hasUnresolvedMistake(mistake, last, missCount),
       dailyCompleted: dailyDone.get(wordId) === schoolDay(now),
       untested, everWrong: missCount > 0, neverWrong: !untested && missCount === 0,
       ...aggregate, assessment, abilities, pairCount, last,
