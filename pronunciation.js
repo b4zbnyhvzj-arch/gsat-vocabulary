@@ -46,29 +46,42 @@ function pickEnglishVoice(voices) {
 
 // Voice objects can be recreated between calls to getVoices(). Keep failures
 // in memory only, and never replace a local voice with a network service.
+// Failed voices gave no sign of sound. Stalled voices were heard but never
+// reported their end, so they stay better than an effect.
+const failedVoices = new Set();
 const stalledVoices = new Set();
 const voiceId = v => v.voiceURI || v.name || v.lang;
-// WebKit marks every Apple voice as default and lists effects such as Albert
-// and Bells right after Samantha. Use them only on a device with nothing else.
-const isNovelty = v => /^com\.apple\.speech\.synthesis\.voice\./.test(v.voiceURI ?? "");
+// WebKit marks every Apple voice as default and lists these effects right after
+// Samantha. Fred, Junior, Kathy and Ralph share the prefix but speak normally.
+const isNovelty = v => /^com\.apple\.speech\.synthesis\.voice\.(Albert|BadNews|Bahh|Bells|Boing|Bubbles|Cellos|Deranged|GoodNews|Hysterical|Organ|Princess|Trinoids|Whisper|Zarvox)$/i.test(v.voiceURI ?? "");
 function quizVoice(voices) {
-  const local = voices.filter(v => v.localService && /^en[-_]US$/i.test(v.lang));
-  const spoken = local.filter(v => !isNovelty(v));
-  const us = spoken.length ? spoken : local;
+  const us = voices.filter(v => v.localService && /^en[-_]US$/i.test(v.lang));
   if (!us.length) return pickEnglishVoice(voices);
-  const candidates = us.filter(v => !stalledVoices.has(voiceId(v)));
-  if (!candidates.length) {
+  let usable = us.filter(v => !failedVoices.has(voiceId(v)));
+  if (!usable.length) {
     // No permanently blacklisted voices after a transient OS-wide interruption.
+    failedVoices.clear();
+    usable = us;
+  }
+  const spoken = usable.filter(v => !isNovelty(v));
+  const pool = spoken.length ? spoken : usable;
+  let candidates = pool.filter(v => !stalledVoices.has(voiceId(v)));
+  if (!candidates.length) {
     stalledVoices.clear();
-    return us.find(v => v.default) || us[0];
+    candidates = pool;
   }
   return candidates.find(v => v.default) || candidates[0];
 }
 
 // Longest wait for an end event, counted from the first word boundary, which
-// WebKit fires when sound starts. It exceeds the full length, trailing silence
-// included, of every word measured with the macOS en-US voices.
-export const speechLimit = word => 700 + word.length * 70;
+// WebKit fires when sound starts. Reaching it cancels speech, so it is only
+// shortened for Samantha reading one lowercase word: at least 1.28 times the
+// full length, trailing silence included, of every such word in the bank.
+// Abbreviations, phrases and unmeasured voices keep the long wait.
+const isSamantha = v => /^com\.apple\.voice\.(super-)?compact\.en-US\.Samantha$/.test(v?.voiceURI ?? "");
+const longLimit = word => Math.max(1800, word.length * 150 + 600);
+export const speechLimit = (word, voice) =>
+  isSamantha(voice) && /^[a-z]+$/.test(word) ? 800 + word.length * 70 : longLimit(word);
 
 function speak(word, rate, timing) {
   return new Promise(resolve=>{
@@ -115,7 +128,7 @@ function speak(word, rate, timing) {
         retried=true;
         if (error!=="no-start") idleDeadline=Date.now()+1200;
         if (voice?.localService && ["voice-unavailable","synthesis-failed"].includes(error))
-          stalledVoices.add(voiceId(voice));
+          failedVoices.add(voiceId(voice));
         // Invalidate callbacks before cancel(), which can synchronously emit errors.
         attempt++;
         clearInterval(monitor);
@@ -139,7 +152,7 @@ function speak(word, rate, timing) {
         player.lang=voice?.lang || "en-US";
         player.rate=rate ?? 1;
         if (voice) player.voice=voice;
-        if (timing) Object.assign(timing, {voice:voice?.name, attempts:id, sound:null});
+        if (timing) Object.assign(timing, {voice:voice?.name, attempts:retried ? 2 : 1, sound:null});
         player.onend=()=>{ if (current()) done(true); };
         player.onerror=e=>fail(e?.error);
         if (!rate) {
@@ -154,7 +167,7 @@ function speak(word, rate, timing) {
             clearTimeout(timer);
             timer=setTimeout(()=>{
               if (!current()) return;
-              if (voice?.localService) stalledVoices.add(voiceId(voice));
+              if (voice?.localService) (timing.sound == null ? failedVoices : stalledVoices).add(voiceId(voice));
               done(true, "timeout");
               cancel();
             }, ms);
@@ -165,14 +178,15 @@ function speak(word, rate, timing) {
             started=true;
             timing.start=performance.now();
             // onstart can precede the sound by a second on a cold engine.
-            if (timing.sound == null) limit(Math.max(1800, word.length * 150 + 600));
+            if (timing.sound == null) limit(longLimit(word));
           };
           player.onboundary=()=>{
             if (!current() || timing.sound != null) return;
             timing.sound=performance.now();
             staleSpeaking=false;
+            observedSpeaking=true;
             markStarted(true);
-            limit(speechLimit(word));
+            limit(speechLimit(word, voice));
           };
           player.onstart=()=>{
             if (!current()) return;

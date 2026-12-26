@@ -395,8 +395,8 @@ const samantha = {name:"Samantha", lang:"en-US", localService:true, default:true
 test("a lost end event waits from audible start, not for the old 1.8 second minimum", async t => {
   const {play, synth, tick, speechLimit} = await setup(t);
   synth.getVoices = () => [samantha];
-  for (const [word, limit] of [["teacher",1190],["undergraduate",1610]]) {
-    assert.equal(speechLimit(word), limit);
+  for (const [word, limit] of [["teacher",1290],["undergraduate",1710]]) {
+    assert.equal(speechLimit(word, samantha), limit);
     let count = 0;
     const done = play(word, () => count++);
     synth.speaking = true;
@@ -414,11 +414,37 @@ test("a lost end event waits from audible start, not for the old 1.8 second mini
   }
 });
 
-test("quiz speech limits exceed full lengths measured with macOS voices", async t => {
+test("the short limit leaves a wide margin over measured Samantha words", async t => {
   const {speechLimit} = await setup(t);
-  // Full length in ms, trailing silence included, for the words with least room.
-  for (const [word, ms] of [["responsibility",1623],["go",783],["token",976],["refuge",936],
-    ["icon",774],["ecosystem",1053],["shy",658]]) assert.ok(speechLimit(word) > ms, word);
+  // Full length in ms, trailing silence included: the least room of 938 bank words.
+  for (const [word, ms] of [["diagnosis",1120],["hypothesis",1168],["fortify",999],["refuge",935],["exile",878]])
+    assert.ok(speechLimit(word, samantha) >= ms * 1.25, word);
+});
+
+test("abbreviations, phrases and unmeasured voices are never cut before the old limit", async t => {
+  const {play, synth, tick, speechLimit} = await setup(t);
+  const eddy = {name:"Eddy", lang:"en-US", localService:true, voiceURI:"com.apple.eloquence.en-US.Eddy"};
+  const enhanced = {...samantha, voiceURI:"com.apple.voice.enhanced.en-US.Samantha"};
+  // Full lengths in ms. WTO, WWW, oasis, icon and smog exceeded the first version.
+  for (const [voice, word, ms] of [[samantha,"WTO",1027],[samantha,"WWW",1422],[samantha,"Ph.D.",984],
+    [samantha,"make up one's mind",1362],[eddy,"oasis",1085],[eddy,"icon",1004],
+    [eddy,"smog",1088],[eddy,"hypothesis",1467],[eddy,"Ph.D.",1727],[enhanced,"teacher",1700],[undefined,"teacher",1700]]) {
+    assert.ok(speechLimit(word, voice) >= Math.max(1800, word.length * 150 + 600), word);
+    synth.getVoices = () => [voice ?? {lang:"en-US", localService:true}];
+    let count = 0;
+    const done = play(word, () => count++);
+    synth.speaking = true;
+    synth.player.onstart();
+    await tick(600);
+    synth.player.onboundary();
+    await tick(ms);
+    assert.equal(count, 0, word + " cut short");
+    synth.player.onend();
+    await tick(0);
+    assert.equal(count, 1, word + " must advance on its end event");
+    await done;
+    synth.speaking = false;
+  }
 });
 
 test("later word boundaries do not extend the wait and a normal end stays immediate", async t => {
@@ -432,7 +458,7 @@ test("later word boundaries do not extend the wait and a normal end stays immedi
   old.onboundary();
   await tick(400);
   old.onboundary();
-  await tick(speechLimit("look after") - 400);
+  await tick(speechLimit("look after", samantha) - 400);
   assert.equal(count, 1);
   await lost;
   const next = play("apple", () => count++);
@@ -448,23 +474,74 @@ test("later word boundaries do not extend the wait and a normal end stays immedi
   await next;
 });
 
-test("a stall never switches the quiz to a novelty voice while a spoken voice exists", async t => {
+const apple = name => ({name, lang:"en-US", localService:true, default:true,
+  voiceURI:"com.apple.speech.synthesis.voice." + name});
+
+test("a voice that was heard but lost its end never gives way to a novelty voice", async t => {
   const {play, synth, tick} = await setup(t);
-  const novelty = name => ({name, lang:"en-US", localService:true, default:true,
-    voiceURI:"com.apple.speech.synthesis.voice." + name});
-  synth.getVoices = () => [novelty("Albert"), samantha, novelty("Bells")];
-  for (let i = 0; i < 3; i++) {
+  synth.getVoices = () => [apple("Albert"), samantha, apple("Bells"), apple("Fred")];
+  const used = [];
+  for (let i = 0; i < 4; i++) {
     const done = play("apple", null);
-    assert.equal(synth.player.voice.name, "Samantha");
+    used.push(synth.player.voice.name);
     synth.speaking = true;
     synth.player.onstart();
     synth.player.onboundary();
-    await tick(1050);
+    await tick(1800);
     await done;
   }
-  synth.getVoices = () => [novelty("Albert")];
-  const only = play("apple", null);
-  assert.equal(synth.player.voice.name, "Albert");
+  assert.deepEqual(used, ["Samantha","Fred","Samantha","Fred"]);
+});
+
+test("a voice that fails silently is replaced, by a normal voice first", async t => {
+  const {play, synth, tick} = await setup(t);
+  const failing = new Set(["Samantha"]);
+  const used = [];
+  let count = 0;
+  synth.speak = u => {
+    synth.player = u;
+    used.push(u.voice.name);
+    if (failing.has(u.voice.name)) u.onerror({error:"voice-unavailable"});
+  };
+  synth.getVoices = () => [samantha, apple("Albert"), apple("Fred")];
+  let done = play("apple", () => count++);
+  await tick(100);
+  assert.deepEqual(used, ["Samantha","Fred"]);
   synth.player.onend();
-  await only;
+  await done;
+  // With no normal voice left, an effect is still better than silence.
+  failing.add("Fred");
+  done = play("apple", () => count++);
+  await tick(100);
+  assert.deepEqual(used.slice(2), ["Fred","Albert"]);
+  synth.player.onend();
+  await done;
+  assert.equal(count, 2);
+});
+
+test("a stuck voice that never made a sound is replaced on the next question", async t => {
+  const {play, synth, tick} = await setup(t);
+  synth.getVoices = () => [samantha, apple("Kathy")];
+  const done = play("apple", null);
+  synth.speaking = true;
+  synth.player.onstart();
+  await tick(1800);
+  await done;
+  const next = play("apple", null);
+  assert.equal(synth.player.voice.name, "Kathy");
+  synth.player.onend();
+  await next;
+});
+
+test("a boundary without a start event still finishes within two polls", async t => {
+  const {startSpeech, finishSpeech, synth, tick} = await setup(t);
+  let count = 0;
+  const handle = startSpeech("a");
+  const done = finishSpeech(handle, () => count++);
+  synth.pending = true;
+  synth.player.onboundary();
+  await tick(100);
+  await done;
+  assert.equal(count, 1);
+  assert.equal(handle.timing.attempts, 1);
 });
