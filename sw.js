@@ -2,7 +2,7 @@ const VERSION = "v0.16.1";
 const CONTENT_REVISION = "unpublished";
 const scope = new URL(self.registration.scope);
 const cachePrefix = `gsat-vocabulary:${scope.href}:`;
-const cacheName = cachePrefix + VERSION + ":shell-r49:official:" + CONTENT_REVISION;
+const cacheName = cachePrefix + VERSION + ":shell-r50:official:" + CONTENT_REVISION;
 const index = new URL("./index.html", scope);
 const assets = [
   "./index.html",
@@ -65,7 +65,7 @@ async function checkOfficialContent(read) {
   }
 }
 
-async function fetchAsset(url, attempts = 3) {
+async function fetchAsset(url, attempts = scope.hostname === "gsat-vocab-dev-ccc8fd7.fizzybasin512.chatgpt.site" ? 8 : 3) {
   let lastError;
   for (let attempt = 1; attempt <= attempts; attempt++) {
     try {

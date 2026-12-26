@@ -2930,7 +2930,7 @@ async function prepareOffline() {
     const existing = await navigator.serviceWorker.getRegistration(scope);
     const registration = existing?.scope === scope && existing.active
       ? existing
-      : await navigator.serviceWorker.register("./sw.js", { updateViaCache: "none" });
+      : await retryDevUpdate(() => navigator.serviceWorker.register("./sw.js", { updateViaCache: "none" }));
     const worker = registration.active ?? registration.installing ?? registration.waiting;
     await waitForOfflineWorker(worker);
     if (!await hasOfflineCache(worker)) throw new Error("離線資源不完整。");
@@ -2959,6 +2959,20 @@ function waitForInstall(worker) {
   });
 }
 
+async function retryDevUpdate(operation) {
+  if (location.hostname !== "gsat-vocab-dev-ccc8fd7.fizzybasin512.chatgpt.site") return operation();
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await operation();
+    } catch (error) {
+      if (attempt >= 5 || navigator.onLine === false || error.name === "SecurityError") {
+        throw new Error("DEV 更新檢查失敗，請確認網路後再試。原有資料會保留。", {cause:error});
+      }
+      await new Promise(resolve => setTimeout(resolve, 400 * attempt));
+    }
+  }
+}
+
 async function checkAppUpdate() {
   if (round || editor) return;
   const button = document.querySelector("#check-update"), status = document.querySelector("#update-status");
@@ -2969,9 +2983,9 @@ async function checkAppUpdate() {
     const scope = new URL("./", location.href).href;
     let registration = await navigator.serviceWorker.getRegistration(scope);
     if (!registration || registration.scope !== scope) {
-      registration = await navigator.serviceWorker.register("./sw.js", {updateViaCache:"none"});
+      registration = await retryDevUpdate(() => navigator.serviceWorker.register("./sw.js", {updateViaCache:"none"}));
     } else if (!registration.installing && !registration.waiting) {
-      await registration.update();
+      await retryDevUpdate(() => registration.update());
     }
     if (registration.installing) {
       status.textContent = "正在安裝更新…";
@@ -2986,7 +3000,11 @@ async function checkAppUpdate() {
     }
     await prepareOffline();
     if (location.hostname === "gsat-vocab-dev-ccc8fd7.fizzybasin512.chatgpt.site") {
-      const info = await fetch("./dev-version.json", {cache:"no-store"}).then(r => r.json());
+      const info = await retryDevUpdate(async () => {
+        const response = await fetch("./dev-version.json", {cache:"no-store"});
+        if (!response.ok) throw new Error("HTTP " + response.status);
+        return response.json();
+      });
       status.textContent = info.connected
         ? "DEV 站版本 " + info.commit.slice(0, 7) + "，目前沒有待安裝的更新。"
         : "DEV 站暫時無法確認 GitHub 版本，請稍後再試。";

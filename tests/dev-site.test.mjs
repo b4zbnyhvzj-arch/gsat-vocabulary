@@ -38,3 +38,19 @@ test("update indicator waits for installation and reports failure",async () => {
     else await assert.rejects(pending,/安裝失敗/);
   }
 });
+
+test("DEV retries transient update failures only within budget and leaves other origins alone", async () => {
+  const src = readFileSync(new URL("../app.js",import.meta.url),"utf8");
+  const location = {hostname:"gsat-vocab-dev-ccc8fd7.fizzybasin512.chatgpt.site"};
+  const retry = runInNewContext(src.slice(src.indexOf("async function retryDevUpdate"),src.indexOf("async function checkAppUpdate"))+"retryDevUpdate",
+    {location,navigator:{onLine:true},setTimeout:fn=>fn()});
+  let calls = 0;
+  const fail = async () => { calls++; throw Error("500"); };
+  assert.equal(await retry(()=>calls < 2 ? fail() : "ready"),"ready");
+  calls = 0;
+  await assert.rejects(retry(fail),/DEV 更新檢查失敗/);
+  assert.equal(calls,5);
+  location.hostname = "example.org";
+  await assert.rejects(retry(fail),/500/);
+  assert.equal(calls,6);
+});
