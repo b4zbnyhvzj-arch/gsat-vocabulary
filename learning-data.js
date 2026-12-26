@@ -6,7 +6,7 @@ import {readSenseRecord, hasSenseRecord, readDecisions, decisionCount, readAttem
   writeSenseMeta, commitAnswer, finishAnswer, marker, eventSequence, eventsFor, loadReview, saveReview} from "./attempts.js";
 import {STORAGE_KEY, createStudyStorage} from "./storage.js";
 
-export const APP_VERSION = "0.17.0";
+export const APP_VERSION = "0.18.0";
 export const RESTORE_JOURNAL = "gsat-vocabulary:restore-undo:v1";
 export const RESTORE_REVISION = "gsat-vocabulary:restore-revision:v1";
 const keys = [BANK_STORAGE_KEY, STORAGE_KEY, RESTORE_REVISION];

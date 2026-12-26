@@ -4,7 +4,7 @@ import {production, defaultSheet} from "./environment.js";
 import {deviceStore, registerDevice, syncService} from "./device-sync.js";
 import {play, startSpeech, finishSpeech, stopSpeech, endPromptRetries} from "./pronunciation.js";
 import {studyCard, readSheets, verifySource, headers, prepareSheets, authorize, prepareIdentity, senseSource, writeSyncStorageAtomically} from "./sheets.js";
-import {questionSource, reviewEngine, senseReviewEngine, selectReview, filterReview, recommendReview, REVIEW} from "./review.js";
+import {questionSource, reviewEngine, senseReviewEngine, senseView, selectReview, filterReview, recommendReview, REVIEW} from "./review.js";
 import {selectSenses, recommendSenses} from "./sense-review.js";
 import {migrateSenses, rollbackSenseMigration, restoreSenseBackup} from "./sense-migration.js";
 import {resolveEvent} from "./sense-model.js";
@@ -601,12 +601,68 @@ async function resolveActiveSession() {
   return null;
 }
 
+let senseCatalogCache = { catalogByWord: new Map(), states: new Map(), loaded: false };
+let senseCatalogSeq = 0;
+function invalidateSenseCatalogCache() {
+  senseCatalogSeq++;
+  senseCatalogCache = { catalogByWord: new Map(), states: new Map(), loaded: false };
+}
+function updateSenseCatalogCache(snap) {
+  if (!snap?.catalog) {
+    senseCatalogCache = { catalogByWord: new Map(), states: new Map(), loaded: true };
+    return;
+  }
+  senseCatalogCache = {
+    catalogByWord: new Map((snap.catalog.words ?? []).map(w => [w.wordId, w])),
+    states: snap.states ?? new Map(),
+    loaded: true,
+  };
+}
+async function refreshSenseCatalogUI(bank = activeBank) {
+  const seq = senseCatalogSeq;
+  try {
+    if (senseMigrationInFlight) await senseMigrationInFlight;
+    if (seq !== senseCatalogSeq || bank !== activeBank) return;
+    const snap = await senseEngine().snapshot();
+    if (seq !== senseCatalogSeq || bank !== activeBank) return;
+    updateSenseCatalogCache(snap);
+    if (!wordManager.hidden && selectedUnitId) renderManagedWords();
+    if (!detail.hidden && selectedUnitId) {
+      const curWords = selectedUnitWords();
+      const curReady = (unitQuizErrors.get(selectedUnitId) ?? "") ? 0 : quizReadyWords(curWords).length;
+      detailCount.textContent = formatDetailSubtitle(curWords, curReady);
+    }
+    if (snap?.catalog && !home.hidden && !reviewTab.disabled && !reminderState.isSense) {
+      void refreshReviewReminder({ force: true });
+    }
+  } catch {}
+}
+function countPolysemousWords(words) {
+  let count = 0;
+  for (const word of words) {
+    const cw = senseCatalogCache.catalogByWord.get(word.id);
+    if (cw && senseView(cw, senseCatalogCache.states).isPolysemous) count++;
+  }
+  return count;
+}
+function formatDetailSubtitle(words, ready) {
+  const base = words.length === ready ? formatWordCount(words.length) : unitWordCounts(words.length, ready);
+  const poly = countPolysemousWords(words);
+  return poly > 0 ? `${base} · ${numberFormat.format(poly)} 個多義詞` : base;
+}
+
 async function querySenseState(bank) {
   try {
     const snap = await senseEngine().snapshot();
+    updateSenseCatalogCache(snap);
     if (!snap?.catalog) return { enabled: false, items: [], cards: [], legacy: snap?.legacy ?? [], now: Date.now() };
     const report = await senseEngine().query(bank, Date.now(), { source: { studyRows } });
-    return { ...report, enabled: true };
+    return {
+      ...report,
+      enabled: true,
+      catalogByWord: senseCatalogCache.catalogByWord,
+      states: senseCatalogCache.states,
+    };
   } catch (error) {
     reportSenseReadError("讀取詞義報告", error);
     return { enabled: false, readError: error, items: [], cards: [], legacy: [], now: Date.now() };
@@ -676,8 +732,18 @@ function showUnitDetail() {
   const message = unitQuizErrors.get(unitId) ?? "";
   detailTitle.textContent = unitNames.get(unitId);
   const ready = message ? 0 : quizReadyWords(words).length;
-  detailCount.textContent = words.length === ready ? formatWordCount(words.length) : unitWordCounts(words.length, ready);
+  detailCount.textContent = formatDetailSubtitle(words, ready);
   detailWordBadge.textContent = formatWordCount(words.length);
+  if (!senseCatalogCache.loaded && words.length > 0) {
+    void senseEngine().snapshot().then(snap => {
+      updateSenseCatalogCache(snap);
+      if (!detail.hidden && selectedUnitId === unitId) {
+        const curWords = selectedUnitWords();
+        const curReady = (unitQuizErrors.get(unitId) ?? "") ? 0 : quizReadyWords(curWords).length;
+        detailCount.textContent = formatDetailSubtitle(curWords, curReady);
+      }
+    }).catch(() => {});
+  }
 
   detailProgress.replaceChildren();
   if (words.length > 0) {
@@ -853,6 +919,7 @@ async function ensureSenseMigration(bank = activeBank, { forceEnable = false } =
   if (!bank?.units?.length) return null;
   if (senseMigrationInFlight && !forceEnable) return senseMigrationInFlight;
   const task = (async () => {
+    let migrated = false;
     try {
       const content = await loadStaticStudyContent();
       const source = senseSource([], aliases, studyRows, {
@@ -862,7 +929,7 @@ async function ensureSenseMigration(bank = activeBank, { forceEnable = false } =
         content,
         approved: [],
       });
-      return await learning().withSense(null, async tx => {
+      const result = await learning().withSense(null, async tx => {
         if (tx.guard.revision !== revision) return null;
         const head = tx.getMeta ? await tx.getMeta("head") : null;
         const paused = Boolean(head && (head.autoMigrationPaused || head.rolledBack || head.enabled === false));
@@ -877,6 +944,8 @@ async function ensureSenseMigration(bank = activeBank, { forceEnable = false } =
         syncSenseEnableButton(Boolean(res?.paused));
         return res;
       });
+      migrated = Boolean(result && !result.paused && result.migrated !== false);
+      return result;
     } catch (error) {
       console.warn("詞義遷移失敗，維持原有路徑：", error);
       const statusEl = document.querySelector("#sense-backup-status");
@@ -884,6 +953,7 @@ async function ensureSenseMigration(bank = activeBank, { forceEnable = false } =
       return null;
     } finally {
       if (senseMigrationInFlight === task) senseMigrationInFlight = null;
+      if (bank === activeBank && (!senseCatalogCache.loaded || migrated)) void refreshSenseCatalogUI(bank);
     }
   })();
   senseMigrationInFlight = task;
@@ -923,6 +993,11 @@ try {
   if (["zh", "en", "adaptive"].includes(savedDir)) quizDirection = savedDir;
 } catch {}
 let reverseMode = quizDirection === "en";
+const DIRECTION_DESC = {
+  zh: "看中文，選英文。",
+  en: "看英文，選中文。",
+  adaptive: "依每個詞義的掌握度安排題目，沒練過和答錯的優先。",
+};
 const directions = document.querySelectorAll(".direction input");
 function syncDirections() {
   for (const radio of directions) {
@@ -934,6 +1009,11 @@ function syncDirections() {
     const isAdaptiveGroup = group.classList.contains("direction-adaptive");
     const target = !isAdaptiveGroup && quizDirection === "adaptive" ? "zh" : quizDirection;
     group.dataset.active = target === "adaptive" ? "2" : target === "en" ? "1" : "0";
+  }
+  const descText = DIRECTION_DESC[quizDirection] ?? "";
+  for (const id of ["#home-direction-desc", "#unit-direction-desc"]) {
+    const el = document.querySelector(id);
+    if (el) el.textContent = descText;
   }
 }
 syncDirections();
@@ -952,7 +1032,7 @@ for (const radio of directions) {
         startQuizButton.disabled = Boolean(error);
         const words = selectedUnitWords();
         const ready = error ? 0 : quizReadyWords(words).length;
-        detailCount.textContent = words.length === ready ? formatWordCount(words.length) : unitWordCounts(words.length, ready);
+        detailCount.textContent = formatDetailSubtitle(words, ready);
       }
       if (!reviewScreen.hidden) {
         if (reviewLoaded && reviewReport) updateReviewPractice();
@@ -1127,9 +1207,11 @@ async function beginAdaptiveQuiz(unitId, mixed, mixLimitValue) {
     source: { studyRows },
     ...(draws ? { draws } : {}),
   });
+  const snap = await senseEngine().snapshot().catch(() => null);
+  if (snap) updateSenseCatalogCache(snap);
   if (round || !screen || screen.hidden || bank !== activeBank || (screen === detail && selectedUnitId !== unitId)) return;
   if (plan.status !== "active" || !plan.questions.length) {
-    const error = new Error("目前沒有可出自適應測驗的詞義，請確認單字數量與選項。");
+    const error = new Error("目前沒有可出智慧出題測驗的詞義，請確認單字數量與選項。");
     if (mixed) throw error;
     showUnitDetail();
     quizError.hidden = false;
@@ -1151,20 +1233,23 @@ async function beginAdaptiveQuiz(unitId, mixed, mixLimitValue) {
         });
       });
     } catch (error) {
-      console.warn("無法保存自適應抽題輪替紀錄：", error);
+      console.warn("無法保存智慧出題抽題輪替紀錄：", error);
     }
   }
   round = {
     id: newRoundId(),
     unitId, isReview: false, advanced: false, adaptive: true, senseMode: true,
     mixed, mixLimit: mixLimitValue, reverse: false, scores: new Map(),
-    questions: plan.questions, index: 0, correctCount: 0, mistakes: [], answer: null, timer: null,
+    questions: plan.questions, index: 0, correctCount: 0, mistakes: [], events: [],
+    insights: plan.insights ?? {}, mix: plan.mix ?? null, beforeStates: plan.beforeStates ?? null,
+    senseCatalog: snap?.catalog ?? null,
+    answer: null, timer: null,
   };
-  document.querySelector("#quiz-title").textContent = mixed ? `${mixed.length} 單元自適應測驗` : unitNames.get(unitId);
+  document.querySelector("#quiz-title").textContent = mixed ? `${mixed.length} 單元智慧出題` : unitNames.get(unitId);
   const mode = document.querySelector("#quiz-mode");
   mode.hidden = false;
-  mode.textContent = "自適應";
-  document.querySelector("#quiz-coverage").textContent = `自適應 · 共 ${plan.questions.length} 題`;
+  mode.textContent = "智慧出題";
+  document.querySelector("#quiz-coverage").textContent = `共 ${plan.questions.length} 題`;
   progressBar.max = plan.questions.length;
   showScreen(quizScreen);
   showQuestion();
@@ -1250,6 +1335,22 @@ function renderOptionText(textEl, text, isEnglish) {
 
 const MASTERY_LABELS = ["Lv0 待加強", "Lv1 待加強", "Lv2 鞏固中", "Lv3 已掌握"];
 const SKILL_LABELS = { "zh-en": "中選英", "en-zh": "英選中", spelling: "拼寫", "context-sense": "語境判義" };
+const ADAPTIVE_REASON_LABELS = {
+  new: "第一次練這個意思",
+  "recent-mistake": "最近答錯，再練一次",
+  stale: "有一陣子沒練了",
+  strengthen: "待加強",
+  consolidate: "鞏固中",
+  check: "已掌握，抽查一次",
+};
+
+function displayPromptText(question, shownPos) {
+  const raw = question.prompt ?? question.meaning ?? "";
+  if (!shownPos || question.skill === "context-sense") return raw;
+  if (raw.startsWith(shownPos + " ")) return raw.slice(shownPos.length + 1);
+  if (raw.endsWith(" " + shownPos)) return raw.slice(0, -(shownPos.length + 1));
+  return raw;
+}
 
 function createMasteryBadge(level) {
   const safe = Number.isInteger(level) && level >= 0 && level <= 3 ? level : 0;
@@ -1268,10 +1369,14 @@ function showQuestion() {
   currentRound.reverse = question.skill === "en-zh" || isContext;
   progressBar.max = questions.length;
   document.querySelector("#answer-error").hidden = true;
-  if (currentRound.mixed || currentRound.isReview)
-    document.querySelector("#quiz-coverage").textContent = unitNames.get(question.unitId) ?? question.unitId;
+  const otherSensesEl = document.querySelector("#quiz-other-senses");
+  if (otherSensesEl) {
+    otherSensesEl.hidden = true;
+    otherSensesEl.textContent = "";
+  }
   const modeLabel = document.querySelector("#quiz-mode");
   if (currentRound.isReview) {
+    document.querySelector("#quiz-coverage").textContent = unitNames.get(question.unitId) ?? question.unitId;
     modeLabel.hidden = false;
     modeLabel.classList.toggle("is-retest", Boolean(question.attempt));
     modeLabel.textContent = (question.attempt ? "重測 · " : "") +
@@ -1279,15 +1384,27 @@ function showQuestion() {
   } else if (currentRound.adaptive) {
     modeLabel.hidden = false;
     modeLabel.classList.remove("is-retest");
-    modeLabel.textContent = `自適應 · ${SKILL_LABELS[question.skill] ?? "測驗"}`;
+    modeLabel.textContent = `智慧出題 · ${SKILL_LABELS[question.skill] ?? "測驗"}`;
+    if (currentRound.mixed) {
+      document.querySelector("#quiz-title").textContent = unitNames.get(question.unitId) ?? question.unitId;
+    }
+    const insight = currentRound.insights?.[question.id];
+    const parts = [];
+    if (insight?.reason && ADAPTIVE_REASON_LABELS[insight.reason]) parts.push(ADAPTIVE_REASON_LABELS[insight.reason]);
+    if (insight && insight.senseTotal > 1) parts.push(`多義詞第 ${insight.senseIndex}／${insight.senseTotal} 義`);
+    document.querySelector("#quiz-coverage").textContent = parts.join(" · ") || `共 ${questions.length} 題`;
   } else {
+    if (currentRound.mixed) {
+      document.querySelector("#quiz-coverage").textContent = unitNames.get(question.unitId) ?? question.unitId;
+    }
     modeLabel.classList.remove("is-retest");
   }
   document.querySelector("#question-count").textContent = `${index + 1} / ${questions.length}`;
   progressBar.value = index;
   const part = document.querySelector("#question-pos");
-  part.hidden = currentRound.advanced || isContext;
-  part.textContent = (currentRound.advanced || isContext) ? "" : question.partOfSpeech;
+  const shownPos = (currentRound.advanced || isContext) ? "" : (question.partOfSpeech ?? "");
+  part.hidden = !shownPos;
+  part.textContent = shownPos;
   questionMeaning.classList.toggle("is-context-prompt", isContext);
   if (isContext && Array.isArray(question.range) && typeof question.prompt === "string") {
     const [start, end] = question.range;
@@ -1300,7 +1417,7 @@ function showQuestion() {
       document.createTextNode(question.prompt.slice(end)),
     );
   } else {
-    questionMeaning.textContent = question.prompt ?? question.meaning;
+    questionMeaning.textContent = displayPromptText(question, shownPos);
   }
   questionMeaning.lang = currentRound.advanced || currentRound.reverse ? "en" : "zh-Hant";
   nextButton.hidden = true;
@@ -1440,6 +1557,7 @@ async function answerQuestion(currentRound, index, position) {
   }
   showQueue();
   flushEvents();
+  if (event && Array.isArray(currentRound.events)) currentRound.events.push(event);
   if (!currentRound.isReview || !event.isCorrect) void refreshStudyCache();
   invalidateReviewReminder();
   if (round !== currentRound) return;
@@ -1500,6 +1618,7 @@ async function answerQuestion(currentRound, index, position) {
       event,
       english: question.english,
       meaning: question.meaning,
+      partOfSpeech: question.partOfSpeech ?? "",
     });
   }
   if (!spelling) {
@@ -1520,6 +1639,19 @@ async function answerQuestion(currentRound, index, position) {
       buttons[i].querySelector(".quiz-option-text").append(translation);
     });
   }
+  const otherSensesEl = document.querySelector("#quiz-other-senses");
+  if (otherSensesEl && (currentRound.adaptive || currentRound.senseMode)) {
+    const cw = currentRound.senseCatalog?.words?.find(w => w.wordId === question.wordId)
+      ?? senseCatalogCache.catalogByWord.get(question.wordId);
+    if (cw?.kind === "word" && cw.senses.length > 1) {
+      const currentSenseId = event.evidence?.senseId ?? question.senseId;
+      const others = cw.senses.filter(s => s.senseId !== currentSenseId);
+      if (others.length) {
+        otherSensesEl.textContent = `${question.english} 也有：${others.map(s => `${s.pos} ${s.meaningZh}`).join("；")}`;
+        otherSensesEl.hidden = false;
+      }
+    }
+  }
   nextButton.hidden = false;
   nextButton.focus({ preventScroll: true });
 }
@@ -1538,6 +1670,8 @@ function advanceQuestion() {
     showQuestion();
   }
 }
+
+let adaptiveSummarySeq = 0;
 
 function showResults(completed) {
   const { unitId, isReview, advanced, questions, correctCount, mistakes } = completed;
@@ -1562,6 +1696,7 @@ function showResults(completed) {
     : [];
 
   document.querySelector("#result-title").textContent = isReview ? "智慧複習完成"
+    : completed.adaptive ? "智慧出題完成"
     : advanced ? "進階學測型測驗完成" : "測驗完成";
 
   const scheduleSection = document.querySelector("#result-schedule-section");
@@ -1622,6 +1757,16 @@ function showResults(completed) {
         if (!resultScreen.hidden && summary) renderReviewSummary(summary);
       });
     }
+  } else if (completed.adaptive) {
+    const mix = completed.mix;
+    const parts = [`${numberFormat.format(total)} 題`];
+    if (mix?.new > 0) parts.push(`第一次練 ${numberFormat.format(mix.new)}`);
+    if (mix?.strengthen > 0) parts.push(`待加強 ${numberFormat.format(mix.strengthen)}`);
+    if (mix?.consolidate > 0) parts.push(`鞏固中 ${numberFormat.format(mix.consolidate)}`);
+    if (mix?.check > 0) parts.push(`抽查 ${numberFormat.format(mix.check)}`);
+    document.querySelector("#result-unit").textContent = parts.join(" · ");
+    scheduleList.replaceChildren();
+    scheduleSection.hidden = true;
   } else {
     document.querySelector("#result-unit").textContent = lastMix
       ? lastMix.flatMap(id => {
@@ -1657,13 +1802,15 @@ function showResults(completed) {
     }
   }
 
-  const items = mistakes.map(({ english, meaning }) => {
+  const items = mistakes.map(({ english, meaning, partOfSpeech }) => {
     const item = document.createElement("li");
     const word = document.createElement("strong");
     word.lang = "en";
     word.textContent = english;
     const definition = document.createElement("span");
-    definition.textContent = meaning;
+    const pos = partOfSpeech ? String(partOfSpeech).trim() : "";
+    const rawMeaning = String(meaning ?? "");
+    definition.textContent = pos && !rawMeaning.startsWith(pos + " ") ? `${pos} ${rawMeaning}` : rawMeaning;
     item.append(word, definition);
     return item;
   });
@@ -1673,11 +1820,76 @@ function showResults(completed) {
   list.hidden = items.length === 0;
   document.querySelector("#no-mistakes").hidden = true;
   if (mistakesSection) mistakesSection.hidden = items.length === 0;
+
+  const adaptiveSection = document.querySelector("#result-adaptive-section");
+  const adaptiveList = document.querySelector("#result-adaptive-list");
+  const adaptiveNote = document.querySelector("#result-adaptive-note");
+  const summaryToken = ++adaptiveSummarySeq;
+  if (adaptiveSection) {
+    adaptiveSection.hidden = true;
+    if (adaptiveList) { adaptiveList.replaceChildren(); adaptiveList.hidden = true; }
+    if (adaptiveNote) { adaptiveNote.textContent = ""; adaptiveNote.hidden = true; }
+  }
+
   showScreen(resultScreen);
   invalidateReviewReminder();
   void refreshReviewReminder({ force: true });
   window.scrollTo(0, 0);
   document.querySelector("#result-title").focus({ preventScroll: true });
+
+  if (adaptiveSection && completed.adaptive && completed.beforeStates && completed.events?.length) {
+    void senseEngine().adaptiveSummary(completed.beforeStates, completed.events).then(summary => {
+      if (summaryToken !== adaptiveSummarySeq || resultScreen.hidden) return;
+      const catalogWords = completed.senseCatalog?.words ?? [...senseCatalogCache.catalogByWord.values()];
+      const senseLookup = new Map();
+      for (const cw of catalogWords) {
+        for (const s of cw.senses ?? []) {
+          senseLookup.set(s.senseId, { wordId: cw.wordId, pos: s.pos, meaningZh: s.meaningZh });
+        }
+      }
+      const changed = [
+        ...(summary.up ?? []).map(r => ({ ...r, dir: "up" })),
+        ...(summary.down ?? []).map(r => ({ ...r, dir: "down" })),
+      ];
+      if (changed.length) {
+        const rows = changed.map(row => {
+          const li = document.createElement("li");
+          li.className = "result-adaptive-row";
+          const left = document.createElement("div");
+          left.className = "result-adaptive-main";
+          const wordEl = document.createElement("strong");
+          wordEl.lang = "en";
+          wordEl.textContent = wordsById.get(row.wordId)?.english ?? row.wordId;
+          const info = senseLookup.get(row.senseId);
+          const senseEl = document.createElement("span");
+          senseEl.className = "result-adaptive-sense";
+          senseEl.textContent = info ? `${info.pos} ${info.meaningZh}` : "";
+          left.append(wordEl, senseEl);
+          const delta = document.createElement("span");
+          delta.className = `result-adaptive-delta is-${row.dir}`;
+          delta.textContent = `Lv${row.from} → Lv${row.to}`;
+          li.append(left, delta);
+          return li;
+        });
+        adaptiveList.replaceChildren(...rows);
+        adaptiveList.hidden = false;
+        if (summary.same?.length > 0) {
+          adaptiveNote.textContent = `其餘 ${numberFormat.format(summary.same.length)} 個詞義等級不變`;
+          adaptiveNote.hidden = false;
+        } else {
+          adaptiveNote.hidden = true;
+        }
+      } else {
+        adaptiveList.replaceChildren();
+        adaptiveList.hidden = true;
+        adaptiveNote.textContent = "等級沒有變化。同一個意思要多次答對才會升級。";
+        adaptiveNote.hidden = false;
+      }
+      adaptiveSection.hidden = false;
+    }).catch(() => {
+      if (summaryToken === adaptiveSummarySeq && adaptiveSection) adaptiveSection.hidden = true;
+    });
+  }
 }
 
 function updateStorageWarning() {
@@ -1737,6 +1949,13 @@ function createReviewRow(record) {
   const main = document.createElement("div");
   main.className = "review-card-main";
 
+  const useSense = Boolean(reviewReport?.senseReport?.enabled);
+  const senseCard = reviewReport?.senseCards?.get(record.wordId);
+  const catalogWord = reviewReport?.senseCatalogByWord?.get(record.wordId)
+    ?? senseCatalogCache.catalogByWord.get(record.wordId);
+  const view = catalogWord ? senseView(catalogWord, reviewReport?.senseStates ?? senseCatalogCache.states) : null;
+  const isPolySenseCard = Boolean(useSense && senseCard?.items?.length && view?.isPolysemous);
+
   const titleRow = document.createElement("div");
   titleRow.className = "review-card-title";
   const title = document.createElement("h3");
@@ -1744,8 +1963,15 @@ function createReviewRow(record) {
   title.lang = word ? "en" : "zh-Hant";
   titleRow.append(title);
 
-  titleRow.append(createMasteryBadge(record.level));
-  if (record.everWrong) {
+  if (!useSense) {
+    titleRow.append(createMasteryBadge(record.level));
+  }
+  if (isPolySenseCard) {
+    const polyBadge = document.createElement("span");
+    polyBadge.className = "badge badge-neutral review-poly-badge";
+    polyBadge.textContent = `${view.total} 義中錯 ${senseCard.items.length} 義`;
+    titleRow.append(polyBadge);
+  } else if (record.everWrong) {
     const count = document.createElement("span");
     count.className = "badge badge-neutral";
     count.textContent = `錯 ${record.missCount} 次` + (mistake?.familiar ? " · 已熟悉" : "");
@@ -1783,7 +2009,82 @@ function createReviewRow(record) {
     latest.textContent = `最近答錯 ${dateFormat.format(new Date(mistake.lastMissedAt))}`;
     metadata.append(latest);
   }
-  main.append(titleRow, meaning, metadata);
+  if (isPolySenseCard) main.append(titleRow, metadata);
+  else main.append(titleRow, meaning, metadata);
+
+  if (senseCard?.items?.length) {
+    const indexBySenseId = new Map((view?.senses ?? []).map(s => [s.senseId, s.index]));
+    const senseList = document.createElement("ul");
+    senseList.className = "review-sense-list";
+    senseList.setAttribute("role", "list");
+    for (const sItem of senseCard.items) {
+      const sRow = document.createElement("li");
+      sRow.className = "review-sense-row";
+
+      const info = document.createElement("div");
+      info.className = "review-sense-info";
+      if (view?.isPolysemous) {
+        const idx = indexBySenseId.get(sItem.sense.senseId);
+        if (idx != null) {
+          const num = document.createElement("span");
+          num.className = "learn-sense-num";
+          num.textContent = String(idx);
+          info.append(num);
+        }
+      }
+      const pos = document.createElement("span");
+      pos.className = "learn-sense-pos";
+      pos.textContent = sItem.sense.pos;
+      const zh = document.createElement("span");
+      zh.className = "review-sense-zh";
+      zh.textContent = sItem.sense.meaningZh;
+      const lv = createMasteryBadge(sItem.state.mastery);
+      const meta = document.createElement("span");
+      meta.className = "review-meta-tag";
+      meta.textContent = `錯 ${sItem.state.wrongCount} 次` + (sItem.state.unresolvedMistake ? " · 未訂正" : "");
+      info.append(pos, zh, lv, meta);
+
+      const actions = document.createElement("div");
+      actions.className = "review-sense-actions";
+      const confirmBtn = document.createElement("button");
+      confirmBtn.type = "button";
+      confirmBtn.className = "text-btn review-sense-confirm";
+      confirmBtn.setAttribute("aria-pressed", String(Boolean(sItem.state.familiar)));
+      confirmBtn.textContent = sItem.state.familiar ? "已確認" : "標記已確認";
+      confirmBtn.addEventListener("click", async () => {
+        confirmBtn.disabled = true;
+        try {
+          await senseEngine().confirm(sItem.sense.senseId, !sItem.state.familiar);
+          await renderReview();
+        } catch (error) {
+          reviewFailure(error);
+          confirmBtn.disabled = false;
+        }
+      });
+
+      const practiceBtn = document.createElement("button");
+      practiceBtn.type = "button";
+      practiceBtn.className = "review-sense-btn";
+      practiceBtn.textContent = "練此義";
+      practiceBtn.disabled = !sItem.available?.length;
+      practiceBtn.addEventListener("click", () => void startSenseSingleReview(sItem.sense.senseId, word.english));
+
+      actions.append(confirmBtn, practiceBtn);
+      sRow.append(info, actions);
+      senseList.append(sRow);
+    }
+    main.append(senseList);
+  }
+
+  const pair = reviewReport?.topPair.get(record.wordId);
+  if (word && pair && wordsById.has(pair.to)) {
+    const compare = document.createElement("button");
+    compare.type = "button";
+    compare.className = "review-contrast-btn";
+    compare.textContent = `誤選 ${wordsById.get(pair.to).english} × ${pair.count} · 對照學習`;
+    compare.addEventListener("click", () => studyMistakes(contrast(pair, activeBank.words), "混淆對照"));
+    main.append(compare);
+  }
 
   const detail = document.createElement("details");
   detail.className = "review-abilities";
@@ -1830,76 +2131,6 @@ function createReviewRow(record) {
   }
   detail.append(abilityList);
   main.append(detail);
-
-  const senseCard = reviewReport?.senseCards?.get(record.wordId);
-  if (senseCard?.items?.length) {
-    if (senseCard.items.length > 1) {
-      const senseBadge = document.createElement("span");
-      senseBadge.className = "badge badge-neutral";
-      senseBadge.textContent = `${senseCard.items.length} 個錯義`;
-      titleRow.append(senseBadge);
-    }
-    const senseList = document.createElement("ul");
-    senseList.className = "review-sense-list";
-    senseList.setAttribute("role", "list");
-    for (const sItem of senseCard.items) {
-      const sRow = document.createElement("li");
-      sRow.className = "review-sense-row";
-
-      const info = document.createElement("div");
-      info.className = "review-sense-info";
-      const pos = document.createElement("span");
-      pos.className = "learn-sense-pos";
-      pos.textContent = sItem.sense.pos;
-      const zh = document.createElement("span");
-      zh.textContent = sItem.sense.meaningZh;
-      const lv = createMasteryBadge(sItem.state.mastery);
-      const meta = document.createElement("span");
-      meta.className = "review-meta-tag";
-      meta.textContent = `錯 ${sItem.state.wrongCount} 次` + (sItem.state.unresolvedMistake ? " · 未訂正" : "");
-      info.append(pos, zh, lv, meta);
-
-      const actions = document.createElement("div");
-      actions.className = "review-sense-actions";
-      const confirmBtn = document.createElement("button");
-      confirmBtn.type = "button";
-      confirmBtn.className = "review-sense-btn";
-      confirmBtn.setAttribute("aria-pressed", String(Boolean(sItem.state.familiar)));
-      confirmBtn.textContent = sItem.state.familiar ? "已確認" : "標記已確認";
-      confirmBtn.addEventListener("click", async () => {
-        confirmBtn.disabled = true;
-        try {
-          await senseEngine().confirm(sItem.sense.senseId, !sItem.state.familiar);
-          await renderReview();
-        } catch (error) {
-          reviewFailure(error);
-          confirmBtn.disabled = false;
-        }
-      });
-
-      const practiceBtn = document.createElement("button");
-      practiceBtn.type = "button";
-      practiceBtn.className = "review-sense-btn";
-      practiceBtn.textContent = "練此義";
-      practiceBtn.disabled = !sItem.available?.length;
-      practiceBtn.addEventListener("click", () => void startSenseSingleReview(sItem.sense.senseId, word.english));
-
-      actions.append(confirmBtn, practiceBtn);
-      sRow.append(info, actions);
-      senseList.append(sRow);
-    }
-    main.append(senseList);
-  }
-
-  const pair = reviewReport?.topPair.get(record.wordId);
-  if (word && pair && wordsById.has(pair.to)) {
-    const compare = document.createElement("button");
-    compare.type = "button";
-    compare.className = "review-contrast-btn";
-    compare.textContent = `誤選 ${wordsById.get(pair.to).english} × ${pair.count} · 對照學習`;
-    compare.addEventListener("click", () => studyMistakes(contrast(pair, activeBank.words), "混淆對照"));
-    main.append(compare);
-  }
 
   item.append(main);
   return item;
@@ -2178,7 +2409,7 @@ function updateReviewPractice() {
     if (legacySection) {
       legacySection.hidden = !useSense || !legacyBuckets.length;
       if (legacyDesc && legacyBuckets.length) {
-        legacyDesc.textContent = `另有 ${numberFormat.format(legacyBuckets.length)} 個舊版字級錯題無法對應單一詞義，保留於此獨立練習，不混入詞義推薦。`;
+        legacyDesc.textContent = "這些紀錄無法判斷是哪個意思，仍可在這裡練習。";
       }
     }
     reviewReport.canStart = !!picks.length && !reviewReport.incompatible;
@@ -2338,7 +2569,15 @@ async function renderReview() {
       if (!topPair.has(pair.from) && wordsById.has(pair.to)) topPair.set(pair.from, pair);
     }
     const senseCards = new Map((senseReport?.cards ?? []).map(c => [c.wordId, c]));
-    reviewReport = {...report, topPair, senseReport, senseCards, senseLegacy: senseReport?.legacy ?? []};
+    reviewReport = {
+      ...report,
+      topPair,
+      senseReport,
+      senseCards,
+      senseCatalogByWord: senseReport?.catalogByWord ?? senseCatalogCache.catalogByWord,
+      senseStates: senseReport?.states ?? senseCatalogCache.states,
+      senseLegacy: senseReport?.legacy ?? [],
+    };
     if (saved?.status === "incompatible") {
       resumeButton.hidden = true;
       resumeWrap.hidden = false;
@@ -2833,6 +3072,7 @@ function applyBank(bank) {
   }
   for (const word of bank.words) wordsById.set(word.id, word);
   invalidateReviewReminder();
+  invalidateSenseCatalogCache();
   renderReviewUnitsPicker();
   renderHome(bank.units, bank.words);
   if (!settingsUnitsScreen.hidden) renderSettingsUnits();
@@ -2943,17 +3183,51 @@ function renderManagedWords() {
     item.className = "managed-word";
     const description = document.createElement("div");
     description.className = "managed-word-main";
-    const english = document.createElement("strong");
-    english.className = "managed-word-en";
-    english.lang = "en";
-    english.textContent = word.english;
-    const part = document.createElement("span");
-    part.className = "managed-word-pos";
-    part.textContent = word.partOfSpeech + (word.pendingVerbForms ? " · 三態待補" : "");
-    const meaning = document.createElement("span");
-    meaning.className = "managed-word-zh";
-    meaning.textContent = word.chineseMeanings.join("、");
-    description.append(english, part, meaning);
+    const cw = senseCatalogCache.catalogByWord.get(word.id);
+    const view = cw ? senseView(cw, senseCatalogCache.states) : null;
+    if (view?.isPolysemous) {
+      const head = document.createElement("div");
+      head.className = "managed-word-head";
+      const english = document.createElement("strong");
+      english.className = "managed-word-en";
+      english.lang = "en";
+      english.textContent = word.english;
+      const polyBadge = document.createElement("span");
+      polyBadge.className = "badge badge-neutral managed-word-poly";
+      polyBadge.textContent = `${view.total} 義`;
+      head.append(english, polyBadge);
+      const senseList = document.createElement("ul");
+      senseList.className = "managed-word-senses";
+      senseList.setAttribute("role", "list");
+      for (const s of view.senses) {
+        const row = document.createElement("li");
+        row.className = "managed-word-sense-row";
+        const num = document.createElement("span");
+        num.className = "learn-sense-num";
+        num.textContent = String(s.index);
+        const pos = document.createElement("span");
+        pos.className = "learn-sense-pos";
+        pos.textContent = s.pos;
+        const zh = document.createElement("span");
+        zh.className = "managed-word-sense-zh";
+        zh.textContent = s.meaningZh;
+        row.append(num, pos, zh);
+        senseList.append(row);
+      }
+      description.append(head, senseList);
+    } else {
+      const english = document.createElement("strong");
+      english.className = "managed-word-en";
+      english.lang = "en";
+      english.textContent = word.english;
+      const part = document.createElement("span");
+      part.className = "managed-word-pos";
+      part.textContent = word.partOfSpeech + (word.pendingVerbForms ? " · 三態待補" : "");
+      const meaning = document.createElement("span");
+      meaning.className = "managed-word-zh";
+      meaning.textContent = word.chineseMeanings.join("、");
+      description.append(english, part, meaning);
+    }
     const edit = document.createElement("button");
     edit.type = "button";
     edit.className = "text-btn";
@@ -2976,6 +3250,7 @@ function showWordManager() {
   showScreen(wordManager);
   window.scrollTo(0, 0);
   document.querySelector("#word-manager-title").focus();
+  if (!senseCatalogCache.loaded) void refreshSenseCatalogUI();
 }
 
 function addCheckbox(container, name, value, text, checked) {

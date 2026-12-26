@@ -120,8 +120,9 @@
               <span class="segmented-thumb" aria-hidden="true"></span>
               <label><input type="radio" name="home-direction" value="zh" checked><span>中選英</span></label>
               <label><input type="radio" name="home-direction" value="en"><span>英選中</span></label>
-              <label><input type="radio" name="home-direction" value="adaptive"><span>自適應</span></label>
+              <label><input type="radio" name="home-direction" value="adaptive"><span>智慧出題</span></label>
             </fieldset>
+            <p id="home-direction-desc" class="footnote direction-desc"></p>
             <div class="mix-meta-row">
               <span id="mix-count" class="mix-count" role="status"></span>
               <div class="mix-links">
@@ -173,8 +174,9 @@
               <span class="segmented-thumb" aria-hidden="true"></span>
               <label><input type="radio" name="unit-direction" value="zh" checked><span>中選英</span></label>
               <label><input type="radio" name="unit-direction" value="en"><span>英選中</span></label>
-              <label><input type="radio" name="unit-direction" value="adaptive"><span>自適應</span></label>
+              <label><input type="radio" name="unit-direction" value="adaptive"><span>智慧出題</span></label>
             </fieldset>
+            <p id="unit-direction-desc" class="footnote direction-desc"></p>
             <div id="unit-limit-row" class="mix-limit-row">
               <label for="unit-limit" class="mix-limit-label">隨機抽題</label>
               <div class="mix-limit-controls">
@@ -517,6 +519,7 @@
         </div>
 
         <div id="quiz-options" class="quiz-options" role="group" aria-labelledby="question-meaning"></div>
+        <p id="quiz-other-senses" class="quiz-other-senses" hidden></p>
 
         <div class="speech-bar">
           <button id="auto-speech" type="button" class="learn-toggle-btn" aria-pressed="true">
@@ -563,6 +566,12 @@
           <p id="mistakes-title" class="group-header">本輪答錯的單字</p>
           <p id="no-mistakes" class="group-list empty-inline-row" hidden>本輪沒有答錯的單字。</p>
           <ul id="mistake-list" class="group-list mistake-list" role="list" hidden></ul>
+        </div>
+
+        <div id="result-adaptive-section" class="group-section" hidden>
+          <p class="group-header">這次的變化</p>
+          <ul id="result-adaptive-list" class="group-list result-adaptive-list" role="list" hidden></ul>
+          <p id="result-adaptive-note" class="footnote group-footer" hidden></p>
         </div>
 
         <div id="result-schedule-section" class="group-section" hidden>
@@ -939,7 +948,7 @@
             </div>
             <div class="list-row list-row-static">
               <span class="row-label">版本</span>
-              <span class="row-value app-version">v0.17.0</span>
+              <span class="row-value app-version">v0.18.0</span>
             </div>
             <div class="list-row list-row-static">
               <span class="row-label">離線狀態</span>
