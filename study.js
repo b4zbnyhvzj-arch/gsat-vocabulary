@@ -1,5 +1,5 @@
 import {readEnglish, stopSpeech} from "./pronunciation.js";
-import {summarizeWord} from "./sense-mastery.js";
+import {senseView} from "./sense-mastery.js";
 
 const SENSE_MASTERY_LABELS = ["Lv0 待加強", "Lv1 待加強", "Lv2 鞏固中", "Lv3 已掌握"];
 
@@ -375,7 +375,24 @@ export async function openStudy({words, title, cursorId, aliases, settings, stor
 
   function updateChineseVisibility() {
     const masked = hideMeaning && !revealed;
-    el("meaning-content").hidden = masked;
+    const hasSenses = !el("senses").hidden;
+    if (hasSenses) {
+      el("meaning-content").hidden = false;
+      for (const node of el("senses").querySelectorAll(".learn-sense-meaning")) {
+        node.hidden = masked;
+      }
+      for (const node of el("senses").querySelectorAll(".learn-example-zh")) {
+        if (masked) {
+          node.textContent = "顯示中文釋義後查看翻譯";
+          node.classList.add("is-masked");
+        } else {
+          node.textContent = node.dataset.translation ?? "";
+          node.classList.remove("is-masked");
+        }
+      }
+    } else {
+      el("meaning-content").hidden = masked;
+    }
     el("reveal-btn").hidden = !masked;
     for (const node of el("ext-collocations-list").querySelectorAll(".learn-ext-sub")) {
       node.hidden = masked;
@@ -612,39 +629,60 @@ export async function openStudy({words, title, cursorId, aliases, settings, stor
     const summaryEl = el("sense-summary");
     const catalogWord = catalogByWord.get(word.id);
     if (catalogWord?.kind === "word" && catalogWord.senses.length) {
-      const summary = summarizeWord(catalogWord, states ?? new Map());
+      const view = senseView(catalogWord, states ?? new Map());
+      const uniquePos = [...new Set(view.senses.map(s => s.pos).filter(Boolean))];
+      if (uniquePos.length) el("pos").textContent = uniquePos.join(" · ");
       if (summaryEl) {
-        summaryEl.textContent = `已掌握 ${summary.mastered}/${summary.total} 詞義`;
-        summaryEl.hidden = false;
+        if (view.isPolysemous) {
+          summaryEl.textContent = `已掌握 ${view.mastered}／${view.total} 義`;
+          summaryEl.hidden = false;
+        } else {
+          summaryEl.textContent = "";
+          summaryEl.hidden = true;
+        }
       }
+      const rawById = new Map(catalogWord.senses.map(s => [s.senseId, s]));
       const filtered = senseFilter
-        ? catalogWord.senses.filter(s => senseFilter.has(s.senseId))
-        : catalogWord.senses;
-      const list = filtered.length ? filtered : catalogWord.senses;
+        ? view.senses.filter(s => senseFilter.has(s.senseId))
+        : view.senses;
+      const list = filtered.length ? filtered : view.senses;
       // Hide merged whole-word meaning whenever sense items are shown so filtered single-sense study never leaks other senses.
       el("meaning").hidden = true;
+      sensesEl.classList.toggle("is-polysemous", view.isPolysemous);
       sensesEl.replaceChildren(...list.map(sense => {
         const li = document.createElement("li");
         li.className = "learn-sense-item";
         const head = document.createElement("div");
         head.className = "learn-sense-head";
+        if (view.isPolysemous) {
+          const num = document.createElement("span");
+          num.className = "learn-sense-num";
+          num.textContent = String(sense.index);
+          head.append(num);
+        }
         const pos = document.createElement("span");
         pos.className = "learn-sense-pos";
         pos.textContent = sense.pos;
         const text = document.createElement("span");
         text.className = "learn-sense-meaning";
         text.textContent = sense.meaningZh;
-        const lv = Math.max(0, Math.min(3, states?.get(sense.senseId)?.mastery ?? 0));
         const badge = document.createElement("span");
-        badge.className = `badge badge-lv${lv} learn-sense-lv`;
-        badge.textContent = SENSE_MASTERY_LABELS[lv];
+        if (!sense.tested) {
+          badge.className = "badge badge-neutral learn-sense-lv";
+          badge.textContent = "尚未測驗";
+        } else {
+          const lv = Math.max(0, Math.min(3, sense.level));
+          badge.className = `badge badge-lv${lv} learn-sense-lv`;
+          badge.textContent = SENSE_MASTERY_LABELS[lv];
+        }
         head.append(pos, text, badge);
         li.append(head);
-        if (sense.examples?.length) {
+        const rawSense = rawById.get(sense.senseId);
+        if (rawSense?.examples?.length) {
           const exList = document.createElement("ul");
           exList.className = "learn-sense-examples";
           exList.setAttribute("role", "list");
-          for (const ex of sense.examples) {
+          for (const ex of rawSense.examples) {
             if (hasText(ex?.sentence)) exList.append(renderExampleRow(ex, word, forms));
           }
           if (exList.childElementCount) li.append(exList);
@@ -653,6 +691,7 @@ export async function openStudy({words, title, cursorId, aliases, settings, stor
       }));
       sensesEl.hidden = false;
     } else {
+      sensesEl.classList.remove("is-polysemous");
       if (summaryEl) {
         summaryEl.textContent = "";
         summaryEl.hidden = true;

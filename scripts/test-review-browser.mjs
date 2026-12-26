@@ -161,7 +161,9 @@ async function exercise() {
   await wait(()=>!$("#quiz-screen").hidden,"reopened");
   const resumed=await curSession();
   check(JSON.stringify(resumed)===JSON.stringify(paused),"order changed");
-  check($("#question-meaning").textContent===(paused.questions[1].prompt??paused.questions[1].meaning),"cursor");
+  const p1q=paused.questions[1], p1Raw=p1q.prompt??p1q.meaning, p1Pos=$("#question-pos").textContent;
+  const p1Expected=p1Pos&&p1Raw.startsWith(p1Pos+" ")?p1Raw.slice(p1Pos.length+1):p1Pos&&p1Raw.endsWith(" "+p1Pos)?p1Raw.slice(0,-(p1Pos.length+1)):p1Raw;
+  check($("#question-meaning").textContent===p1Expected,"cursor");
   while(!$("#quiz-screen").hidden){
     const s=await curSession(), q=s.questions[s.index];
     frame.contentDocument.querySelectorAll(".quiz-option")[q.options.findIndex(o=>o.isCorrect)].click();
@@ -256,7 +258,7 @@ async function exercise() {
   let stale=false;
   try { await engine.resume(); } catch { stale=true; }
   check(stale,"stale tab permitted");
-  await wait(async()=> (await caches.keys()).some(k=>k.includes("v0.17.0")),"sw install");
+  await wait(async()=> (await caches.keys()).some(k=>k.includes("v0.18.0")),"sw install");
   for(const path of ["review","review-session","mastery","confusion","learning-record","review-scheduler","sense-model","sense-migration","sense-mastery-config","sense-mastery","adaptive-config","adaptive-quiz","sense-review"])
     await wait(async()=>!!await caches.match("/"+path+".js"),"offline "+path);
   await navigator.serviceWorker.ready;
@@ -316,12 +318,12 @@ async function exercise() {
   await wait(()=>!$("#unit-detail").hidden,"open unit detail");
   check($("#detail-mistake-badge").hidden,"detail mistake badge cleared after correct answer");
   check(!$("#detail-progress").textContent.includes("最佳"),"unit detail hides best score badge");
-  // Verify multi-sense study screen shows mastery summary & masks Chinese when toggled
+  // Verify single-sense study screen hides 0/1 summary, keeps POS/level visible & masks Chinese when toggled
   click("#start-study");
-  await wait(()=>!$("#study-screen").hidden && !$("#study-sense-summary").hidden,"study sense summary");
-  check($("#study-sense-summary").textContent.includes("已掌握"),"study sense mastery text");
+  await wait(()=>!$("#study-screen").hidden && !$("#study-senses").hidden,"study single sense rendered");
+  check($("#study-sense-summary").hidden,"single-sense hides 已掌握 0/1 summary");
   click("#study-hide-toggle");
-  check($("#study-meaning-content").hidden && !$("#study-reveal-btn").hidden,"study hide chinese masks senses");
+  check(!$("#study-meaning-content").hidden && $("#study-senses .learn-sense-meaning").hidden && !$("#study-senses .learn-sense-pos").hidden && !$("#study-reveal-btn").hidden,"study hide chinese masks meaning while keeping pos/level");
   click("#study-hide-toggle");
   click("#study-close");
   await wait(()=>!$("#unit-detail").hidden,"return unit detail from study");
@@ -329,10 +331,12 @@ async function exercise() {
   const adaptiveRadio = frame.contentDocument.querySelector('input[name="unit-direction"][value="adaptive"]');
   adaptiveRadio.checked = true;
   adaptiveRadio.dispatchEvent(new Event("change", {bubbles:true}));
+  check($("#unit-direction-desc").textContent.includes("每個詞義的掌握度"),"4.3 adaptive direction description");
   change("#unit-limit","custom");
   $("#unit-limit-custom").value="3";
   click("#start-quiz");
-  await wait(()=>!$("#quiz-screen").hidden && $("#quiz-mode").textContent.includes("自適應"),"adaptive quiz start");
+  await wait(()=>!$("#quiz-screen").hidden && $("#quiz-mode").textContent.includes("智慧出題"),"adaptive quiz start");
+  check($("#quiz-coverage").textContent.length > 0 && !$("#quiz-coverage").textContent.includes("自適應"),"4.4 quiz coverage shows reason");
   await wait(()=>!$("#quiz-screen").classList.contains("nav-enter-forward") && !$("#quiz-screen").classList.contains("nav-enter-back"),"quiz entrance settled");
   // Question 1: deterministic WRONG answer -> all 4 options keep exact DOM nodes and left/top/width/height <= 2px
   const optButtons1 = [...frame.contentDocument.querySelectorAll(".quiz-option")];
@@ -379,7 +383,7 @@ async function exercise() {
   change("#unit-limit","custom");
   $("#unit-limit-custom").value="2";
   click("#start-quiz");
-  await wait(()=>!$("#quiz-screen").hidden && $("#quiz-mode").textContent.includes("自適應"),"adaptive round 2 start");
+  await wait(()=>!$("#quiz-screen").hidden && $("#quiz-mode").textContent.includes("智慧出題"),"adaptive round 2 start");
   const drawsAfterAdaptive2 = JSON.parse(localStorage[studyKey]).draws?.find(d => d.unitId === "u")?.wordIds ?? [];
   check(drawsAfterAdaptive2.length === 5 && new Set(drawsAfterAdaptive2).size === 5, "B6 adaptive round 2 rotated remaining unseen words");
   click("#leave-quiz");
@@ -462,9 +466,51 @@ async function exercise() {
   await load();
   await wait(()=>!$("#home-review-card").hidden && $("#home-review-title").textContent.includes("2 詞義"),"B1 home shows 1 word 2 senses");
   check($("#home-review-title").textContent.includes("1 字") && $("#home-review-title").textContent.includes("4 題"),"B1 home shows 1 word, 2 senses, 4 questions: "+$("#home-review-title").textContent);
+  // 4.1 & 4.2 & 4.6 polysemous UI checks
+  click(".unit-row");
+  await wait(()=>!$("#unit-detail").hidden && $("#detail-count").textContent.includes("1 個多義詞"),"4.1 unit detail shows polysemous count");
+  click("#manage-words");
+  await wait(()=>!$("#word-manager").hidden && $("#managed-words .managed-word-poly")?.textContent === "2 義","4.1 manage words shows 2 義 badge and sense rows");
+  click("#back-from-words");
+  await wait(()=>!$("#unit-detail").hidden,"back to unit detail");
+  click("#start-study");
+  await wait(()=>!$("#study-screen").hidden && !$("#study-sense-summary").hidden,"4.2 polysemous study shows summary");
+  check($("#study-sense-summary").textContent === "已掌握 0／2 義" && frame.contentDocument.querySelectorAll("#study-senses .learn-sense-num").length === 2,"4.2 polysemous study format");
+  click("#study-close");
+  await wait(()=>!$("#unit-detail").hidden,"back from polysemous study");
+  click("#review-tab");
+  await wait(()=>!$("#review-screen").hidden && $("#review-list .review-poly-badge")?.textContent === "2 義中錯 2 義","4.6 review card shows 2 義中錯 2 義");
+  check(!$("#review-list .review-card-title .badge-lv0, #review-list .review-card-title .badge-lv1, #review-list .review-card-title .badge-lv2, #review-list .review-card-title .badge-lv3"),"4.6 review hides word-level Lv badge when sense enabled");
+  click("#units-tab");
+  await wait(()=>!$("#home").hidden,"return home from review");
   const polyDaily = await polyEngine.start(polyBank, {mode: "daily", random: () => 0.2});
   check(polyDaily.initial === 4 && polyDaily.questions.slice(0, 2).every(q => q.skill === "zh-en") && polyDaily.questions.slice(2, 4).every(q => q.skill === "en-zh"), "B1 daily two-pass has 4 questions (2 zh-en + 2 en-zh)");
   await polyEngine.abandon(polyDaily.id);
+  // 4.4 & 4.5: polysemous adaptive round -> wrong answer shows other senses, finish shows adaptive summary
+  click(".unit-row");
+  await wait(()=>!$("#unit-detail").hidden,"open unit detail for 4.4/4.5");
+  const polyAdaptiveRadio = frame.contentDocument.querySelector('input[name="unit-direction"][value="adaptive"]');
+  polyAdaptiveRadio.checked = true;
+  polyAdaptiveRadio.dispatchEvent(new Event("change", {bubbles:true}));
+  change("#unit-limit","custom");
+  $("#unit-limit-custom").value="1";
+  click("#start-quiz");
+  await wait(()=>!$("#quiz-screen").hidden && $("#quiz-mode").textContent.includes("智慧出題"),"4.4 polysemous adaptive start");
+  check($("#quiz-other-senses").hidden,"4.4 other senses hidden before answer");
+  const polyOpts = [...frame.contentDocument.querySelectorAll(".quiz-option")];
+  polyOpts[0].click();
+  await wait(()=>!$("#result-screen").hidden || !$("#next-question").hidden,"4.4 polysemous answered");
+  if (!$("#next-question").hidden) {
+    if ($("#quiz-coverage").textContent.includes("多義詞第")) {
+      check(!$("#quiz-other-senses").hidden && $("#quiz-other-senses").textContent.includes("也有："),"4.4 wrong answer shows other senses");
+    }
+    click("#next-question");
+    await wait(()=>!$("#result-screen").hidden,"4.5 polysemous adaptive finished");
+  }
+  await wait(()=>!$("#result-adaptive-section").hidden,"4.5 result shows adaptive changes section");
+  check($("#result-title").textContent === "智慧出題完成" && $("#result-unit").textContent.includes("1 題"),"4.5 result title and mix subtitle");
+  click("#result-back");
+  await wait(()=>!$("#home").hidden,"return from polysemous result");
   // B3: authorized static example builds context-sense question with range and no translation leak
   const {createSenseFactory} = await import("/adaptive-quiz.js");
   const ctxFactory = createSenseFactory({bank: polyBank, catalog: polySnap.catalog});
