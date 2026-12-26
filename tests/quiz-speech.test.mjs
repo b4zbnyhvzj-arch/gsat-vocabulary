@@ -19,9 +19,9 @@ async function setup(t) {
     delete globalThis.speechSynthesis;
   });
   t.mock.timers.enable({apis:["Date","setTimeout","setInterval"]});
-  const {play, stopSpeech, startSpeech, finishSpeech} = await import("../pronunciation.js?" + encodeURIComponent(t.name));
+  const {play, stopSpeech, startSpeech, finishSpeech, speechLimit} = await import("../pronunciation.js?" + encodeURIComponent(t.name));
   const tick = async ms => { t.mock.timers.tick(ms); await Promise.resolve(); };
-  return {play, stopSpeech, startSpeech, finishSpeech, synth, tick, listeners, status:controls["#speech-status"]};
+  return {play, stopSpeech, startSpeech, finishSpeech, speechLimit, synth, tick, listeners, status:controls["#speech-status"]};
 }
 
 test("quiz advances once immediately after speech goes idle without end notification", async t => {
@@ -387,4 +387,84 @@ test("silent retry shares the original idle budget",async t=>{
   assert.equal(calls,2);
   assert.equal(advances,1);
   await done;
+});
+
+const samantha = {name:"Samantha", lang:"en-US", localService:true, default:true,
+  voiceURI:"com.apple.voice.super-compact.en-US.Samantha"};
+
+test("a lost end event waits from audible start, not for the old 1.8 second minimum", async t => {
+  const {play, synth, tick, speechLimit} = await setup(t);
+  synth.getVoices = () => [samantha];
+  for (const [word, limit] of [["teacher",1190],["undergraduate",1610]]) {
+    assert.equal(speechLimit(word), limit);
+    let count = 0;
+    const done = play(word, () => count++);
+    synth.speaking = true;
+    synth.player.onstart();
+    // A cold engine reports start long before the sound. That wait is not speech.
+    await tick(900);
+    synth.player.onboundary();
+    await tick(limit - 1);
+    assert.equal(count, 0, word + " cut short");
+    await tick(1);
+    assert.equal(count, 1, word + " kept waiting");
+    await done;
+    synth.speaking = false;
+    await tick(100);
+  }
+});
+
+test("quiz speech limits exceed full lengths measured with macOS voices", async t => {
+  const {speechLimit} = await setup(t);
+  // Full length in ms, trailing silence included, for the words with least room.
+  for (const [word, ms] of [["responsibility",1623],["go",783],["token",976],["refuge",936],
+    ["icon",774],["ecosystem",1053],["shy",658]]) assert.ok(speechLimit(word) > ms, word);
+});
+
+test("later word boundaries do not extend the wait and a normal end stays immediate", async t => {
+  const {play, synth, tick, speechLimit} = await setup(t);
+  synth.getVoices = () => [samantha];
+  let count = 0;
+  const lost = play("look after", () => count++);
+  const old = synth.player;
+  synth.speaking = true;
+  old.onstart();
+  old.onboundary();
+  await tick(400);
+  old.onboundary();
+  await tick(speechLimit("look after") - 400);
+  assert.equal(count, 1);
+  await lost;
+  const next = play("apple", () => count++);
+  synth.player.onstart();
+  synth.player.onboundary();
+  old.onboundary();
+  old.onend();
+  await tick(300);
+  assert.equal(count, 1);
+  synth.player.onend();
+  await tick(0);
+  assert.equal(count, 2);
+  await next;
+});
+
+test("a stall never switches the quiz to a novelty voice while a spoken voice exists", async t => {
+  const {play, synth, tick} = await setup(t);
+  const novelty = name => ({name, lang:"en-US", localService:true, default:true,
+    voiceURI:"com.apple.speech.synthesis.voice." + name});
+  synth.getVoices = () => [novelty("Albert"), samantha, novelty("Bells")];
+  for (let i = 0; i < 3; i++) {
+    const done = play("apple", null);
+    assert.equal(synth.player.voice.name, "Samantha");
+    synth.speaking = true;
+    synth.player.onstart();
+    synth.player.onboundary();
+    await tick(1050);
+    await done;
+  }
+  synth.getVoices = () => [novelty("Albert")];
+  const only = play("apple", null);
+  assert.equal(synth.player.voice.name, "Albert");
+  synth.player.onend();
+  await only;
 });

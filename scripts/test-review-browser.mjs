@@ -121,9 +121,15 @@ async function exercise() {
   await wait(()=>$(".unit-mastery-tag")?.textContent==="掌握 20%","two correct answers earn half credit each");
   click("#settings-tab");
   const diagnostic=$("#quiz-timings");
+  // Each row is written after the next question has been painted.
+  await wait(()=>diagnostic.querySelectorAll("li").length===2,"DEV timing rows");
   check(!diagnostic.hidden && diagnostic.querySelectorAll("li").length===2,"DEV timings missing");
   check(diagnostic.textContent.includes("正常結束") && diagnostic.textContent.includes("佇列未清"),
     "speech completion path missing");
+  // The end notice is only reported when it arrived, and rows run to the painted screen.
+  const rows=[...diagnostic.querySelectorAll("li")].map(r=>r.textContent);
+  check(rows[1].match(/結束通知 \d+/) && rows[0].includes("結束通知 未收到") &&
+    rows.every(r=>/新題畫面 \d+/.test(r)),"DEV timing segments "+rows.join(" / "));
   check(!bank.words.some(w=>diagnostic.textContent.includes(w.english)),"word leaked into timings");
   click("#review-tab");
   await wait(()=>!$("#start-review-quiz").disabled,"review");

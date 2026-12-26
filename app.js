@@ -1493,14 +1493,25 @@ function renderQuizTimings() {
   }));
 }
 
+// Call right after advancing. The row is added once the new screen is painted.
 function recordQuizTiming(index, timing, saved) {
-  const labels = {end:"正常結束", idle:"偵測到停止", pending:"佇列未清", timeout:"語音逾時",
-    error:"播放失敗", muted:"靜音"};
-  const ms = value => Math.round(value - timing.requested);
-  const end = timing.end == null ? "—" : ms(timing.end);
-  const start = timing.start == null ? "—" : ms(timing.start);
-  quizTimings.unshift(`第 ${index+1} 題 · ${labels[timing.reason]} · 儲存 ${ms(saved)} · 語音 ${start} → ${end} · 換題 ${ms(performance.now())}`);
-  quizTimings.length = Math.min(10, quizTimings.length);
+  const labels = {end:"正常結束", idle:"偵測到停止", pending:"佇列未清", timeout:"沒收到結束通知，逾時換題",
+    error:"播放失敗", muted:"靜音", prompt:"英選中"};
+  const ms = value => value == null ? "—" : Math.round(value - timing.requested);
+  requestAnimationFrame(() => setTimeout(() => {
+    const painted = performance.now();
+    const parts = [`第 ${index+1} 題`, labels[timing.reason], `儲存 ${ms(saved)}`];
+    if (timing.end != null) {
+      parts.push(`發聲 ${ms(timing.sound)}`, `結束通知 ${timing.reason === "end" ? ms(timing.end) : "未收到"}`);
+    }
+    parts.push(`新題畫面 ${ms(painted)}`);
+    if (timing.sound != null) parts.push(`發聲到新題 ${Math.round(painted - timing.sound)}`);
+    if (timing.attempts > 1) parts.push("曾重試");
+    if (timing.voice) parts.push(timing.voice);
+    quizTimings.unshift(parts.join(" · "));
+    quizTimings.length = Math.min(10, quizTimings.length);
+    if (!document.querySelector("#settings-screen").hidden) renderQuizTimings();
+  }));
 }
 
 async function answerQuestion(currentRound, index, position) {
@@ -1512,7 +1523,8 @@ async function answerQuestion(currentRound, index, position) {
   const speech = currentRound.reverse ? null : startSpeech(question.english);
   const buttons = optionList.children;
   const controls = optionList.querySelectorAll("button,input");
-  const elapsedMs = performance.now() - round.started;
+  const clicked = performance.now();
+  const elapsedMs = clicked - round.started;
   round.answer = "saving";
   for (const control of controls) control.disabled = true;
   let event;
@@ -1595,8 +1607,11 @@ async function answerQuestion(currentRound, index, position) {
   }
   if (currentRound.reverse) {
     if (isCorrect) {
+      const saved = performance.now();
       round.timer = window.setTimeout(() => {
-        if (round === currentRound && round.index === index) advanceQuestion();
+        if (round !== currentRound || round.index !== index) return;
+        advanceQuestion();
+        if (!production) recordQuizTiming(index, {requested: clicked, reason: "prompt"}, saved);
       }, 400);
     }
   } else {
