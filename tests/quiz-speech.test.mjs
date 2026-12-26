@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 
 async function setup(t) {
   const controls = {};
-  globalThis.document = {querySelector: id => controls[id] ??= {}};
+  const listeners = {};
+  globalThis.document = {querySelector: id => controls[id] ??= {},
+    addEventListener: (name, fn) => { listeners[name]=fn; }};
   globalThis.localStorage = {getItem: () => "true"};
   globalThis.SpeechSynthesisUtterance = class {};
   const synth = globalThis.speechSynthesis = {
@@ -19,7 +21,7 @@ async function setup(t) {
   t.mock.timers.enable({apis:["Date","setTimeout","setInterval"]});
   const {play, stopSpeech, startSpeech, finishSpeech} = await import("../pronunciation.js?" + encodeURIComponent(t.name));
   const tick = async ms => { t.mock.timers.tick(ms); await Promise.resolve(); };
-  return {play, stopSpeech, startSpeech, finishSpeech, synth, tick, status:controls["#speech-status"]};
+  return {play, stopSpeech, startSpeech, finishSpeech, synth, tick, listeners, status:controls["#speech-status"]};
 }
 
 test("quiz advances once immediately after speech goes idle without end notification", async t => {
@@ -253,4 +255,136 @@ test("speech queued before the native start does not shorten an active word", as
   synth.player.onend();
   await result;
   assert.equal(advances,1);
+});
+
+test("empty voice list and interrupted startup recover with fresh voices; old callbacks are inert", async t=>{
+  const {play,synth,tick,status}=await setup(t);
+  const local={lang:"en-US",localService:true};
+  synth.getVoices=()=>[];
+  let advances=0;
+  const done=play("relief",()=>advances++);
+  const old=synth.player;
+  old.onerror({error:"interrupted"});
+  synth.getVoices=()=>[local];
+  await tick(100);
+  assert.notEqual(old,synth.player);
+  assert.equal(synth.player.voice,local);
+  old.onend();
+  await tick(0);
+  assert.equal(advances,0);
+  synth.player.onend();
+  await done;
+  assert.equal(advances,1);
+  assert.equal(status.textContent,"");
+});
+
+test("stale engine state and cancel/speak collision recover without restarting the app",async t=>{
+  const {play,synth,tick,status}=await setup(t);
+  let calls=0,cancels=0;
+  synth.pending=synth.speaking=true;
+  synth.cancel=()=>{cancels++;};
+  synth.speak=u=>{
+    calls++;
+    if(calls===1) u.onerror({error:"canceled"});
+    else u.onend();
+  };
+  const result=play("relief");
+  assert.equal(calls,1);
+  assert.ok(cancels);
+  await tick(100);
+  assert.equal(calls,2);
+  await result;
+  assert.equal(status.textContent,"");
+});
+
+test("policy rejection does not loop or claim a missing voice; next gesture works",async t=>{
+  const {play,synth,tick,status}=await setup(t);
+  let n=0;
+  synth.speak=u=>{ if(++n===1) u.onerror({error:"not-allowed"}); else u.onend(); };
+  const result=play("relief");
+  await tick(1500);
+  await result;
+  assert.equal(n,1);
+  assert.doesNotMatch(status.textContent,/安裝/);
+  assert.match(status.textContent,/點/);
+  await play("apple");
+  assert.equal(status.textContent,"");
+});
+
+test("abandon, mute and reverse answer prevent delayed retry",async t=>{
+  const {play,synth,tick,stopSpeech}=await setup(t);
+  const {endPromptRetries}=await import("../pronunciation.js?"+encodeURIComponent(t.name));
+  for(const stop of [stopSpeech,endPromptRetries,()=>document.querySelector("#auto-speech").onclick()]){
+    const done=play("relief");
+    const first=synth.player;
+    first.onerror({error:"canceled"});
+    stop();
+    await tick(2000);
+    assert.equal(synth.player,first);
+    await done;
+  }
+});
+
+test("silent idle and stuck queues retry once without mistaking old speaking for a new start",async t=>{
+  const {play,synth,tick,status}=await setup(t);
+  for(const flag of ["idle","pending","speaking"]){
+    synth.speaking=flag==="speaking";
+    synth.pending=flag==="pending";
+    let calls=0;
+    synth.speak=u=>{if(++calls===2) u.onend();};
+    const result=play("relief");
+    await tick(flag==="idle" ? 650 : 1200);
+    await tick(100);
+    assert.equal(calls,2);
+    await result;
+    assert.equal(status.textContent,"");
+  }
+});
+
+test("foreground refresh resumes a paused utterance without duplicating it",async t=>{
+  const {play,synth,listeners}=await setup(t);
+  let reads=0,resumes=0;
+  synth.getVoices=()=>{reads++;return [];};
+  synth.resume=()=>{resumes++; synth.paused=false;};
+  const result=play("relief");
+  const first=synth.player;
+  synth.paused=true;
+  document.hidden=true;
+  listeners.visibilitychange();
+  assert.equal(resumes,0);
+  document.hidden=false;
+  listeners.visibilitychange();
+  assert.equal(resumes,1);
+  assert.equal(reads,2);
+  assert.equal(first,synth.player);
+  first.onend();
+  await result;
+});
+
+test("failed local voice rotates once; exhausted retries keep the 400ms minimum",async t=>{
+  const {play,synth,tick,status}=await setup(t);
+  const voices=[];
+  let advances=0;
+  synth.getVoices=()=>["bad","good"].map(voiceURI=>({lang:"en-US",localService:true,voiceURI}));
+  synth.speak=u=>{voices.push(u.voice.voiceURI);u.onerror({error:"voice-unavailable"});};
+  const result=play("relief",()=>advances++);
+  await tick(100);
+  assert.deepEqual(voices,["bad","good"]);
+  await tick(299);
+  assert.equal(advances,0);
+  await tick(1);
+  await result;
+  assert.equal(advances,1);
+  assert.doesNotMatch(status.textContent,/安裝/);
+});
+
+test("silent retry shares the original idle budget",async t=>{
+  const {play,synth,tick}=await setup(t);
+  let calls=0,advances=0;
+  synth.speak=()=>calls++;
+  const done=play("relief",()=>advances++);
+  for(let ms=0;ms<1200;ms+=10) await tick(10);
+  assert.equal(calls,2);
+  assert.equal(advances,1);
+  await done;
 });

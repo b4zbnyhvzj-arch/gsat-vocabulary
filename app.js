@@ -2,7 +2,7 @@ import {masteryRatio, schoolDay, DAY} from "./mastery.js";
 import {openStudy, closeStudy} from "./study.js";
 import {production, defaultSheet} from "./environment.js";
 import {deviceStore, registerDevice, syncService} from "./device-sync.js";
-import {play, startSpeech, finishSpeech, stopSpeech} from "./pronunciation.js";
+import {play, startSpeech, finishSpeech, stopSpeech, endPromptRetries} from "./pronunciation.js";
 import {studyCard, readSheets, verifySource, headers, prepareSheets, authorize, prepareIdentity} from "./sheets.js";
 import {questionSource, reviewEngine, selectReview, filterReview, recommendReview, REVIEW} from "./review.js";
 import {contrast} from "./confusion.js";
@@ -1131,6 +1131,7 @@ async function answerQuestion(currentRound, index, position) {
   const question = round.questions[index];
   const spelling = question.skill === "spelling";
   if (spelling && typeof position !== "string") return;
+  if (currentRound.reverse) endPromptRetries();
   const speech = currentRound.reverse ? null : startSpeech(question.english);
   const buttons = optionList.children;
   const controls = optionList.querySelectorAll("button,input");
