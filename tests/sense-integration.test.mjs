@@ -297,3 +297,53 @@ test("authorized static single-sense context closes Lv0 to Lv3 over separate day
   assert.deepEqual(levels,[0,0,1,1,1,2,2,2,3]);
   assert.equal(meta.filter(r=>r.id[2]==="backup").length,1);
 });
+
+test("review options forward live N-column and synonym overrides to query, plan and start",async()=>{
+  const {bank,source,data}=createMockSenseData();
+  const engine=senseReviewEngine(data,null);
+  await data.withSense(null,tx=>migrateSenses(tx,bank,source));
+  const id=(await engine.snapshot()).catalog.words[1].senses[0].senseId;
+  const scope={unitIds:["u"],senseIds:[id],random:()=>0};
+  const [q]=(await engine.plan(bank,scope)).questions;
+  await engine.quiz(q,q.options.findIndex(o=>!o.isCorrect),{sessionId:"s",mode:"quiz"},
+    {id:"s",unitId:"u",totalQuestions:0,correctCount:0});
+  const terms="address、river、bridge、garden、pencil";
+  for(const opt of [{source:{studyRows:new Map([["apple",["apple","","",terms]]])}},
+      {synonyms:new Map([["apple",terms]])}]){
+    assert.equal((await engine.plan(bank,{...scope,...opt})).status,"empty");
+    const report=await engine.query(bank,Date.now(),opt);
+    assert.ok(!report.items[0].available.includes("zh-en"));
+    assert.equal((await engine.start(bank,{...opt,mode:"custom",skill:"zh-en",senseIds:[id]})).status,"empty");
+  }
+});
+
+test("reviewed polysemy mappings unlock Lv3 only for the intended sense",async()=>{
+  for(const nested of [true,false]){
+    const {bank,source,data}=createMockSenseData();
+    if(nested){
+      source.content.approved=source.approved;
+      source.approved=[];
+    }
+    source.studyRows.set("address",["address","Never use this private address."]);
+    const engine=senseReviewEngine(data,null);
+    await data.withSense(null,tx=>migrateSenses(tx,bank,source));
+    const senses=(await engine.snapshot()).catalog.words[0].senses;
+    assert.deepEqual(senses.map(s=>s.examples.filter(e=>e.quizAllowed).map(e=>e.exampleId)),[["home"],["issue"],[],[]]);
+    const id=senses[0].senseId, levels=[0];
+    for(let i=0;i<8;i++){
+      const now=Date.UTC(2026,0,i+1);
+      const [q]=(await engine.plan(bank,{unitIds:["u"],senseIds:[id],limit:1,now,random:()=>0})).questions;
+      if(i===5){
+        assert.equal(q.skill,"context-sense");
+        assert.equal(q.exampleId,"home");
+        assert.equal(q.prompt,"Write your address here.");
+      }
+      await engine.quiz(q,q.skill==="spelling"?q.english:q.options.findIndex(o=>o.isCorrect),
+        {mode:"quiz",sessionId:"r"+i,now},{id:"r"+i,unitId:"u",totalQuestions:0,correctCount:0});
+      const {states}=await engine.snapshot();
+      levels.push(states.get(id).mastery);
+      assert.ok(senses.slice(1).every(s=>states.get(s.senseId).mastery===0));
+    }
+    assert.deepEqual(levels,[0,0,1,1,1,2,2,2,3]);
+  }
+});

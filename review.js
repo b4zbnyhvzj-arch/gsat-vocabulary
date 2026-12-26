@@ -7,8 +7,8 @@ import {schedule} from "./review-scheduler.js";
 import {confusions} from "./confusion.js";
 import {reviewQuestions} from "./quiz.js";
 import {SENSE_MASTERY_CONFIG, replaySenses, summarizeWord} from "./sense-mastery.js";
-import {createSenseFactory, planAdaptive} from "./adaptive-quiz.js";
-import {analyzeSenses, selectSenses, buildDaily} from "./sense-review.js";
+import {createSenseFactory, planAdaptive, disambiguationMode} from "./adaptive-quiz.js";
+import {analyzeSenses, selectSenses, buildDaily, legacyMistakes} from "./sense-review.js";
 
 export const REVIEW = Object.freeze({
   limit: 20, cooldown: 600000, confusionDays: 30,
@@ -394,6 +394,8 @@ export function senseReviewEngine(data, revision, policy = schedule) {
       states,
       now,
       events: evidence.events,
+      source: extra.source,
+      synonyms: extra.synonyms,
       ...(extra.approvedPairs !== undefined ? {approvedPairs: extra.approvedPairs} : {}),
       ...(extra.strict !== undefined ? {strict: extra.strict} : {}),
     };
@@ -411,7 +413,7 @@ export function senseReviewEngine(data, revision, policy = schedule) {
 
     query: (bank, now = Date.now(), options = {}) => data.withSense(null, async tx => {
       const {evidence, states} = await loadEvidence(tx);
-      if (!evidence.catalog) return {items: [], cards: [], legacy: evidence.legacy ?? [], now};
+      if (!evidence.catalog) return {items: [], cards: [], legacy: legacyMistakes(evidence), now};
       const ctx = makeContext(bank, evidence, states, now, options);
       const {probe} = createSenseFactory(ctx);
       return analyzeSenses(evidence, ctx, probe, summarizeWord);
@@ -419,12 +421,12 @@ export function senseReviewEngine(data, revision, policy = schedule) {
 
     snapshot: () => data.withSense(null, async tx => {
       const {evidence, states} = await loadEvidence(tx);
-      return {catalog: evidence.catalog, states, legacy: evidence.legacy ?? [], guard: tx.guard};
+      return {catalog: evidence.catalog, states, legacy: legacyMistakes(evidence), guard: tx.guard};
     }),
 
     plan: (bank, scope = {}) => data.withSense(null, async tx => {
       const {evidence, states} = await loadEvidence(tx);
-      if (!evidence.catalog) return {questions: [], skipped: [], status: "empty"};
+      if (!evidence.catalog) return {questions: [], skipped: [], status: "empty", disambiguationMode:disambiguationMode(scope)};
       const ctx = makeContext(bank, evidence, states, scope.now ?? Date.now(), scope);
       return planAdaptive(ctx, scope);
     }),

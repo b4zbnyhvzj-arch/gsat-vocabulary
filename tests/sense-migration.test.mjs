@@ -162,7 +162,10 @@ async function browserRun(makeQuestion,serialized) {
   const backup=JSON.stringify(await run(tx=>tx.capture()));
   check(!backup.includes("secret"),"credentials");
   const frame=document.createElement("iframe");
-  document.body.append(frame);
+  // about:blank shares storage but location.origin is "null", which would
+  // correctly fail the private-backup origin guard across these two clients.
+  frame.src="/peer";
+  await new Promise(resolve=>{frame.onload=resolve; document.body.append(frame);});
   const peer=frame.contentWindow;
   const other=await peer.Function("return import('/learning-data.js')")();
   const tabB=other.createLearningData(peer.localStorage,peer.navigator.locks);
@@ -197,6 +200,16 @@ async function browserRun(makeQuestion,serialized) {
   await run(tx=>rollbackSenseMigration(tx,first.backupId));
   check(!(await ensure()).changed && !(await run(tx=>tx.read())).catalog,"automatic rollback reversal");
   check((await historyRows()).length===10,"preserve after rollback");
+  const restore=()=>run(tx=>migrateSenses(tx,bank,source,{forceEnable:true}));
+  const original=await restore();
+  source.approved[0].importance=0.4;
+  const changed=await ensure();
+  await run(tx=>rollbackSenseMigration(tx,changed.backupId));
+  const paused=await ensure();
+  check(paused.paused && !paused.changed && paused.backupId==="" &&
+    paused.generation===original.generation,"peer rebuilt rolled-back catalog");
+  check((await run(tx=>tx.getMeta("head"))).autoMigrationPaused===true,"missing persistent pause");
+  check((await restore()).changed && !(await ensure()).paused,"manual re-enable");
   return backup;
 }
 
@@ -209,7 +222,10 @@ if (process.env.SENSE_BROWSER==="1") test("Chrome IDB transactions, stale guards
   const {once}=await import("node:events");
   let done,serialized=null;
   const server=createServer(async(req,res)=>{
-    if (req.url==="/") {
+    if (req.url==="/peer") {
+      res.setHeader("Content-Type","text/html");
+      res.end("<body></body>");
+    } else if (req.url==="/") {
       res.setHeader("Content-Type","text/html; charset=utf-8");
       res.end('<body><script type="module">('+browserRun.toString()+')('+question.toString()+','+
         JSON.stringify(serialized)+').then(body=>fetch("/ok",{method:"POST",body}),e=>fetch("/fail",{method:"POST",body:e.stack}))</script>');
@@ -268,4 +284,30 @@ test("reject remapped evidence, malformed private fields and missing identity ge
   assert.throws(()=>parseSenseBackup(JSON.stringify(invalid),tx.scope));
   meta.splice(meta.findIndex(r=>r.id[2]==="generation"),1);
   await assert.rejects(migrateSenses(tx,bank,source));
+});
+
+test("rollback pauses automatic migration across generations until explicit re-enable",async()=>{
+  for(const resumeOriginal of [false,true]){
+    const {tx,bank,source,meta}=mock();
+    const a=await migrateSenses(tx,bank,source);
+    const bSource=structuredClone(source);
+    bSource.approved[0].importance=0.4;
+    const b=await migrateSenses(tx,bank,bSource);
+    assert.equal(b.generation,2);
+    const rolled=await rollbackSenseMigration(tx,b.backupId);
+    const before=structuredClone(meta);
+    for(const src of [bSource,source,bSource]){
+      assert.deepEqual(await migrateSenses(tx,bank,src),{
+        generation:a.generation,epoch:rolled.epoch,backupId:"",changed:false,paused:true
+      });
+    }
+    assert.deepEqual(meta,before);
+    assert.equal(readProjection(await tx.capture()).catalog.words[0].senses[0].importance,0.8);
+    const chosen=resumeOriginal?source:bSource;
+    const resumed=await migrateSenses(tx,bank,chosen,{forceEnable:true});
+    assert.equal(resumed.changed,true);
+    assert.ok(resumed.generation>b.generation);
+    assert.deepEqual(await migrateSenses(tx,bank,chosen),{...resumed,changed:false});
+    assert.equal(readProjection(await tx.capture()).catalog.words[0].senses[0].importance,resumeOriginal?0.8:0.4);
+  }
 });

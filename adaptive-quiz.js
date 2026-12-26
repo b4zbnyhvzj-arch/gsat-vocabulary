@@ -113,8 +113,20 @@ function freeze(value) {
   return value;
 }
 
-export function createSenseFactory({bank,catalog,approvedPairs,strict}) {
-  const requireApproved = strict ?? Boolean(approvedPairs?.length);
+export function disambiguationMode({strict,approvedPairs}) {
+  return (strict ?? Boolean(approvedPairs?.length)) ? "strict" : "heuristic";
+}
+
+function liveSynonyms(word,source,synonyms) {
+  const row = source?.studyRows?.get(word.wordId);
+  const terms = [synonyms?.get(word.wordId),source?.synonyms?.get(word.wordId)];
+  if (typeof row?.[0]==="string" && key(row[0])===key(word.english)) terms.push(row[3]);
+  return terms.flatMap(t=>t instanceof Set ? [...t] : t ?? []);
+}
+
+export function createSenseFactory(ctx) {
+  const {bank,catalog,approvedPairs} = ctx;
+  const requireApproved = disambiguationMode(ctx)==="strict";
   const approved = requireApproved ? graph(approvedPairs) : null;
   const excluded = graph(bank.quizSettings?.excludedPairs);
   const ready = new Set(quizReadyWords(bank.words).map(w => w.id));
@@ -146,14 +158,19 @@ export function createSenseFactory({bank,catalog,approvedPairs,strict}) {
     if (!source) continue;
     const verbForms = source.verbForms ?? bank.quizSettings?.wordSettings?.[word.wordId]?.supplementalVerbForms;
     const full = {...word,verbForms};
+    const synonyms = catalog.synonyms?.[word.wordId];
+    const terms = [...(source.learning?.synonyms ?? []),...(Array.isArray(synonyms) ? synonyms : []),
+      ...liveSynonyms(word,ctx.source,ctx.synonyms)];
     for (const sense of word.senses) {
       const head = index(word.english,sense.pos,sense.meaningZh);
       head.senses.push(sense);
       for (const form of formsFor(full,sense.pos)) head.forms.add(form);
-      const synonyms = catalog.synonyms?.[word.wordId];
-      for (const term of [...(source.learning?.synonyms ?? []),...(Array.isArray(synonyms) ? synonyms : [])]) {
+      for (const term of terms) {
         const value = term?.word ?? term;
-        if (typeof value==="string" && value.trim()) head.forms.add(key(value));
+        if (typeof value!=="string") continue;
+        for (const token of value.normalize("NFKC").split(/[,;、\r\n]/)) {
+          if (token.trim() && token.trim()!=="無合適常用詞") head.forms.add(key(token));
+        }
       }
       for (const id of excluded.get(word.wordId) ?? []) head.blocked.add(id);
       if (word.kind === "word" && ready.has(word.wordId) && glosses(sense.meaningZh).length)
@@ -359,5 +376,5 @@ export function planAdaptive(ctx,scope) {
     counts.set(item.wordId,round+1);
   }
   const drawnWordIds = Object.fromEntries([...history].map(([id,seen])=>[id,[...seen]]));
-  return {questions,skipped,drawnWordIds,status:questions.length ? "active" : "empty"};
+  return {questions,skipped,drawnWordIds,disambiguationMode:disambiguationMode(ctx),status:questions.length ? "active" : "empty"};
 }

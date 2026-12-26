@@ -704,3 +704,19 @@ test("retired/pending senses are excluded and Sense Session v2 enforces retry bo
   assert.equal(sum3.firstAccuracy, 0);
   assert.equal(sum3.retests, 3);
 });
+
+test("legacy report hides correct-only buckets but retains unmatched errors with absent counts",()=>{
+  const {ctx,input}=makeFixture();
+  const right={...input.events[0],id:"right",wordId:"apple",isCorrect:true};
+  input.events=[right,input.events[0]];
+  input.legacy=[
+    {wordId:"apple",eventIds:["right"],missCount:0},
+    {wordId:"address",eventIds:["old"],missCount:0},
+    {wordId:"river",eventIds:[],missCount:1},
+    {wordId:"garden",eventIds:[],missCount:0}
+  ];
+  const report=analyzeSenses(input,{...ctx,states:new Map()},()=>true,makeSummarize);
+  assert.deepEqual(report.legacy.map(b=>b.wordId),["address","river"]);
+  assert.deepEqual(recommendSenses(report),[]);
+  assert.equal(input.legacy.length,4);
+});

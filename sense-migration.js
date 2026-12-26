@@ -181,12 +181,17 @@ const result = (head,changed) => ({generation:head.generation,epoch:head.epoch,b
 
 export async function migrateSenses(tx,bank,source,{forceEnable=false}={}) {
   const {revision,epoch,sequence,bankToken} = tx.guard;
-  check(bankToken==="null" || bankToken===JSON.stringify(bank));
   const get = async (kind,id)=>tx.getMeta ? tx.getMeta(kind,id) : find(await tx.metadata(),kind,id);
   const head = await get("head");
-  if (head?.enabled===false && forceEnable!==true) return result(head,false);
-  const migrationKey = [revision,2,bankToken==="null" ? JSON.stringify(bank) : bankToken,await digest(source)];
-  if (head?.enabled && same(head.migrationKey,migrationKey)) {
+  // A rollback may leave a valid older catalog enabled. Keep that projection
+  // visible until an explicit re-enable, even if the current source differs.
+  const paused = head && (head.autoMigrationPaused || head.rolledBack || !head.enabled);
+  if (paused && forceEnable!==true) return {...result(head,false),backupId:"",paused:true};
+  check(bankToken==="null" || bankToken===JSON.stringify(bank));
+  // Older catalogs ignored embedded approvals even when they were in the digest.
+  const policyVersion = source.content?.approved?.length ? 3 : 2;
+  const migrationKey = [revision,policyVersion,bankToken==="null" ? JSON.stringify(bank) : bankToken,await digest(source)];
+  if (!paused && head?.enabled && same(head.migrationKey,migrationKey)) {
     if (tx.hasMeta && head.sequence===sequence && !head.needsBinding) {
       check(await tx.hasMeta("generation",head.generation) && await tx.hasMeta("binding",head.generation));
       return result(head,false);
@@ -246,7 +251,7 @@ export async function rollbackSenseMigration(tx,backupId) {
     check(previous.bankToken===tx.guard.bankToken);
   }
   const next = {...(previous ?? {enabled:false,generation:0,disabledByRollback:true}),epoch:head.epoch+1,
-    needsBinding:true,sequence:tx.guard.sequence,bankToken:tx.guard.bankToken,rolledBack:backupId,backupId};
+    autoMigrationPaused:true,needsBinding:true,sequence:tx.guard.sequence,bankToken:tx.guard.bankToken,rolledBack:backupId,backupId};
   await tx.put([row(tx,"head","current",next)]);
   return result(next,true);
 }

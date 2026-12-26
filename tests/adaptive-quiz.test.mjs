@@ -243,3 +243,42 @@ test("draws rotate unseen words across reloads and exhaust before repeats",()=>{
   assert.deepEqual(second.drawnWordIds.u,[second.questions[3].wordId]);
   assert.equal(run({},99).questions.length,6);
 });
+
+test("taxi/cab, live N-column synonyms and strict all-pair evidence gate both probe and build",async()=>{
+  const {reconcileCatalog}=await import("../sense-model.js");
+  const {bank}=makeFixture();
+  bank.words=bank.words.slice(1,5);
+  bank.quizSettings.wordSettings={};
+  const make=(a,b)=>{
+    for(const [i,[english,gloss]] of [a,b,["tree","樹"],["desk","書桌"]].entries()){
+      Object.assign(bank.words[i],{english,chineseMeanings:[gloss]});
+    }
+    const catalog=reconcileCatalog(bank,{sourceKey:"local"});
+    return {bank,catalog,states:new Map(),now:0};
+  };
+  const check=(ctx,expected,mode)=>{
+    const id=ctx.catalog.words[0].senses[0].senseId;
+    const f=createSenseFactory(ctx);
+    for(const skill of ["zh-en","en-zh"]){
+      assert.equal(f.probe(id,skill),expected);
+      assert.equal(Boolean(f.build(id,skill,()=>0)),expected);
+    }
+    const plan=planAdaptive(ctx,{...scope,senseIds:[id]});
+    assert.equal(plan.questions.length,Number(expected));
+    assert.equal(plan.disambiguationMode,mode);
+  };
+  check(make(["taxi","計程車"],["cab","出租車"]),false,"heuristic");
+  const ctx=make(["zorble","甲"],["floob","乙"]);
+  check(ctx,true,"heuristic");
+  const ids=ctx.catalog.words.map(w=>w.senses[0].senseId);
+  const pairs=ids.flatMap((a,i)=>ids.slice(i+1).map(b=>[a,b]));
+  check({...ctx,strict:true},false,"strict");
+  check({...ctx,strict:true,approvedPairs:pairs.slice(0,-1)},false,"strict");
+  check({...ctx,strict:true,approvedPairs:pairs},true,"strict");
+  for(const sep of [",","，",";","；","、","\n"]){
+    const studyRows=new Map([[bank.words[1].id,["floob","","","other"+sep+" ＺＯＲＢＬＥ "] ]]);
+    check({...ctx,source:{studyRows}},false,"heuristic");
+    check({...ctx,source:{studyRows},strict:true,approvedPairs:pairs},false,"strict");
+  }
+  check({...ctx,synonyms:new Map([[bank.words[0].id,["floob"]]])},false,"heuristic");
+});

@@ -135,6 +135,13 @@ function replayHistory(input, senseWordId, now) {
   };
 }
 
+export function legacyMistakes(input) {
+  const wrong = new Map((input?.events ?? []).filter(e=>e.isCorrect===false).map(e=>[e.id,e.wordId]));
+  return (input?.legacy ?? [])
+    .filter(b=>b.missCount>0 || b.eventIds?.some(id=>wrong.get(id)===b.wordId))
+    .map(b=>({...b,eventIds:[...(b.eventIds ?? [])]}));
+}
+
 export function analyzeSenses(input, ctx, probe, summarize) {
   const catalog = input?.catalog ?? ctx?.catalog;
   const bank = ctx?.bank;
@@ -207,7 +214,7 @@ export function analyzeSenses(input, ctx, probe, summarize) {
     }
   }
 
-  const legacy = (input?.legacy ?? []).map(b => ({...b, eventIds: [...(b.eventIds ?? [])]}));
+  const legacy = legacyMistakes(input);
   const report = {items, cards, legacy, now};
   reportMeta.set(report, {
     textbooks,

@@ -69,8 +69,16 @@ function candidates(word, source) {
   return result;
 }
 
+function approvalRows(src) {
+  // An empty call-site override must not shadow the reviewed static manifest.
+  const embedded = src.content?.approved ?? [];
+  if (!src.approved?.length) return embedded;
+  if (!embedded.length || embedded===src.approved) return src.approved;
+  return [...src.approved,...embedded];
+}
+
 function approvals(src, c) {
-  return (src.approved ?? []).filter(a => a.wordId === c.wordId && a.pos === c.pos &&
+  return approvalRows(src).filter(a => a.wordId === c.wordId && a.pos === c.pos &&
     normalizeGloss(a.meaningZh) === normalizeGloss(c.meaningZh) && text(a.source));
 }
 
@@ -166,7 +174,7 @@ export function reconcileCatalog(bank,source,prior,newId=randomId) {
       const entry = explicit || ext || matches[0];
       const invalid = conflict || approved.length > 1 || matches.length > 1 ||
         approved.some(item=>(item.exampleIds ?? []).some(id=>
-          source.approved.some(other=>other!==item && other.wordId===wordId && other.exampleIds?.includes(id)))) ||
+          approvalRows(source).some(other=>other!==item && other.wordId===wordId && other.exampleIds?.includes(id)))) ||
         (a?.senseId && !explicit) || (entry && entry.wordId !== wordId) ||
         (c.externalId !== null && !text(c.externalId)) ||
         [ext,...matches].some(e=>e && e !== entry);
