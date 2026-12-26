@@ -43,7 +43,11 @@ export function nextSession(session, event) {
   const index = session.index + 1;
   if (!event.isCorrect && q.attempt < session.retries) {
     // Reuse exactly the initial options. Leave up to two intervening cards.
-    questions.splice(index + 2, 0, {...q, attempt: q.attempt + 1, id: randomId()});
+    let insert = Math.min(index + 2, questions.length);
+    if (session.mode === "daily") {
+      while (insert > index && questions[insert - 1].skill !== q.skill) insert--;
+    }
+    questions.splice(insert, 0, {...q, attempt: q.attempt + 1, id: randomId()});
   }
   const answers = [...session.answers, event];
   return {...session, index, questions, answers, status: index === questions.length ? "completed" : "active"};

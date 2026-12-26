@@ -67,7 +67,7 @@ async function exercise() {
   click("#home-review-action");
   await wait(()=>!$("#quiz-screen").hidden,"home start");
   const homeSession=await engine.resume();
-  check(homeSession.initial===1 && homeSession.questions[0].wordId==="w0","home selected non-mistake");
+  check(homeSession.initial===2 && homeSession.questions.every(q=>q.wordId==="w0") && homeSession.questions.map(q=>q.skill).join()==="zh-en,en-zh","home selected non-mistake");
   click("#end-review-quiz");
   await wait(()=>!$("#home-review-action").disabled && !$("#home-review-card").hidden && !$(".unit-row").closest("[hidden]"),"home return");
   click(".unit-row");
@@ -241,6 +241,19 @@ async function exercise() {
   await navigator.serviceWorker.ready;
   await fetch("/offline");
   await load();
+  await wait(()=>!$("#home-review-card").hidden,"offline daily");
+  click("#home-review-action");
+  await wait(()=>!$("#quiz-screen").hidden,"daily start");
+  const daily=await other.resume();
+  for(const [i,q] of daily.questions.entries()){
+    await wait(()=>$("#question-count").textContent===(i+1)+" / 2","daily direction "+i);
+    frame.contentDocument.querySelectorAll(".quiz-option")[q.options.findIndex(o=>o.isCorrect)].click();
+  }
+  await wait(()=>!$("#result-screen").hidden,"daily finish");
+  frame.contentWindow.scrollTo(0, 400);
+  click("#result-back");
+  await wait(()=>$("#home-review-card").hidden && !$(".unit-row").closest("[hidden]"),"daily cleared");
+  check(frame.contentWindow.scrollY === 0, "home returns at top");
   click("#review-tab");
   await wait(()=>!$("#start-review-quiz").disabled,"offline review");
   change("#review-mode","weak");

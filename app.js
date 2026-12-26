@@ -1,4 +1,4 @@
-import {masteryRatio} from "./mastery.js";
+import {masteryRatio, schoolDay, DAY} from "./mastery.js";
 import {openStudy, closeStudy} from "./study.js";
 import {production, defaultSheet} from "./environment.js";
 import {deviceStore, registerDevice, syncService} from "./device-sync.js";
@@ -356,6 +356,7 @@ const homeReviewError = document.querySelector("#home-review-error");
 
 let reminderState = {ready: false};
 let reminderDirty = true;
+let reminderRollover;
 let reminderInFlight = null;
 let reminderSeq = 0;
 let lastResultMistakeWordIds = [];
@@ -387,15 +388,15 @@ function renderHomeReviewCard() {
     homeReviewCard.hidden = true;
     return;
   }
-  homeReviewCard.hidden = false;
+  homeReviewCard.hidden = !reminderState.activeSession && !reminderState.incompatible && !reminderState.roundCount;
   homeReviewError.hidden = true;
   const {roundCount, activeSession, stats, incompatible} = reminderState;
   const mode = REVIEW_MODES[activeSession?.mode]?.label ?? "錯題智慧複習";
   homeReviewCard.className = "home-review-card " + (activeSession ? "is-active" : roundCount ? "is-ready" : "is-clear");
-  homeReviewLabel.textContent = activeSession ? "繼續練習" : "錯題智慧複習";
+  homeReviewLabel.textContent = activeSession ? "繼續練習" : "今日建議複習";
   homeReviewTitle.textContent = incompatible ? "請先結束舊版混合複習，已作答紀錄會保留" : activeSession
     ? `${mode} · 第 ${activeSession.index + 1} / ${activeSession.questions.length} 題`
-    : roundCount ? `建議練習 ${roundCount} 個單字 · 約 ${estimateReviewMinutes(roundCount)} 分鐘`
+    : roundCount ? `建議練習 ${roundCount} 個單字 · 先中選英，再英選中 · 約 ${estimateReviewMinutes(roundCount * 2)} 分鐘`
     : stats.empty ? "目前沒有錯題" : "目前沒有適合推薦的錯題";
   homeReviewMeta.hidden = stats.empty;
   homeReviewMeta.textContent = stats.empty ? "" :
@@ -480,6 +481,12 @@ function applyReviewReminder(report, saved) {
     activeSession: saved?.status === "active" ? saved : null,
   };
   reminderDirty = false;
+  clearTimeout(reminderRollover);
+  const midnight = (schoolDay(report.now) + 1) * DAY - 8 * 3600000;
+  reminderRollover = setTimeout(() => {
+    invalidateReviewReminder();
+    if (!home.hidden) void refreshReviewReminder();
+  }, Math.max(1, midnight - Date.now()));
   renderHomeReviewCard();
   updateUnitMasteryUI();
   return reminderState;
@@ -597,10 +604,11 @@ function showHome() {
   if (reviewTab.disabled || !confirmLeaveRound() || !confirmLeaveEditor()) return;
   if (activeBank) renderHome(activeBank.units, activeBank.words);
   showScreen(home);
+  window.scrollTo(0, 0);
   void refreshReviewReminder();
   const row = Array.from(document.querySelectorAll("#unit-groups .unit-row"))
     .find(button => button.dataset.unitId === selectedUnitId);
-  (row ?? unitsTab).focus({ preventScroll: true });
+  (row ?? document.querySelector("#home-summary") ?? unitsTab).focus({ preventScroll: true });
   selectedUnitId = null;
 }
 
@@ -1200,6 +1208,7 @@ function showResults(completed) {
 
   lastMix = completed.mixed;
   lastMixLimit = completed.mixLimit ?? null;
+  document.querySelector("#retry-quiz").hidden = completed.mode === "daily";
   lastResultWasReview = isReview;
   lastResultFromHome = Boolean(completed.fromHome);
   lastResultWasAdvanced = advanced;
@@ -1333,6 +1342,7 @@ async function storeChange(message, action) {
 }
 
 const REVIEW_MODES = {
+  daily: {label: "今日建議複習"},
   drill: {label: "本次錯題加強"},
   smart: { index: "0", label: "錯題智慧複習", cta: "開始錯題智慧複習", desc: "依掌握度安排練習，自動挑選需要加強的方向。" },
   weak: { index: "1", label: "弱點特訓", cta: "開始弱點特訓", desc: "集中強化近期錯誤率高、掌握度低與容易混淆的單字。" },
@@ -1980,7 +1990,7 @@ async function startHomeReview() {
       return;
     }
     const saved = await engine().start(activeBank, {
-      mode: "smart",
+      mode: "daily",
       fallback: reverseMode ? "en-zh" : "zh-en",
     });
     if (home.hidden || round) return;
