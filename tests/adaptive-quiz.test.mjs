@@ -1,0 +1,187 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {makeFixture} from "./sense-fixtures.mjs";
+import {ADAPTIVE_CONFIG,contextExample,createSenseFactory,planAdaptive} from "../adaptive-quiz.js";
+import {recordAnswer} from "../learning-record.js";
+
+const scope = {unitIds:["u"],random:()=>0};
+const rng = seed => () => (seed = (Math.imul(seed,1664525)+1013904223)>>>0)/2**32;
+const simple = ctx => ctx.catalog.words.slice(1,5).map(w=>w.senses[0]);
+function equal() {
+  const {ctx} = makeFixture();
+  const items = simple(ctx);
+  for (const [i,s] of items.entries()) {
+    Object.assign(ctx.states.get(s.senseId),{mastery:i,lastAt:null,history:[]});
+    s.examples = [{sentence:"Look at the "+s.wordId+".",exampleId:"eg-"+i,quizAllowed:true,translation:null}];
+  }
+  return {ctx,items,sample:{...scope,senseIds:items.map(s=>s.senseId),limit:1,random:rng(73)}};
+}
+
+test("10,000 equal candidates by level, fixed seed",()=>{
+  const {ctx,sample} = equal();
+  const counts = [0,0,0,0];
+  for (let i=0;i<10000;i++) {
+    const [q] = planAdaptive(ctx,sample).questions;
+    counts[ctx.states.get(q.senseId).mastery]++;
+  }
+  console.log("Lv0–3 counts",counts);
+  counts.forEach((n,i)=>assert.ok(Math.abs(n/100-ADAPTIVE_CONFIG.weights[i])<=2));
+});
+
+test("empty levels redistribute at exact weighted boundary, Lv2 prioritizes context",()=>{
+  const {ctx,items,sample} = equal();
+  sample.senseIds = [items[0].senseId,items[2].senseId];
+  const pick = r=>planAdaptive(ctx,{...sample,random:()=>r}).questions[0];
+  assert.equal(pick(.66).skill,"zh-en");
+  assert.equal(pick(.67).skill,"context-sense");
+  ctx.states.get(items[2].senseId).stage.contextHits = 1;
+  const draws = [.8,.1,.1];
+  assert.equal(planAdaptive(ctx,{...sample,random:()=>draws.shift() ?? 0}).questions[0].skill,"spelling");
+});
+
+test("within-level weights for latest and corrected misses, time, untested and importance",()=>{
+  const {ctx,items:[a,b],sample} = equal();
+  const first = ctx.states.get(a.senseId), second = ctx.states.get(b.senseId);
+  const ago = days=>new Date(ctx.now-days*86400000).toISOString();
+  Object.assign(second,{mastery:0,lastAt:ago(0)});
+  const wins = r=>planAdaptive(ctx,{...sample,senseIds:[a.senseId,b.senseId],random:()=>r}).questions[0].senseId===a.senseId;
+  assert.ok(wins(.66) && !wins(.67));
+  first.lastAt = ago(-1);
+  assert.ok(!wins(.5));
+  first.lastAt = ago(7);
+  assert.ok(wins(.59) && !wins(.61));
+  first.lastAt = ago(0);
+  first.unresolvedMistake = true;
+  assert.ok(wins(.66) && !wins(.67));
+  first.unresolvedMistake = false;
+  first.history = ["miss","correct"];
+  ctx.events = [{id:"miss",isCorrect:false,at:ago(6)}];
+  assert.ok(wins(.66));
+  ctx.events[0].at = ago(8);
+  assert.ok(!wins(.51));
+  a.importance = 1;
+  assert.ok(wins(.59) && !wins(.61));
+});
+
+test("scope intersection, gap, first cycle, exhaustion and skips",()=>{
+  const {ctx} = makeFixture();
+  for (const state of ctx.states.values()) state.mastery = 2;
+  const run = extra=>planAdaptive(ctx,{...scope,...extra});
+  assert.equal(run({}).questions.length,6);
+  assert.equal(run({limit:0}).status,"empty");
+  assert.equal(run({unitIds:["other"]}).status,"empty");
+  assert.equal(run({wordIds:["look up"]}).status,"empty");
+  const ids = simple(ctx).map(s=>s.senseId);
+  assert.equal(run({wordIds:["apple"],senseIds:ids.slice(1)}).status,"empty");
+  const qs = run({limit:100}).questions;
+  assert.equal(new Set(qs.map(q=>q.senseId)).size,8);
+  assert.equal(new Set(qs.slice(0,6).map(q=>q.wordId)).size,6);
+  assert.equal(qs[6].wordId,"address");
+  assert.ok(qs.every(q=>q.prompt.trim()));
+  ctx.approvedPairs = [];
+  for (const state of ctx.states.values()) state.mastery = 0;
+  const empty = run({limit:100});
+  assert.equal(empty.status,"empty");
+  assert.equal(empty.skipped.length,8);
+  assert.ok(empty.skipped.every(s=>s.reason));
+});
+
+test("UTF-16 range, authorized and unique word forms only",()=>{
+  const word = {wordId:"x",english:"address"};
+  const check = (sentence,quizAllowed=true)=>contextExample(word,{wordId:"x",pos:"v.",
+    examples:[{sentence,quizAllowed,exampleId:"x"}]});
+  for (const sentence of ["We address ___.","We address ____.","We address addresses.",
+    "She readdressed it.","They met.","We address","We address 中文."]) assert.equal(check(sentence),null);
+  assert.equal(check("We address it.",false),null);
+  for (const [english,form] of [["address","ADDRESSED"],["address","addresses"],["address","addressing"],
+    ["format","formatted"],["run","running"],["write","written"],["fit","fitted"],["play","played"]]) {
+    word.english = english;
+    const sentence = "📚 They "+form+" it.";
+    const {range} = check(sentence);
+    assert.equal(sentence.slice(...range),form);
+  }
+  word.english = "go";
+  assert.equal(check("They goed home."),null);
+  word.english = "beware";
+  assert.equal(check("They bewared it."),null);
+});
+
+test("snapshots are frozen, recordable and omit translations, ambiguous en-zh needs example",()=>{
+  const {ctx} = makeFixture();
+  const [home,issue,speech] = ctx.catalog.words[0].senses;
+  const {probe,build} = createSenseFactory(ctx);
+  assert.equal(probe(speech.senseId,"en-zh"),false);
+  assert.equal(build(issue.senseId,"en-zh").prompt,"We must address this issue.");
+  assert.throws(()=>ADAPTIVE_CONFIG.skills[0].push("other"));
+  for (const skill of ["context-sense","zh-en","en-zh","spelling"]) {
+    assert.ok(probe(home.senseId,skill));
+    const q = build(home.senseId,skill,rng(19));
+    assert.equal(q.id,q.rootId);
+    assert.ok(Object.isFrozen(q) && Object.isFrozen(q.options));
+    assert.doesNotMatch(JSON.stringify(q),/請在此/);
+    if (skill==="context-sense") {
+      assert.equal(q.prompt,"Write your address here.");
+      assert.equal(q.prompt.slice(...q.range),"address");
+      assert.throws(()=>q.range[0]++);
+    }
+    const spell = skill==="spelling";
+    assert.equal(new Set(q.options.map(o=>o.text)).size,spell?0:4);
+    if (!spell) {
+      assert.equal(q.options.filter(o=>o.wordId==="address").length,1);
+      assert.throws(()=>q.options[0].text="changed");
+      assert.throws(()=>q.options.reverse());
+    }
+    const event = recordAnswer(q,spell?q.english:q.options.findIndex(o=>o.isCorrect),{sessionId:"s",mode:"quiz"});
+    assert.ok(event.isCorrect);
+    assert.equal(event.evidence.senseId,home.senseId);
+  }
+});
+
+test("pairwise approval, exclusions, all senses, normalized glosses, synonyms and backtracking",()=>{
+  for (const conflict of ["approval","excluded","other sense","synonym","form"]) {
+    const {ctx} = makeFixture();
+    const [address,apple,river,bridge] = ctx.catalog.words;
+    const ids = [address,apple,river,bridge].map(w=>w.senses[0].senseId);
+    ctx.approvedPairs = ctx.approvedPairs.filter(pair=>pair.every(id=>ids.includes(id)));
+    if (conflict==="approval") ctx.approvedPairs.pop();
+    if (conflict==="excluded") ctx.bank.quizSettings.excludedPairs.push(["bridge","river"]);
+    if (conflict==="other sense") apple.senses[0].meaningZh = "其他；應 對";
+    if (conflict==="synonym") ctx.bank.words[1].learning = {synonyms:[{word:"ＲIVER"}]};
+    if (conflict==="form") river.english = "APPLES";
+    const {probe,build} = createSenseFactory(ctx);
+    assert.equal(probe(ids[0],"zh-en"),false,conflict);
+    assert.equal(build(ids[0],"zh-en"),null);
+  }
+  const {ctx} = makeFixture();
+  ctx.bank.quizSettings.excludedPairs = ["river","bridge","garden","pencil"].map(id=>["apple",id]);
+  const q = createSenseFactory(ctx).build(ctx.catalog.words[0].senses[0].senseId,"zh-en");
+  assert.ok(q.options.every(o=>o.wordId!=="apple"));
+});
+
+test("missing context fallback and spelling uniqueness across the whole bank",()=>{
+  const {ctx} = makeFixture();
+  const [apple,river] = simple(ctx);
+  const plan = mastery=>{
+    ctx.states.get(apple.senseId).mastery = mastery;
+    return planAdaptive(ctx,{...scope,wordIds:["apple"]}).questions[0].skill;
+  };
+  assert.equal(plan(1),"zh-en");
+  for (const level of [2,3]) assert.equal(plan(level),"spelling");
+  river.meaningZh = apple.meaningZh;
+  for (const level of [2,3]) assert.equal(plan(level),"zh-en");
+});
+
+test("a new cycle avoids both recent heads, then relaxes only as necessary",()=>{
+  const {ctx} = makeFixture();
+  const words = ctx.catalog.words.slice(1,4);
+  for (const word of words) {
+    const s = word.senses[0];
+    word.senses.push({...s,senseId:"s_"+s.senseId.slice(2).replace(/^0/,"f")});
+    for (const sense of word.senses) ctx.states.set(sense.senseId,{mastery:3});
+  }
+  const run = n=>planAdaptive(ctx,{...scope,wordIds:words.slice(0,n).map(w=>w.wordId),
+    limit:10,random:()=>.99}).questions.map(q=>q.wordId);
+  assert.deepEqual(run(3),["bridge","river","apple","bridge","river","apple"]);
+  assert.deepEqual(run(2),["river","apple","river","apple"]);
+  assert.deepEqual(run(1),["apple","apple"]);
+});
