@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {makeFixture} from "./sense-fixtures.mjs";
+import {makeFixture,makeRealFixture} from "./sense-fixtures.mjs";
 import {ADAPTIVE_CONFIG,contextExample,createSenseFactory,planAdaptive} from "../adaptive-quiz.js";
 import {recordAnswer} from "../learning-record.js";
 
@@ -107,11 +107,15 @@ test("UTF-16 range, authorized and unique word forms only",()=>{
   assert.equal(check("They bewared it."),null);
 });
 
-test("snapshots are frozen, recordable and omit translations, ambiguous en-zh needs example",()=>{
+test("snapshots are frozen, recordable and omit translations, ambiguous en-zh prefers an example",()=>{
   const {ctx} = makeFixture();
   const [home,issue,speech] = ctx.catalog.words[0].senses;
   const {probe,build} = createSenseFactory(ctx);
-  assert.equal(probe(speech.senseId,"en-zh"),false);
+  const bare = build(speech.senseId,"en-zh");
+  assert.equal(bare.prompt,"address v.");
+  assert.equal(bare.exampleId,null);
+  assert.equal(bare.options.filter(o=>o.wordId==="address").length,1);
+  assert.equal(probe(speech.senseId,"context-sense"),false);
   assert.equal(build(issue.senseId,"en-zh").prompt,"We must address this issue.");
   assert.throws(()=>ADAPTIVE_CONFIG.skills[0].push("other"));
   for (const skill of ["context-sense","zh-en","en-zh","spelling"]) {
@@ -281,4 +285,84 @@ test("taxi/cab, live N-column synonyms and strict all-pair evidence gate both pr
     check({...ctx,source:{studyRows},strict:true,approvedPairs:pairs},false,"strict");
   }
   check({...ctx,synonyms:new Map([[bank.words[0].id,["floob"]]])},false,"heuristic");
+});
+
+test("every sense of the five real words is testable, in both daily directions",async()=>{
+  const {reconcileCatalog}=await import("../sense-model.js");
+  const {bank,source}=makeRealFixture();
+  const catalog=reconcileCatalog(bank,source,null);
+  const ctx={bank,catalog,states:new Map(),now:0,source};
+  const {build}=createSenseFactory(ctx);
+  for (const word of catalog.words.slice(0,5)) for (const sense of word.senses) {
+    for (const skill of ["zh-en","en-zh"]) {
+      const q=build(sense.senseId,skill,rng(5));
+      assert.ok(q,word.english+" "+sense.pos+" "+skill);
+      assert.equal(new Set(q.options.map(o=>o.text)).size,4);
+      assert.deepEqual(q.options.filter(o=>o.wordId===word.wordId).map(o=>o.isCorrect),[true]);
+      if (skill==="zh-en") {
+        assert.ok(q.options.every(o=>!o.text.includes("/")));
+        assert.ok(q.options.some(o=>o.isCorrect && o.text===word.english));
+      }
+    }
+  }
+  const run=(level,extra)=>{
+    ctx.states=new Map(catalog.words.flatMap(w=>w.senses.map(s=>[s.senseId,{mastery:level,history:[]}])));
+    return planAdaptive(ctx,{unitIds:["u"],random:rng(3),...extra});
+  };
+  const fresh=run(0,{limit:100});
+  assert.deepEqual(fresh.skipped,[]);
+  assert.equal(fresh.questions.length,19);
+  assert.ok(fresh.questions.every(q=>q.skill==="zh-en"));
+  assert.deepEqual(new Set(run(1,{limit:100}).questions.map(q=>q.skill)),new Set(["zh-en","en-zh"]));
+});
+
+test("base-form fallback keeps same-part distractors first and leaves known triples intact",async()=>{
+  const {reconcileCatalog}=await import("../sense-model.js");
+  const {bank,source}=makeRealFixture();
+  const verb=(id,meaning)=>({...bank.words.at(-1),id,english:id,unitId:"other",partOfSpeech:"v.",
+    chineseMeanings:[meaning],verbForms:{base:id,past:id+"ed",pastParticiple:id+"ed"}});
+  bank.units.push({id:"other",name:"Other"});
+  bank.words.push(verb("walk","走路"),verb("jump","跳躍"),verb("open","打開"));
+  const build=()=>{
+    const catalog=reconcileCatalog(bank,source,null);
+    const f=createSenseFactory({bank,catalog});
+    return (id,pos)=>f.build(catalog.words.find(w=>w.wordId===id).senses.find(s=>s.pos===pos).senseId,"zh-en",rng(1));
+  };
+  let make=build();
+  const plot=make("scheme","v.").options;
+  assert.ok(plot.every(o=>["scheme","walk","jump","open","ornament"].includes(o.text)));
+  // Only three verbs have triples, so even those fall back rather than disappear.
+  assert.ok(make("walk","v.").options.every(o=>!o.text.includes("/")));
+  bank.words.push(verb("cook","烹飪"));
+  make=build();
+  assert.ok(make("walk","v.").options.every(o=>o.text.split(" / ").length===3));
+});
+
+test("insights use the first matching reason, mix counts every question once",()=>{
+  const {ctx}=makeFixture();
+  const senses=ctx.catalog.words.slice(0,6).flatMap(w=>w.senses);
+  const ago=days=>new Date(ctx.now-days*86400000).toISOString();
+  const cases=[
+    [{mastery:3,lastAt:ago(6),unresolvedMistake:true},"recent-mistake"],
+    [{mastery:0,lastAt:null,history:[]},"new"],
+    [{mastery:3,lastAt:ago(40)},"check"],
+    [{mastery:2,lastAt:ago(15)},"stale"],
+    [{mastery:2,lastAt:ago(14)},"consolidate"],
+    [{mastery:1,lastAt:ago(1)},"strengthen"],
+    [{mastery:0,lastAt:ago(8),unresolvedMistake:true},"strengthen"],
+    [{mastery:0,lastAt:null,history:[]},"new"]
+  ];
+  senses.forEach((s,i)=>ctx.states.set(s.senseId,{history:["h"],unresolvedMistake:false,...cases[i][0]}));
+  const plan=planAdaptive(ctx,{...scope,limit:100,random:rng(9)});
+  assert.equal(plan.questions.length,8);
+  assert.equal(Object.keys(plan.insights).length,8);
+  for (const q of plan.questions) {
+    const i=senses.findIndex(s=>s.senseId===q.senseId);
+    assert.deepEqual(plan.insights[q.id],{level:cases[i][0].mastery,reason:cases[i][1],
+      senseIndex:i<3?i+1:1,senseTotal:i<3?3:1});
+    assert.ok(!Object.hasOwn(q,"insight"));
+  }
+  assert.deepEqual(plan.mix,{new:2,strengthen:2,consolidate:2,check:2});
+  const empty=planAdaptive(ctx,{...scope,limit:0});
+  assert.deepEqual([empty.insights,empty.mix],[{},{new:0,strengthen:0,consolidate:0,check:0}]);
 });

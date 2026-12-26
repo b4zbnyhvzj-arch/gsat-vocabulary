@@ -1,20 +1,24 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {makeFixture} from "./sense-fixtures.mjs";
+import {makeFixture,makeRealFixture,makeV017Catalog} from "./sense-fixtures.mjs";
 import {BANK_STORAGE_KEY} from "../bank.js";
 import {STORAGE_KEY, createStudyStorage} from "../storage.js";
 import {RESTORE_REVISION} from "../learning-data.js";
 import {exportRow, senseSkillKey} from "../learning-record.js";
 import {migrateSenses, readProjection, rollbackSenseMigration, parseSenseBackup} from "../sense-migration.js";
-import {reviewEngine,senseReviewEngine} from "../review.js";
+import {reviewEngine,senseReviewEngine,senseView,adaptiveSummary} from "../review.js";
 import {writeSyncStorageAtomically} from "../sheets.js";
 
-function createMockSenseData() {
+function addressFixture() {
   const {bank, source} = makeFixture();
   // Add a second noun sense on "address" so multi-sense card aggregation is testable with noun distractors.
   const addr = bank.words.find(w => w.id === "address");
   addr.chineseMeanings = [...addr.chineseMeanings, "演說"];
   addr.senses = [...(addr.senses ?? []), {partOfSpeech: "n.", meaning: "演說"}];
+  return {bank, source};
+}
+
+function createMockSenseData({bank, source} = addressFixture()) {
   const scope = {environment: "DEV", sourceKey: "fixture", origin: "local"};
   const meta = [];
   const rows = [];
@@ -408,4 +412,123 @@ test("writeSyncStorageAtomically rolls back cleanly at every failure point inclu
   assert.equal(caught.rollbackErrors?.length, 1);
   assert.equal(caught.rollbackErrors[0].key, "k1");
   assert.equal(baseStore.getItem("k0"), "old0");
+});
+
+const progress = i => ({id: "p" + i, unitId: "u", totalQuestions: 0, correctCount: 0});
+const respond = (q, ok) => q.skill === "spelling" ? (ok ? q.english : "wrong") : q.options.findIndex(o => o.isCorrect === ok);
+
+test("a v0.17.0 device upgrades once: merged answers stay as unassigned history and children start at Lv0", async () => {
+  const {bank, source, data, meta, rows, scope} = createMockSenseData(makeRealFixture());
+  const old = makeV017Catalog(bank, source);
+  const engine = senseReviewEngine(data, null);
+  const migrate = () => data.withSense(null, tx => migrateSenses(tx, bank, source));
+  const row = (kind, id, value) => ({id: ["sense-v1", "", kind, String(id)], value});
+  await data.withSense(null, tx => tx.put([row("generation", 1, old), row("binding", 1, []),
+    row("head", "current", {enabled: true, generation: 1, epoch: 1, sequence: 0, bankToken: tx.guard.bankToken,
+      backupId: "x", migrationKey: [null, 2, tx.guard.bankToken, "digest"]})]));
+  const parent = old.words.find(w => w.wordId === "entry").senses[0].senseId;
+  const kept = old.words.find(w => w.wordId === "scheme").senses[1].senseId;
+  const answer = async (senseId, ok, i) => {
+    const {questions: [q]} = await engine.plan(bank, {unitIds: ["u"], senseIds: [senseId], limit: 1, random: () => 0});
+    await engine.quiz(q, respond(q, ok), {sessionId: "s" + i, mode: "quiz"}, progress(i));
+  };
+  await answer(parent, true, 1);
+  await answer(parent, true, 2);
+  await answer(parent, false, 3);
+  await answer(kept, false, 4);
+  assert.equal((await engine.snapshot()).states.get(parent).mastery, 1);
+  const saved = structuredClone(rows);
+
+  const upgrade = await migrate();
+  assert.equal(upgrade.changed, true);
+  assert.equal(upgrade.generation, 2);
+  assert.deepEqual(await migrate(), {...upgrade, changed: false});
+  assert.deepEqual(rows, saved);
+  const {catalog, states, legacy} = await engine.snapshot();
+  assert.equal(catalog.conflicts.length, 0);
+  assert.deepEqual(legacy.map(l => [l.wordId, l.missCount, l.eventIds.length]), [["entry", 1, 3]]);
+  const children = catalog.words.find(w => w.wordId === "entry").senses;
+  assert.equal(children.length, 3);
+  assert.ok(children.every(s => states.get(s.senseId).history.length === 0));
+  assert.equal(states.has(parent), false);
+  assert.equal(states.get(kept).wrongCount, 1);
+  const report = await engine.query(bank);
+  assert.deepEqual(report.items.map(i => i.sense.senseId), [kept]);
+  assert.deepEqual(report.legacy.map(l => l.wordId), ["entry"]);
+
+  // A same-part sense stays eligible for the two-way daily review.
+  await answer(children[1].senseId, false, 5);
+  const daily = await engine.start(bank, {mode: "daily", now: Date.now() + 3 * 86400000});
+  assert.deepEqual(daily.questions.filter(q => q.senseId === children[1].senseId).map(q => q.skill), ["zh-en", "en-zh"]);
+  await engine.abandon(daily.id);
+
+  const backup = await data.withSense(null, tx => tx.capture());
+  const restored = readProjection(parseSenseBackup(JSON.stringify(backup), scope));
+  assert.deepEqual(restored.legacy.map(l => l.wordId), ["entry"]);
+  await data.withSense(null, tx => rollbackSenseMigration(tx, upgrade.backupId));
+  const before = await engine.snapshot();
+  assert.deepEqual(before.catalog.words, old.words);
+  assert.equal(before.states.get(parent).wrongCount, 1);
+  await data.withSense(null, tx => migrateSenses(tx, bank, source, {forceEnable: true}));
+  assert.deepEqual((await engine.snapshot()).catalog.words, catalog.words);
+});
+
+test("a sense without sentences reaches Lv3 by spelling and keeps it after a sentence is added", async () => {
+  const {bank, source, data} = createMockSenseData(makeRealFixture());
+  const engine = senseReviewEngine(data, null);
+  const migrate = () => data.withSense(null, tx => migrateSenses(tx, bank, source));
+  await migrate();
+  const word = (await engine.snapshot()).catalog.words.find(w => w.wordId === "apple");
+  const id = word.senses[0].senseId;
+  const first = await engine.plan(bank, {unitIds: ["u"], senseIds: [id], random: () => 0});
+  assert.deepEqual(first.insights[first.questions[0].id], {level: 0, reason: "new", senseIndex: 1, senseTotal: 1});
+  assert.deepEqual(first.mix, {new: 1, strengthen: 0, consolidate: 0, check: 0});
+  const events = [], levels = [];
+  for (let i = 0; i < 8; i++) {
+    const now = Date.UTC(2026, 0, i + 1);
+    const {questions: [q]} = await engine.plan(bank, {unitIds: ["u"], senseIds: [id], limit: 1, now, random: () => .5});
+    events.push((await engine.quiz(q, respond(q, true), {sessionId: "r" + i, mode: "quiz", now}, progress(i))).event);
+    levels.push((await engine.snapshot()).states.get(id).mastery);
+  }
+  assert.deepEqual(levels, [0, 1, 1, 1, 2, 2, 2, 3]);
+  assert.ok(events.slice(2, 5).some(e => e.skill === "en-zh"));
+  const summary = await engine.adaptiveSummary(first.beforeStates, events);
+  assert.deepEqual(summary, {up: [{wordId: "apple", senseId: id, from: 0, to: 3}], down: [], same: []});
+  assert.deepEqual(adaptiveSummary(first.beforeStates, (await engine.snapshot()).states, events), summary);
+  assert.equal(senseView(word, (await engine.snapshot()).states).mastered, 1);
+
+  source.content = {entries: {apple: {examples: {one: {sentence: "Eat an apple.", quizAllowed: true}}}}};
+  assert.equal((await migrate()).changed, true);
+  assert.equal((await engine.snapshot()).states.get(id).mastery, 3);
+  // After a miss, the sentence now exists, so Lv3 needs context again.
+  const now = Date.UTC(2026, 1, 1);
+  const [q] = (await engine.plan(bank, {unitIds: ["u"], senseIds: [id], now, random: () => 0})).questions;
+  await engine.quiz(q, respond(q, false), {sessionId: "miss", mode: "quiz", now}, progress(9));
+  assert.equal((await engine.snapshot()).states.get(id).mastery, 2);
+  assert.equal((await engine.plan(bank, {unitIds: ["u"], senseIds: [id], now, random: () => 0})).questions[0].skill, "context-sense");
+});
+
+test("a paused v0.17.0 catalog never promotes by spelling only to demote after re-enabling", async () => {
+  for (const quizAllowed of [true, false]) {
+    const {bank, source, data, meta} = createMockSenseData();
+    const engine = senseReviewEngine(data, null);
+    const migrate = options => data.withSense(null, tx => migrateSenses(tx, bank, source, options));
+    if (!quizAllowed) { source.approved = []; source.content = {}; }
+    await migrate();
+    for (const entry of meta.find(r => r.id[2] === "generation").value.map.entries) delete entry.contextGenerations;
+    meta.find(r => r.id[2] === "head").value.autoMigrationPaused = true;
+    const sense = (await engine.snapshot()).catalog.words[0].senses[1];
+    assert.equal(sense.examples.some(e => e.quizAllowed), quizAllowed);
+    const level = async () => (await engine.snapshot()).states.get(sense.senseId).mastery;
+    const {questions: [template]} = await engine.plan(bank, {unitIds: ["u"], senseIds: [sense.senseId], limit: 1, random: () => 0});
+    for (let i = 0; i < 8; i++) {
+      const skill = i === 6 ? "spelling" : "zh-en";
+      const q = {...template, id: "old" + i, rootId: "old" + i, skill, ...(skill === "spelling" ? {options: []} : {})};
+      await engine.quiz(q, respond(q, true), {sessionId: "o" + i, mode: "quiz", now: Date.UTC(2026, 0, i + 1)}, progress(i));
+    }
+    assert.equal(await level(), 2);
+    assert.equal((await migrate()).paused, true);
+    assert.equal((await migrate({forceEnable: true})).changed, true);
+    assert.equal(await level(), quizAllowed ? 2 : 3);
+  }
 });
