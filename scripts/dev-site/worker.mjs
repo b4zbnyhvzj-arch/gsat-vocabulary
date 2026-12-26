@@ -2,7 +2,7 @@
 const repo = "b4zbnyhvzj-arch/gsat-vocabulary";
 const types = {js:"text/javascript",html:"text/html",css:"text/css",json:"application/json",
   webmanifest:"application/manifest+json",png:"image/png",wav:"audio/wav"};
-let until = 0, current, pending;
+let until = 0, current;
 async function gitHead() {
   // Read Git's public reference advertisement without a REST API quota.
   const response = await fetch("https://github.com/" + repo + ".git/info/refs?service=git-upload-pack",
@@ -24,19 +24,22 @@ async function restHead() {
 let connected = false;
 async function head() {
   if (Date.now() < until) return current;
-  if (!pending) pending = (async () => {
-    try {
-      current = await gitHead().catch(restHead);
+  // Worker I/O belongs to one request. Never share an in-flight promise.
+  try {
+    const sha = await gitHead().catch(restHead);
+    if (Date.now() >= until || !connected) {
+      current = sha;
       connected = true;
       until = Date.now() + 90000;
-    } catch (error) {
+    }
+  } catch (error) {
+    if (Date.now() >= until) {
       connected = false;
-      console.warn("DEV ref unavailable", error.message);
       until = Date.now() + 30000;
-    } finally { pending = null; }
-    return current;
-  })();
-  return pending;
+    }
+    console.warn("DEV ref unavailable", error.message);
+  }
+  return current;
 }
 
 export default {

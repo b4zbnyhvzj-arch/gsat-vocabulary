@@ -54,3 +54,22 @@ test("DEV retries transient update failures only within budget and leaves other 
   await assert.rejects(retry(fail),/500/);
   assert.equal(calls,6);
 });
+
+test("DEV version lookup survives an abandoned request and caches only completed results", async () => {
+  const src = readFileSync(new URL("../scripts/dev-site/worker.mjs",import.meta.url),"utf8");
+  const sha = "a".repeat(40);
+  let calls = 0;
+  const worker = runInNewContext(src.replace("export default", "worker ="), {
+    files:{}, URL, Response, AbortSignal, fetch: async () => {
+      if (++calls === 1) return new Promise(()=>{});
+      return new Response("0040"+sha+" refs/heads/develop\n");
+    }
+  });
+  const get = () => worker.fetch(new Request("https://example.org/dev-version.json"));
+  void get();
+  const second = get();
+  assert.equal(calls,2);
+  assert.equal((await (await second).json()).commit,sha);
+  assert.equal((await (await get()).json()).commit,sha);
+  assert.equal(calls,2);
+});
