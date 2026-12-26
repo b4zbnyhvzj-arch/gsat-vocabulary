@@ -9,7 +9,7 @@ import {contrast} from "./confusion.js";
 import {randomId as newRoundId} from "./learning-record.js";
 import {pendingCount, pending as pendingEvents, markSent, historyRows} from "./attempts.js";
 import {isBaseOnlyVerb} from "./verb-lexicon.js";
-import {ADVANCED_QUESTION_TYPE, createAdvancedQuiz, createMixedQuiz, createQuiz} from "./quiz.js";
+import {ADVANCED_QUESTION_TYPE, createAdvancedQuiz, createMixedQuiz, createQuiz, drawQuestions} from "./quiz.js";
 import {planOfficialImport} from "./official-bank.js";
 import {APP_VERSION, RESTORE_JOURNAL, RESTORE_REVISION, createLearningData, makeLearningBackup, parseLearningBackup} from "./learning-data.js";
 import {
@@ -107,6 +107,12 @@ const mixError = document.querySelector("#mix-error");
 const mixLimitRow = document.querySelector("#mix-limit-row");
 const mixLimit = document.querySelector("#mix-limit");
 const mixLimitCustom = document.querySelector("#mix-limit-custom");
+const unitLimit = document.querySelector("#unit-limit");
+const unitCustom = document.querySelector("#unit-limit-custom");
+unitLimit.addEventListener("change", () => {
+  unitCustom.hidden = unitLimit.value !== "custom";
+  if (!unitCustom.hidden) unitCustom.focus();
+});
 const MIX_LIMIT_PRESETS = [10, 20, 30, 50, 100];
 
 // State
@@ -611,6 +617,7 @@ function showUnitDetail() {
   detailProgress.hidden = [...detailProgress.children].every(child => child.hidden);
   if (words.length > 0 && (reminderDirty || !unitMastery.has(unitId))) void refreshReviewReminder();
 
+  syncMixLimitOptions(ready, unitLimit, unitCustom);
   startQuizButton.disabled = Boolean(message);
   quizError.hidden = !message;
   quizError.textContent = message;
@@ -717,18 +724,29 @@ function confirmLeaveRound() {
 
 const engine = () => reviewEngine(learning(), revision);
 
-async function startQuiz(advanced = false) {
+async function startQuiz(advanced = false, retryLimit) {
   const unitId = selectedUnitId;
   if (unitId === null || round) return;
+  let examples;
   try {
-    const examples = advanced ? await loadData("./data/advanced-examples.json").catch(() => null) : undefined;
+    examples = advanced ? await loadData("./data/advanced-examples.json").catch(() => null) : undefined;
     const latest = await learning().bankSnapshot(activeBank);
     if (round || selectedUnitId !== unitId || (detail.hidden && resultScreen.hidden)) return;
     requireRevision(latest.token[1]);
     applyBank(latest.bank);
-    launchQuiz(unitId, advanced, examples);
   } catch (error) {
     showRecovery(error.message);
+    return;
+  }
+  try {
+    const total = quizReadyWords(selectedUnitWords()).length;
+    const limit = advanced ? null : retryLimit === undefined
+      ? readMixLimit(total, {strict: true}, unitLimit, unitCustom) : retryLimit;
+    await launchQuiz(unitId, advanced, examples, null, limit);
+  } catch (error) {
+    if (detail.hidden) showUnitDetail();
+    quizError.hidden = false;
+    quizError.textContent = error.message;
   }
 }
 
@@ -767,69 +785,69 @@ for (const radio of directions) {
   });
 }
 
-function readMixLimit(total, { strict = false } = {}) {
-  const mode = mixLimit.value;
+function readMixLimit(total, { strict = false } = {}, select = mixLimit, custom = mixLimitCustom) {
+  const mode = select.value;
   if (mode === "all") return null;
   if (mode === "custom") {
-    const raw = mixLimitCustom.value.trim();
+    const raw = custom.value.trim();
     const parsed = /^\d+$/.test(raw) ? Number(raw) : NaN;
-    if (!Number.isInteger(parsed) || parsed < 1 || parsed > total) {
-      if (strict) throw Error(`請輸入 1 到 ${total} 之間的抽題數。`);
+    if (!Number.isSafeInteger(parsed) || parsed < 1) {
+      if (strict) throw Error(`請輸入正整數題數。`);
       return null;
     }
-    return parsed >= total ? null : parsed;
+    return parsed;
   }
   const preset = Number(mode);
   return Number.isInteger(preset) && preset >= 1 && preset < total ? preset : null;
 }
 
-function syncMixLimitOptions(total) {
-  const previous = mixLimit.value || "all";
+function syncMixLimitOptions(total, select = mixLimit, custom = mixLimitCustom) {
+  const previous = select.value || "all";
   const presets = MIX_LIMIT_PRESETS.filter(n => n < total);
-  mixLimit.replaceChildren();
+  select.replaceChildren();
 
   const allOption = document.createElement("option");
   allOption.value = "all";
   allOption.textContent = `全部（${numberFormat.format(total)} 題）`;
-  mixLimit.append(allOption);
+  select.append(allOption);
 
   for (const n of presets) {
     const option = document.createElement("option");
     option.value = String(n);
     option.textContent = `${numberFormat.format(n)} 題`;
-    mixLimit.append(option);
+    select.append(option);
   }
 
   const customOption = document.createElement("option");
   customOption.value = "custom";
   customOption.textContent = "自訂";
-  mixLimit.append(customOption);
+  select.append(customOption);
 
   if (previous === "custom") {
-    mixLimit.value = "custom";
+    select.value = "custom";
   } else if (previous !== "all" && presets.includes(Number(previous))) {
-    mixLimit.value = previous;
+    select.value = previous;
   } else {
-    mixLimit.value = "all";
+    select.value = "all";
   }
 
-  const isCustom = mixLimit.value === "custom";
-  mixLimitCustom.hidden = !isCustom;
-  mixLimitCustom.max = String(Math.max(1, total));
-  mixLimitCustom.placeholder = `1–${total}`;
+  const isCustom = select.value === "custom";
+  custom.hidden = !isCustom;
+
+  custom.placeholder = `1–${total}`;
 }
 
 function updateMix() {
   const boxes = [...home.querySelectorAll(".mix-check:not(:disabled)")];
   const chosen = boxes.filter(box => box.checked);
   const count = chosen.reduce((n, box) => n + Number(box.dataset.count), 0);
-  mixToggle.hidden = boxes.length < 2;
+  mixToggle.hidden = boxes.length < 1;
   document.querySelector("#mix-count").textContent = chosen.length
     ? `已選 ${chosen.length} 單元 · ${count} 題`
     : "勾選要測驗的單元";
-  mixLimitRow.hidden = chosen.length < 2;
-  if (chosen.length >= 2) syncMixLimitOptions(count);
-  const activeLimit = chosen.length >= 2 ? readMixLimit(count) : null;
+  mixLimitRow.hidden = chosen.length < 1;
+  if (chosen.length >= 1) syncMixLimitOptions(count);
+  const activeLimit = chosen.length >= 1 ? readMixLimit(count) : null;
   mixStart.disabled = chosen.length === 0;
   mixStart.textContent = chosen.length > 1
     ? activeLimit ? `開始多單元測驗（隨機 ${numberFormat.format(activeLimit)} 題）` : "開始多單元測驗"
@@ -862,7 +880,7 @@ mixLimitCustom.addEventListener("input", () => updateMix());
 mixStart.addEventListener("click", () => {
   const ids = [...selectedUnits];
   let limit = null;
-  if (ids.length > 1) {
+  if (ids.length) {
     const total = [...home.querySelectorAll(".mix-check:checked")]
       .reduce((n, box) => n + Number(box.dataset.count), 0);
     try {
@@ -888,9 +906,9 @@ async function startMix(ids, limit = null) {
       const id = ids[0];
       if (!unitNames.has(id) || unitQuizErrors.has(id)) throw Error("單元已更新，請重新勾選。");
       selectedUnitId = id;
-      launchQuiz(id);
+      await launchQuiz(id, false, undefined, null, limit);
     } else {
-      launchQuiz(null, false, undefined, ids, limit);
+      await launchQuiz(null, false, undefined, ids, limit);
     }
   } catch (error) {
     if (home.hidden) showHome();
@@ -900,23 +918,28 @@ async function startMix(ids, limit = null) {
   }
 }
 
-function launchQuiz(unitId, advanced = false, examples, mixed = null, mixLimitValue = null) {
+async function launchQuiz(unitId, advanced, examples, mixed, limit) {
+  if (limit == null) return beginQuiz(unitId, advanced, examples, mixed, null);
+  const screen = [home, detail, resultScreen].find(el => !el.hidden);
+  const bank = activeBank;
+  await learning().writeStudy(revision, study => {
+    if (!screen || screen.hidden || bank !== activeBank || (screen === detail && selectedUnitId !== unitId)) return;
+    beginQuiz(unitId, advanced, examples, mixed, limit, study);
+  });
+}
+
+function beginQuiz(unitId, advanced, examples, mixed, mixLimitValue, study) {
   if (round) return;
 
   const reverse = !advanced && reverseMode;
 
   let questions;
-  let totalMixedCount = null;
   try {
     const words = quizReadyWords(activeBank.words);
     const { quizSettings } = activeBank;
     if (advanced && examples === null) throw new Error("無法讀取已發布例句，請連網更新後重試。");
-    if (mixed) {
-      const mixedSet = new Set(mixed);
-      totalMixedCount = words.filter(word => mixedSet.has(word.unitId)).length;
-    }
     questions = mixed
-      ? createMixedQuiz(words, mixed, { quizSettings, reverse, limit: mixLimitValue ?? undefined })
+      ? createMixedQuiz(words, mixed, { quizSettings, reverse })
       : advanced
         ? createAdvancedQuiz(words, unitId, { examples, quizSettings })
         : createQuiz(words, unitId, { quizSettings, reverse });
@@ -929,6 +952,10 @@ function launchQuiz(unitId, advanced = false, examples, mixed = null, mixLimitVa
     return;
   }
 
+  const totalCount = questions.length;
+  if (study) {
+    questions = study.updateDraws(history => drawQuestions(questions, unitId, mixLimitValue, history));
+  }
   const source = questionSource(activeBank);
   const seen = new Set();
   questions = questions.map(q => {
@@ -938,7 +965,7 @@ function launchQuiz(unitId, advanced = false, examples, mixed = null, mixLimitVa
   });
   round = {
     id: (advanced ? ADVANCED_QUESTION_TYPE + ":" : "") + newRoundId(),
-    unitId, isReview: false, advanced, mixed, mixLimit: mixed ? mixLimitValue : null, reverse, scores: new Map(),
+    unitId, isReview: false, advanced, mixed, mixLimit: mixLimitValue, reverse, scores: new Map(),
     questions, index: 0, correctCount: 0, mistakes: [], answer: null, timer: null,
   };
   document.querySelector("#quiz-title").textContent = mixed ? `${mixed.length} 單元混合測驗` : unitNames.get(unitId);
@@ -948,9 +975,9 @@ function launchQuiz(unitId, advanced = false, examples, mixed = null, mixLimitVa
     ? "進階學測型測驗"
     : reverse ? "英選中" : "中選英";
   const unitWords = activeBank.words.filter(word => word.unitId === unitId);
-  document.querySelector("#quiz-coverage").textContent = mixed
-    ? mixLimitValue != null && totalMixedCount != null && questions.length < totalMixedCount
-      ? `隨機抽取 ${questions.length} / ${totalMixedCount} 題`
+  document.querySelector("#quiz-coverage").textContent = mixed || study
+    ? mixLimitValue != null && questions.length < totalCount
+      ? `隨機抽取 ${questions.length} / ${totalCount} 題`
       : `共 ${questions.length} 題`
     : advanced
       ? `已發布例句 · 共 ${questions.length} 題`
@@ -3330,7 +3357,7 @@ startQuizButton.addEventListener("click", () => startQuiz());
 document.querySelector("#retry-quiz").addEventListener("click", () => {
   if (lastResultWasReview) startReviewQuiz();
   else if (lastMix) startMix(lastMix, lastMixLimit);
-  else startQuiz(lastResultWasAdvanced);
+  else startQuiz(lastResultWasAdvanced, lastMixLimit);
 });
 resultBack.addEventListener("click", () => {
   if (lastResultWasReview && !lastResultFromHome) showReview();

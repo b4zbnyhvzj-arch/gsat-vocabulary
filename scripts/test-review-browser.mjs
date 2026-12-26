@@ -278,6 +278,33 @@ async function exercise() {
   click("#start-review-quiz");
   await wait(()=>!$("#quiz-screen").hidden,"offline weak mode");
   check($("#quiz-title").textContent.includes("弱點特訓"),"weak title");
+  const prior=JSON.parse(localStorage[studyKey]);
+  for (const count of [3, 2]) {
+    await load();
+    if (count===3) {
+      click(".unit-row");
+      change("#unit-limit","custom");
+      $("#unit-limit-custom").value=String(count);
+      click("#start-quiz");
+    } else {
+      check(!$("#mix-toggle").hidden,"single-unit selection available");
+      click("#mix-toggle");
+      click("#mix-all");
+      check(!$("#mix-limit-row").hidden,"single-unit limit visible");
+      change("#mix-limit","custom");
+      $("#mix-limit-custom").value=String(count);
+      click("#mix-start");
+    }
+    await wait(()=>!$("#quiz-screen").hidden,"unit draw");
+    check($("#quiz-coverage").textContent.includes(count+" / 5"),"sample size");
+  }
+  const {draws,...records}=JSON.parse(localStorage[studyKey]);
+  check(draws[0].wordIds.length===5 && JSON.stringify(records)===JSON.stringify(prior),"reload unseen and preserve scores");
+  const backup=JSON.stringify(makeLearningBackup(bank,{...records,draws}));
+  await data.restore(JSON.stringify(makeLearningBackup(bank,records)),(await data.snapshot(bank)).token);
+  check(!(await data.snapshot(bank)).history.draws,"legacy restore clears draws");
+  await data.restore(backup,(await data.snapshot(bank)).token);
+  check((await data.snapshot(bank)).history.draws[0].wordIds.length===5,"restore draw history");
   return timings.join(",");
 }
 

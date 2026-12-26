@@ -172,6 +172,15 @@
               <label><input type="radio" name="unit-direction" value="zh" checked><span>中選英</span></label>
               <label><input type="radio" name="unit-direction" value="en"><span>英選中</span></label>
             </fieldset>
+            <div id="unit-limit-row" class="mix-limit-row">
+              <label for="unit-limit" class="mix-limit-label">隨機抽題</label>
+              <div class="mix-limit-controls">
+                <select id="unit-limit" aria-label="隨機抽題題數">
+                  <option value="all" selected>全部</option>
+                </select>
+                <input id="unit-limit-custom" type="number" min="1" inputmode="numeric" placeholder="題數" aria-label="自訂抽題數" hidden>
+              </div>
+            </div>
             <button id="start-quiz" type="button" class="btn btn-primary btn-lg">開始測驗</button>
             <p id="quiz-error" class="form-error" role="alert" hidden></p>
           </div>

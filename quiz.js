@@ -269,3 +269,31 @@ export function scoreAdvancedAnswer(question, position) {
   const correctPosition = question.options.findIndex(option => option.isCorrect);
   return { correctPosition, isCorrect: position === correctPosition };
 }
+
+// Input is already shuffled. Finish unseen words before crossing a cycle
+// boundary, without ever selecting a word twice in the same quiz.
+export function drawQuestions(questions, unitId, limit, history = []) {
+  if (!Number.isSafeInteger(limit) || limit < 1) throw Error("抽題數必須是正整數。");
+  const units = new Map(history.map(row => [row.unitId, new Set(row.wordIds)]));
+  const available = new Map();
+  for (const q of questions) {
+    const id = q.unitId ?? unitId;
+    if (!available.has(id)) available.set(id, new Set());
+    available.get(id).add(q.wordId);
+  }
+  for (const [id, ids] of available) {
+    units.set(id, new Set([...units.get(id) ?? []].filter(key => ids.has(key))));
+  }
+  const fresh = [], repeats = [];
+  for (const q of questions) {
+    (units.get(q.unitId ?? unitId).has(q.wordId) ? repeats : fresh).push(q);
+  }
+  const selected = fresh.concat(repeats).slice(0, limit);
+  for (const q of selected) {
+    const id = q.unitId ?? unitId;
+    const seen = units.get(id);
+    if (seen.size === available.get(id).size) seen.clear();
+    seen.add(q.wordId);
+  }
+  return {selected, history: Array.from(units, ([unitId, ids]) => ({unitId, wordIds: [...ids]}))};
+}

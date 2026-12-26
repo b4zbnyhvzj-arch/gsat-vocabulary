@@ -30,6 +30,12 @@ function isMistake(entry) {
     isTimestamp(entry.lastMissedAt) && typeof entry.familiar === "boolean";
 }
 
+function isDraw(entry) {
+  return hasFields(entry, ["unitId", "wordIds"]) && isId(entry.unitId) &&
+    Array.isArray(entry.wordIds) && entry.wordIds.every(isId) &&
+    new Set(entry.wordIds).size === entry.wordIds.length;
+}
+
 function isQuizResult(entry) {
   return hasFields(entry, resultFields) && isId(entry.id) && isId(entry.unitId) &&
     isTimestamp(entry.completedAt) && validCounts(entry.totalQuestions, entry.correctCount) &&
@@ -67,7 +73,9 @@ export function createStudyStorage(storage) {
     } catch (cause) {
       throw new Error("本機儲存資料已損毀，無法解析 JSON。", { cause });
     }
-    if (!hasFields(state, ["mistakes", "quizResults"]) ||
+    const legacy = hasFields(state, ["mistakes", "quizResults"]);
+    if ((!legacy && !(hasFields(state, ["mistakes", "quizResults", "draws"]) &&
+          hasValidRecords(state.draws, isDraw, "unitId"))) ||
         !hasValidRecords(state.mistakes, isMistake, "wordId") ||
         !hasValidRecords(state.quizResults, isQuizResult, "id")) {
       throw new Error("本機儲存資料已損毀，紀錄格式或 ID 不正確。");
@@ -185,5 +193,13 @@ export function createStudyStorage(storage) {
     return readState().quizResults;
   }
 
-  return { readState, recordMistake, getMistakes, markFamiliar, saveQuizProgress, saveQuizResults, saveQuizResult, getQuizResults };
+  function updateDraws(draw) {
+    const state = readState();
+    const {selected, history} = draw(state.draws);
+    if (!hasValidRecords(history, isDraw, "unitId")) throw Error("抽題紀錄格式不正確。");
+    writeState({...state, draws: history});
+    return selected;
+  }
+
+  return { readState, updateDraws, recordMistake, getMistakes, markFamiliar, saveQuizProgress, saveQuizResults, saveQuizResult, getQuizResults };
 }
