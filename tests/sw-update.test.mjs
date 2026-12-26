@@ -34,9 +34,10 @@ function makeRegistration(initial = {}) {
 test("first-time SW install without an active controller does not trigger update banner", () => {
   const createSwUpdateController = loadControllerFactory();
   const serviceWorker = Object.assign(new EventTarget(), { controller: null });
-  let readyCalls = 0;
+  let installingCalls = 0, readyCalls = 0;
   const ctrl = createSwUpdateController({
     serviceWorker,
+    onInstalling: () => installingCalls++,
     onReady: () => readyCalls++,
     onClear: () => {},
     onApplying: () => {},
@@ -49,7 +50,49 @@ test("first-time SW install without an active controller does not trigger update
   installing.state = "installed";
   reg.waiting = installing;
   installing.dispatchEvent(new Event("statechange"));
+  assert.equal(installingCalls, 0);
   assert.equal(readyCalls, 0);
+});
+
+test("updatefound immediately notifies installing, clears on redundant, and promotes to ready on installed", () => {
+  const createSwUpdateController = loadControllerFactory();
+  const serviceWorker = Object.assign(new EventTarget(), { controller: {} });
+  let installingCalls = 0, readyCalls = 0, clearCalls = 0;
+  const ctrl = createSwUpdateController({
+    serviceWorker,
+    onInstalling: () => installingCalls++,
+    onReady: () => readyCalls++,
+    onClear: () => clearCalls++,
+    onApplying: () => {},
+    onError: () => {},
+    reload: () => {},
+  });
+
+  const reg = makeRegistration();
+  ctrl.watchRegistration(reg);
+
+  // Failed install notifies immediately on updatefound, then clears on redundant
+  const failed = makeWorker("installing");
+  reg.installing = failed;
+  reg.dispatchEvent(new Event("updatefound"));
+  assert.equal(installingCalls, 1);
+  assert.equal(readyCalls, 0);
+  assert.equal(ctrl.apply(), false);
+  failed.state = "redundant";
+  reg.installing = null;
+  failed.dispatchEvent(new Event("statechange"));
+  assert.equal(clearCalls, 1);
+
+  // Successful install notifies immediately on updatefound, then promotes to ready
+  const next = makeWorker("installing");
+  reg.installing = next;
+  reg.dispatchEvent(new Event("updatefound"));
+  assert.equal(installingCalls, 2);
+  next.state = "installed";
+  reg.installing = null;
+  reg.waiting = next;
+  next.dispatchEvent(new Event("statechange"));
+  assert.equal(readyCalls, 1);
 });
 
 test("detects waiting worker, respects dismiss/force, and reloads once on controllerchange after apply", () => {
