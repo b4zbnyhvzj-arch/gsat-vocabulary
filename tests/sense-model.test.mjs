@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {makeFixture} from "./sense-fixtures.mjs";
+import {makeFixture,makeRealFixture,makeV017Catalog,REAL_CELLS} from "./sense-fixtures.mjs";
 import {prepareSheets,senseSource} from "../sheets.js";
 import {validateWord,parseCandidates,reconcileCatalog,resolveEvent} from "../sense-model.js";
 
@@ -26,7 +26,19 @@ test("parse only explicit outer labels, preserve synonyms, group phrases, reject
   w.chineseMeanings=["n. 地址（郵寄；住家）；v. 處理、應對\nv. 發表演說"];
   assert.deepEqual(parseCandidates(w,source).map(c=>c.meaningZh),["地址（郵寄；住家）","處理、應對","發表演說"]);
   w.chineseMeanings=["蘋果；蘋果樹"];
-  assert.equal(parseCandidates(w,source).length,1);
+  assert.deepEqual(parseCandidates(w,source).map(c=>[c.pos,c.meaningZh,c.splitFrom]),
+    [["n.","蘋果","蘋果；蘋果樹"],["n.","蘋果樹","蘋果；蘋果樹"]]);
+  const glosses=(value,pos="n.")=>{
+    w.partOfSpeech=pos;
+    w.chineseMeanings=[value];
+    return parseCandidates(w,source).map(c=>c.pos+c.meaningZh);
+  };
+  assert.deepEqual(glosses("蘋果、果實，果子"),["n.蘋果、果實，果子"]);
+  assert.deepEqual(glosses("蘋果（果實；果樹）【a;b】"),["n.蘋果（果實；果樹）【a;b】"]);
+  assert.deepEqual(glosses("甲;乙\n丙；adj. 丁；戊"),["n.甲","n.乙","n.丙","adj.丁","adj.戊"]);
+  assert.deepEqual(glosses("甲；甲；；。；"),["n.甲"]);
+  assert.deepEqual(glosses("甲；乙","phr."),["phr.甲；乙"]);
+  w.chineseMeanings=["蘋果"];
   w.partOfSpeech="未標示";
   assert.equal(reconcileCatalog(bank,source,input.catalog.map).words[1].kind,"legacy");
   assert.throws(()=>validateWord({...input.catalog.words[0],kind:"phrase"}));
@@ -129,4 +141,81 @@ test("only bound or explicitly authorized static examples grant context rights",
   const [address,apple]=reconcileCatalog(bank,source,input.catalog.map).words;
   assert.deepEqual(address.senses.flatMap(s=>s.examples.filter(e=>e.quizAllowed).map(e=>e.exampleId)),["bound"]);
   assert.deepEqual(apple.senses[0].examples.map(e=>e.quizAllowed),[true,false]);
+});
+
+test("structured senses follow the same semicolon rule, repeats never become conflicts",()=>{
+  const {bank,source}=makeFixture();
+  const w=bank.words[0];
+  w.chineseMeanings=["地址；住址","處理","住址"];
+  w.senses=[{partOfSpeech:"n.",meaning:"地址；住址"},{partOfSpeech:"v.",meaning:"處理"},{partOfSpeech:"n.",meaning:"住址"}];
+  bank.quizSettings.wordSettings={address:{sense:w.senses[1]}};
+  const catalog=reconcileCatalog(bank,source,null);
+  assert.deepEqual(catalog.words[0].senses.map(s=>s.pos+s.meaningZh),["n.地址","v.處理","n.住址"]);
+  assert.equal(catalog.conflicts.length,0);
+});
+
+test("five real cells split, and a v0.17.0 map upgrades with stable IDs and parent lineage",()=>{
+  const {bank,source}=makeRealFixture();
+  const old=makeV017Catalog(bank,source);
+  const next=reconcileCatalog(bank,source,old.map);
+  const word=(catalog,id)=>catalog.words.find(w=>w.wordId===id);
+  const ids=(catalog,id)=>word(catalog,id).senses.map(s=>s.senseId);
+  for (const [id,[,expected]] of Object.entries(REAL_CELLS))
+    assert.deepEqual(word(next,id).senses.map(s=>[s.pos,s.meaningZh]),expected);
+  assert.equal(next.conflicts.length,0);
+  for (const id of ["scheme","token","ornament","apple"]) assert.deepEqual(ids(next,id),ids(old,id));
+  for (const id of ["entry","relief"]) {
+    const [parent]=ids(old,id);
+    const entry=next.map.entries.find(e=>e.senseId===parent);
+    assert.equal(entry.state,"retired");
+    assert.deepEqual(entry.splitInto,ids(next,id));
+    assert.ok(!ids(next,id).includes(parent));
+  }
+  const again=reconcileCatalog(bank,source,next.map);
+  assert.deepEqual(again.words,next.words);
+  assert.deepEqual(again.map.entries,next.map.entries);
+
+  const [a,b,c]=ids(next,"entry");
+  const entry=bank.words.find(w=>w.id==="entry");
+  entry.chineseMeanings=["進入權；條目、項目；參賽作品"];
+  assert.deepEqual(ids(reconcileCatalog(bank,source,next.map),"entry"),[b,a,c]);
+  entry.chineseMeanings=["條目、項目；進入權；參賽作品；入口"];
+  const added=reconcileCatalog(bank,source,next.map);
+  assert.deepEqual(ids(added,"entry").slice(0,3),[a,b,c]);
+  assert.equal(ids(added,"entry").length,4);
+  assert.equal(added.conflicts.length,0);
+
+  // v0.17.0 looks a merged gloss up by the same fingerprint.
+  const event={id:"e",version:2,wordId:"entry",skill:"zh-en",partOfSpeech:"n.",meaning:REAL_CELLS.entry[0]};
+  assert.equal(resolveEvent(event,next).senseId,ids(old,"entry")[0]);
+});
+
+test("a phrase first seen without column G folds split verb senses back into one",()=>{
+  const {bank,source}=makeFixture();
+  const w=bank.words.at(-1);
+  w.partOfSpeech="v.";
+  w.pendingVerbForms=true;
+  w.chineseMeanings=["查閱；拜訪"];
+  const split=reconcileCatalog(bank,source,null);
+  assert.equal(split.words.at(-1).senses.length,2);
+  const phrase=reconcileCatalog(bank,{...source,kinds:new Map([[w.id,"片語"]])},split.map);
+  assert.equal(phrase.conflicts.length,0);
+  assert.equal(phrase.words.at(-1).kind,"phrase");
+  assert.ok(split.words.at(-1).senses.every(s=>phrase.map.entries.find(e=>e.senseId===s.senseId).state==="retired"));
+});
+
+test("context availability is logged per generation, only when it changes",()=>{
+  const {bank,source}=makeFixture();
+  let catalog=reconcileCatalog(bank,source,null);
+  const log=i=>catalog.map.entries.find(e=>e.senseId===catalog.words[i].senses[0].senseId).contextGenerations;
+  assert.deepEqual([log(0),log(1)],[[0],[]]);
+  const step=()=>{catalog=reconcileCatalog(bank,source,catalog.map);};
+  step();
+  source.content.entries.apple={examples:{one:{sentence:"Eat an apple.",quizAllowed:true}}};
+  step();
+  step();
+  assert.deepEqual([log(0),log(1)],[[0],[3]]);
+  delete source.content.entries.apple;
+  step();
+  assert.deepEqual(log(1),[3,5]);
 });

@@ -6,7 +6,9 @@ import {documentedForms, isBaseOnlyVerb} from "./verb-lexicon.js";
 export {config as ADAPTIVE_CONFIG};
 
 const key = value => value.normalize("NFKC").toLowerCase().replace(/\s+/gu, "");
-const glosses = value => key(value).split(/[\p{P}\p{S}]+/u).filter(Boolean);
+// Raw cells such as "方案；n. 陰謀" would otherwise make every noun share gloss "n".
+const labels = new Set("n v vt vi a adj adv pron prep conj interj art det aux phr".split(" "));
+const glosses = value => key(value).split(/[\p{P}\p{S}]+/u).filter(g => g && !labels.has(g));
 const conflictGroup = new Map(SYNONYM_CONFLICT_GROUPS.flatMap((terms,i)=>terms.map(term=>[key(term),i])));
 const verb = pos => ["v.", "vi.", "vt."].includes(pos);
 const posKey = pos => verb(pos) ? "v." : pos === "a." ? "adj." : pos;
@@ -190,7 +192,7 @@ export function createSenseFactory(ctx) {
       !overlaps(a.head.groups,b.head.groups) && !overlaps(a.head.forms,b.head.forms) && !overlaps(a.head.meanings,b.head.meanings);
   }
 
-  function pickCandidates(target,triple,random) {
+  function pickCandidates(target,triple,random,samePosFirst=false) {
     const {word,sense} = target;
     if (approved) {
       const candidates = [];
@@ -200,12 +202,14 @@ export function createSenseFactory(ctx) {
       }
       return candidates;
     }
-    const sameUnitSamePos = [], sameUnit = [], otherPos = [];
+    const sameUnitSamePos = [], samePos = [], sameUnit = [], otherPos = [];
     for (const entry of entries.values()) {
       if (entry === target || (triple && !principalParts(entry.word)) || !compatible(target,entry)) continue;
       if (entry.word.unitId === word.unitId) {
         if (posKey(entry.sense.pos) === posKey(sense.pos)) sameUnitSamePos.push(entry);
         else sameUnit.push(entry);
+      } else if (samePosFirst && posKey(entry.sense.pos) === posKey(sense.pos)) {
+        samePos.push(entry);
       } else {
         otherPos.push(entry);
       }
@@ -219,7 +223,7 @@ export function createSenseFactory(ctx) {
       }
       return copy;
     };
-    return [...shuffle(sameUnitSamePos), ...shuffle(sameUnit), ...shuffle(otherPos)];
+    return [...shuffle(sameUnitSamePos), ...shuffle(samePos), ...shuffle(sameUnit), ...shuffle(otherPos)];
   }
 
   function prepare(target,skill,random=null) {
@@ -232,13 +236,31 @@ export function createSenseFactory(ctx) {
     }
     if (!["zh-en","en-zh","context-sense"].includes(skill)) return null;
     const english = skill === "zh-en";
-    const triple = english && verb(sense.pos) && !isBaseOnlyVerb(word.english);
-    const needsExample = skill === "context-sense" || (skill === "en-zh" &&
+    const wantsForms = english && verb(sense.pos) && !isBaseOnlyVerb(word.english);
+    // Distractors never share this headword, so en-zh has one right answer even
+    // without a sentence. Show one when it exists to point at the exact sense.
+    const wantsExample = skill === "context-sense" || (skill === "en-zh" &&
       head.senses.some(s=>s !== sense && posKey(s.pos) === posKey(sense.pos)));
-    const hint = needsExample ? contextExample(word,sense) : null;
-    if ((needsExample && !hint) || (triple && !principalParts(word))) return null;
+    const hint = wantsExample ? contextExample(word,sense) : null;
+    if (skill === "context-sense" && !hint) return null;
 
-    const candidates = pickCandidates(target,triple,random);
+    let triple = wantsForms && Boolean(principalParts(word));
+    let selected = choose(target,triple,random,wantsForms && !triple);
+    // Too few verbs with known forms. Ask with base forms, never invent any.
+    if (!selected && triple) selected = choose(target,triple = false,random,true);
+    if (!selected) return null;
+    return {
+      prompt:hint?.example.sentence ?? (english ? prompt : word.english+" "+sense.pos),
+      exampleId:hint?.example.exampleId ?? null, range:hint?.range ?? null,
+      options:selected.map(entry=>({
+        wordId:entry.word.wordId,senseId:entry.sense.senseId,isCorrect:entry===target,
+        text:triple ? principalParts(entry.word).join(" / ") : english ? entry.word.english : entry.sense.meaningZh
+      }))
+    };
+  }
+
+  function choose(target,triple,random,samePosFirst) {
+    const candidates = pickCandidates(target,triple,random,samePosFirst);
     const selected = [target];
     function search(start) {
       if (selected.length === config.options) return true;
@@ -251,15 +273,7 @@ export function createSenseFactory(ctx) {
       }
       return false;
     }
-    if (!search(0)) return null;
-    return {
-      prompt:hint?.example.sentence ?? (english ? prompt : word.english+" "+sense.pos),
-      exampleId:hint?.example.exampleId ?? null, range:hint?.range ?? null,
-      options:selected.map(entry=>({
-        wordId:entry.word.wordId,senseId:entry.sense.senseId,isCorrect:entry===target,
-        text:triple ? principalParts(entry.word).join(" / ") : english ? entry.word.english : entry.sense.meaningZh
-      }))
-    };
+    return search(0) ? selected : null;
   }
 
   function template(id,skill) {
@@ -289,7 +303,7 @@ export function createSenseFactory(ctx) {
 }
 
 const day = 86400000;
-function priority(state,sense,now,events) {
+function activity(state,now,events) {
   const elapsed = at => Math.max(0,(now-Date.parse(at))/day);
   const age = state?.lastAt ? elapsed(state.lastAt) : config.ageDays;
   // State.history holds IDs only. With no event lookup the latest miss is
@@ -299,9 +313,24 @@ function priority(state,sense,now,events) {
       const event = events.get(id);
       return event?.isCorrect === false && elapsed(event.at) <= config.recentDays;
     });
+  return {age,recent:Boolean(recent)};
+}
+
+function priority({age,recent},sense) {
   return (recent ? config.errorBoost : 1) * (1+Math.min(1,age/config.ageDays)) *
     (1+config.importanceGain*(sense.importance ?? 0));
 }
+
+const isNew = state => !state?.lastAt && !state?.history?.length;
+function reasonFor(state,level,{age,recent}) {
+  if (recent) return "recent-mistake";
+  if (isNew(state)) return "new";
+  if (level === 3) return "check";
+  if (age > config.ageDays) return "stale";
+  return level === 2 ? "consolidate" : "strengthen";
+}
+const mixKeys = ["strengthen","strengthen","consolidate","check"];
+export const emptyMix = () => ({new:0,strengthen:0,consolidate:0,check:0});
 
 function weighted(items,weight,random) {
   let mark = random()*items.reduce((sum,item)=>sum+weight(item),0);
@@ -311,7 +340,7 @@ function weighted(items,weight,random) {
 
 function available(probe,id,level,state) {
   const skills = config.skills[level].filter(skill=>probe(id,skill));
-  if (level === 2 && !state.stage?.contextHits && skills.includes("context-sense")) return ["context-sense"];
+  if (level === 2 && !state.stage?.contextHits && !state.stage?.spellingHits && skills.includes("context-sense")) return ["context-sense"];
   if (skills.length || level < 2) return skills;
   const fallback = ["spelling","zh-en"].find(skill=>probe(id,skill));
   return fallback ? [fallback] : [];
@@ -325,13 +354,13 @@ export function planAdaptive(ctx,scope) {
   const senses = scope.senseIds && new Set(scope.senseIds);
   const ready = new Set(quizReadyWords(ctx.bank.words).map(w=>w.id));
   const events = new Map(ctx.events?.map(event=>[event.id,event]));
-  const questions = [], skipped = [], pool = [];
+  const questions = [], skipped = [], pool = [], insights = {}, mix = emptyMix();
   const counts = new Map(), availableIds = new Map();
   const history = new Map(Object.entries(scope.draws ?? {}).map(([id,ids])=>[id,new Set(ids)]));
   for (const word of ctx.catalog.words) {
     const {wordId,kind,unitId} = word;
     if (kind !== "word" || !ready.has(wordId) || !units.has(unitId) || (words && !words.has(wordId))) continue;
-    for (const sense of word.senses) {
+    for (const [i,sense] of word.senses.entries()) {
       const {senseId} = sense;
       if (senses && !senses.has(senseId)) continue;
       const state = ctx.states.get(senseId);
@@ -344,7 +373,10 @@ export function planAdaptive(ctx,scope) {
       counts.set(wordId,0);
       if (!availableIds.has(unitId)) availableIds.set(unitId,new Set());
       availableIds.get(unitId).add(wordId);
-      pool.push({unitId,wordId,senseId,level,skills,head:key(word.english),score:priority(state,sense,ctx.now,events)});
+      const recency = activity(state,ctx.now,events);
+      pool.push({unitId,wordId,senseId,level,skills,head:key(word.english),score:priority(recency,sense),
+        mix:isNew(state) ? "new" : mixKeys[level],
+        insight:{level,reason:reasonFor(state,level,recency),senseIndex:i+1,senseTotal:word.senses.length}});
     }
   }
   for (const [id,ids] of availableIds) {
@@ -368,7 +400,10 @@ export function planAdaptive(ctx,scope) {
     const level = weighted(levels,i=>config.weights[i],random);
     const item = weighted(buckets[level],c=>c.score,random);
     const skill = weighted(item.skills,()=>1,random);
-    questions.push(build(item.senseId,skill,random));
+    const question = build(item.senseId,skill,random);
+    questions.push(question);
+    insights[question.id] = item.insight;
+    mix[item.mix]++;
     const seen = history.get(item.unitId);
     if (seen.size===availableIds.get(item.unitId).size) seen.clear();
     seen.add(item.wordId);
@@ -376,5 +411,5 @@ export function planAdaptive(ctx,scope) {
     counts.set(item.wordId,round+1);
   }
   const drawnWordIds = Object.fromEntries([...history].map(([id,seen])=>[id,[...seen]]));
-  return {questions,skipped,drawnWordIds,disambiguationMode:disambiguationMode(ctx),status:questions.length ? "active" : "empty"};
+  return {questions,insights,mix,skipped,drawnWordIds,disambiguationMode:disambiguationMode(ctx),status:questions.length ? "active" : "empty"};
 }

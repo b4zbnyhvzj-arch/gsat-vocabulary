@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {makeFixture} from "./sense-fixtures.mjs";
+import {makeFixture, makeRealFixture} from "./sense-fixtures.mjs";
+import {createSenseFactory} from "../adaptive-quiz.js";
 import {analyzeSenses, selectSenses, recommendSenses, buildDaily} from "../sense-review.js";
 import {
   buildSession, current, nextSession, summary,
@@ -719,4 +720,23 @@ test("legacy report hides correct-only buckets but retains unmatched errors with
   assert.deepEqual(report.legacy.map(b=>b.wordId),["address","river"]);
   assert.deepEqual(recommendSenses(report),[]);
   assert.equal(input.legacy.length,4);
+});
+
+test("split senses keep both daily directions, and only the sense answered wrong is recommended", () => {
+  const {bank, source} = makeRealFixture();
+  const catalog = reconcileCatalog(bank, source, null);
+  const {probe, build} = createSenseFactory({bank, catalog, source});
+  const senses = catalog.words.slice(0, 5).flatMap(w => w.senses);
+  assert.equal(senses.length, 14);
+  const picksFor = wrong => {
+    const states = new Map(senses.map(s => [s.senseId, makeState(s.senseId,
+      wrong.includes(s) ? {everWrong: true, wrongCount: 1, history: ["e"]} : {})]));
+    const ctx = {bank, catalog, states, now: BASE_NOW};
+    return recommendSenses(analyzeSenses({catalog, events: [], bindings: [], decisions: [], legacy: []}, ctx, probe, makeSummarize));
+  };
+  assert.equal(picksFor(senses).length, 14);
+  const daily = buildDaily(picksFor(senses), build);
+  assert.equal(daily.questions.length, 28);
+  assert.deepEqual(daily.skipped, []);
+  assert.deepEqual(picksFor([senses[9]]).map(p => p.sense.senseId), [senses[9].senseId]);
 });

@@ -1,7 +1,7 @@
 import {BANK_STORAGE_KEY,validateBank} from "./bank.js";
 import {createStudyStorage,STORAGE_KEY} from "./storage.js";
 import {readEvent,randomId} from "./learning-record.js";
-import {reconcileCatalog,resolveEvent,validateWord} from "./sense-model.js";
+import {isSplitParent,reconcileCatalog,resolveEvent,validateWord} from "./sense-model.js";
 
 const revisionKey = "gsat-vocabulary:restore-revision:v1";
 const check = ok => { if (!ok) throw Error("詞義備份、來源或版本不符，已停止。"); };
@@ -22,13 +22,18 @@ function validateCatalog(catalog) {
     check(/^s_[0-9a-f]{32}$/.test(entry.senseId) && !ids.has(entry.senseId) &&
       text(entry.wordId) && ["active","pending","retired"].includes(entry.state) &&
       Array.isArray(entry.externalIds) && Array.isArray(entry.exampleIds) &&
-      Array.isArray(entry.fingerprints) && entry.fingerprints.length);
+      Array.isArray(entry.fingerprints) && entry.fingerprints.length &&
+      (entry.splitInto===undefined || Array.isArray(entry.splitInto)) &&
+      (entry.contextGenerations===undefined || (Array.isArray(entry.contextGenerations) &&
+        entry.contextGenerations.every(number))));
     for (const fp of entry.fingerprints) {
       const [source,word,pos,meaning] = JSON.parse(fp);
       check(source===map.sourceKey && word===entry.wordId && text(pos) && text(meaning));
     }
     ids.set(entry.senseId,entry.wordId);
   }
+  for (const entry of map.entries)
+    check((entry.splitInto ?? []).every(id=>id!==entry.senseId && ids.get(id)===entry.wordId));
   const seen = new Set();
   for (const word of words) for (const s of validateWord(word).senses) {
     check(ids.get(s.senseId)===word.wordId && !seen.has(s.senseId));
@@ -142,13 +147,15 @@ export function readProjection(backup) {
   const head = find(meta,"head");
   const catalog = head?.enabled ? find(meta,"generation",head.generation) : null;
   const events = eventsOf(backup);
-  const bindings = catalog ? [...find(meta,"binding",head.generation)] : [];
+  // Keep these bindings on disk, but show the answers as unassigned history.
+  const split = new Set((catalog?.map.entries ?? []).filter(isSplitParent).map(e=>e.senseId));
+  const bindings = catalog ? find(meta,"binding",head.generation).filter(b=>!split.has(b.senseId)) : [];
   const bound = new Set(bindings.map(b=>b.eventId));
   const unmatched = new Map(), misses = new Map();
   for (const e of events) {
     if (e.evidence && catalog && !bound.has(e.id)) {
       const binding = resolveEvent(e,catalog);
-      if (binding) { bindings.push(binding); bound.add(e.id); }
+      if (binding && !split.has(binding.senseId)) { bindings.push(binding); bound.add(e.id); }
     }
     if (!e.isCorrect) misses.set(e.wordId,(misses.get(e.wordId) ?? 0)+1);
     if (bound.has(e.id)) continue;
@@ -189,7 +196,8 @@ export async function migrateSenses(tx,bank,source,{forceEnable=false}={}) {
   if (paused && forceEnable!==true) return {...result(head,false),backupId:"",paused:true};
   check(bankToken==="null" || bankToken===JSON.stringify(bank));
   // Older catalogs ignored embedded approvals even when they were in the digest.
-  const policyVersion = source.content?.approved?.length ? 3 : 2;
+  // 4/5 split every top-level semicolon and record parent-to-child lineage.
+  const policyVersion = source.content?.approved?.length ? 5 : 4;
   const migrationKey = [revision,policyVersion,bankToken==="null" ? JSON.stringify(bank) : bankToken,await digest(source)];
   if (!paused && head?.enabled && same(head.migrationKey,migrationKey)) {
     if (tx.hasMeta && head.sequence===sequence && !head.needsBinding) {

@@ -1,5 +1,6 @@
 import {validateBank} from "./bank.js";
 import {randomId} from "./learning-record.js";
+import {contextExample} from "./adaptive-quiz.js";
 
 const text = s => typeof s === "string" && !!s.trim();
 const parts = new Set("v. vt. vi. n. a. adj. adv. pron. prep. conj. interj. art. det. aux. phr. 未標示".split(" "));
@@ -45,28 +46,51 @@ function splitGloss(value, fallback) {
   }
   if (depth) return [];
   const result = [];
-  for (const segment of segments.map(s => s.trim()).filter(Boolean)) {
+  let group = null;
+  for (const segment of segments.map(s => s.trim()).filter(normalizeGloss)) {
     const label = segment.match(/^([a-z]+\.)\s*(.+)$/i);
     if (label && parts.has(label[1].toLowerCase())) {
-      result.push({pos:label[1].toLowerCase(),meaningZh:label[2].trim()});
-    } else if (!result.length) {
+      group = [{pos:label[1].toLowerCase(),meaningZh:label[2].trim()}];
+      result.push(group);
+    } else if (!group) {
       if (!parts.has(fallback) || fallback === "未標示") return [];
-      result.push({pos:fallback,meaningZh:segment});
-    } else result.at(-1).meaningZh += "；" + segment;
+      group = [{pos:fallback,meaningZh:segment}];
+      result.push(group);
+    } else group.push({pos:group[0].pos,meaningZh:segment});
   }
-  return result;
+  // splitFrom is the merged gloss that v0.17.0 stored as one sense.
+  return result.flatMap(g => {
+    if (g.length === 1) return g;
+    const splitFrom = g.map(c=>c.meaningZh).join("；");
+    return g.map(c=>({...c,splitFrom}));
+  });
+}
+
+function splitSense(sense) {
+  const whole = {pos:sense.partOfSpeech,meaningZh:sense.meaning};
+  const split = splitGloss(sense.meaning,sense.partOfSpeech);
+  // Structured rows already carry a label. Only split a plain list of glosses.
+  return split.length>1 && split.every(c=>c.pos===whole.pos && c.splitFrom &&
+    normalizeGloss(c.splitFrom)===normalizeGloss(whole.meaningZh)) ? split : [whole];
+}
+
+// "A；A", or a split segment that already has its own row, is one sense.
+function dropRepeats(list) {
+  const id = c => JSON.stringify([c.pos,normalizeGloss(c.meaningZh)]);
+  const seen = new Set(list.filter(c=>!c.splitFrom).map(id));
+  return list.filter(c=>!c.splitFrom || (!seen.has(id(c)) && seen.add(id(c))));
 }
 
 function candidates(word, source) {
   if (phrase(word,source)) return [{pos:"phr.",meaningZh:word.chineseMeanings.join("；")}];
-  const result = (word.senses ?? []).map(s => ({pos:s.partOfSpeech,meaningZh:s.meaning}));
+  const result = (word.senses ?? []).flatMap(splitSense);
   for (const value of word.chineseMeanings) {
     if (word.senses?.some(s => s.meaning === value)) continue;
     const parsed = splitGloss(value,word.partOfSpeech);
     if (!parsed.length) return [];
     result.push(...parsed);
   }
-  return result;
+  return dropRepeats(result);
 }
 
 function approvalRows(src) {
@@ -125,6 +149,17 @@ export function parseCandidates(word,source) {
   });
 }
 
+// Answers on a gloss that was later split prove no particular child sense.
+export const isSplitParent = entry => entry?.state === "retired" && entry.splitInto?.length > 0;
+
+// Generations at which a usable context sentence appeared, disappeared, and so
+// on. Replaying an answer against its own generation keeps past promotions.
+function trackContext(entry,available,generation) {
+  const log = entry.contextGenerations;
+  if (!log) entry.contextGenerations = available ? [0] : [];
+  else if (available !== (log.length%2===1)) log.push(generation);
+}
+
 const add = (arr,item) => { if (text(item) && !arr.includes(item)) arr.push(item); };
 export function reconcileCatalog(bank,source,prior,newId=randomId) {
   validateBank(bank);
@@ -163,9 +198,17 @@ export function reconcileCatalog(bank,source,prior,newId=randomId) {
       const matches = old.filter(e=>e.fingerprints.includes(fp));
       // A newly retained G column may correct an inferred verb label. Reuse
       // identity only for an unambiguous, otherwise identical former verb.
-      if (!matches.length && source.kinds?.get(wordId)==="片語" && old.length===1 &&
-          old[0].fingerprints.includes(makeFingerprint(map.sourceKey,wordId,"v.",c.meaningZh))) {
-        matches.push(old[0]);
+      // If that verb was split meanwhile, fold its children back in as well.
+      let parents = [];
+      if (!matches.length && source.kinds?.get(wordId)==="片語") {
+        const print = gloss => makeFingerprint(map.sourceKey,wordId,"v.",gloss);
+        const pieces = new Set(splitGloss(c.meaningZh,"v.").filter(p=>p.splitFrom).map(p=>print(p.meaningZh)));
+        const whole = old.filter(e=>e.fingerprints.includes(print(c.meaningZh)));
+        const children = old.filter(e=>!whole.includes(e) && e.fingerprints.some(f=>pieces.has(f)));
+        if (whole.length<=1 && whole.length+children.length===old.length) {
+          matches.push(...whole);
+          parents = children;
+        }
       }
       const approved = approvals(source,c);
       const a = approved[0];
@@ -181,14 +224,25 @@ export function reconcileCatalog(bank,source,prior,newId=randomId) {
       claim("fp:"+fp);
       if (entry) claim("id:"+entry.senseId);
       if (c.externalId) claim("ext:"+c.externalId);
-      plans.push({word,view,c,fp,old,entry,invalid,link,sheet,a,only:list.length===1});
+      plans.push({word,view,c,fp,old,entry,invalid,link,sheet,a,only:list.length===1,parents});
     }
   }
   // Match the entire batch before interpreting an unmatched label as an addition.
   const matched = new Set(plans.filter(p=>p.entry && !p.invalid).map(p=>p.entry.senseId));
-  for (const {word,view,c,fp,old,entry,invalid,link,sheet,a,only} of plans) {
+  const replaced = new Set();
+  for (const p of plans) {
+    if (p.invalid) continue;
+    for (const e of p.parents) replaced.add(e.senseId);
+    if (!p.c.splitFrom) continue;
+    const merged = makeFingerprint(map.sourceKey,p.word.id,p.c.pos,p.c.splitFrom);
+    const parents = p.old.filter(e=>!matched.has(e.senseId) && e.fingerprints.includes(merged));
+    if (parents.length!==1) continue;
+    p.parents = parents;
+    replaced.add(parents[0].senseId);
+  }
+  for (const {word,view,c,fp,old,entry,invalid,link,sheet,a,only,parents} of plans) {
     const wordId = word.id;
-    const possible = old.filter(e=>!matched.has(e.senseId) && e.state!=="retired");
+    const possible = old.filter(e=>!matched.has(e.senseId) && !replaced.has(e.senseId) && e.state!=="retired");
     if (invalid || claims.get("fp:"+fp)>1 || (sheet && claims.get("sheet:"+sheet)>1) ||
         (entry && claims.get("id:"+entry.senseId)>1) ||
         (c.externalId && claims.get("ext:"+c.externalId)>1) ||
@@ -207,6 +261,12 @@ export function reconcileCatalog(bank,source,prior,newId=randomId) {
       byId.set(senseId,e);
     }
     e.state = "active";
+    delete e.splitInto;
+    for (const parent of parents) {
+      // Explicit even for partial syncs, which never infer a retirement.
+      parent.state = "retired";
+      add(parent.splitInto ??= [],e.senseId);
+    }
     active.add(e.senseId);
     add(e.fingerprints,fp);
     add(e.externalIds,c.externalId);
@@ -215,6 +275,14 @@ export function reconcileCatalog(bank,source,prior,newId=randomId) {
     for (const example of linked) add(e.exampleIds,example.exampleId);
     view.kind = phrase(word,source) ? "phrase" : "word";
     view.senses.push({wordId,senseId:e.senseId,pos:c.pos,meaningZh:c.meaningZh,importance:c.importance,examples:linked});
+  }
+  for (const [i,view] of words.entries()) {
+    const word = bank.words[i];
+    const full = {...view,verbForms:word.verbForms ?? bank.quizSettings?.wordSettings?.[word.id]?.supplementalVerbForms};
+    for (const sense of view.senses) {
+      const available = sense.examples.some(x=>x.quizAllowed) && Boolean(contextExample(full,sense));
+      trackContext(byId.get(sense.senseId),available,map.generation);
+    }
   }
   for (const e of map.entries) {
     if (active.has(e.senseId)) continue;

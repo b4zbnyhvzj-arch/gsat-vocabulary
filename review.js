@@ -6,8 +6,9 @@ import {masteryIndex, mastery, overall, masteryRatio, schoolDay, DAY, MASTERY} f
 import {schedule} from "./review-scheduler.js";
 import {confusions} from "./confusion.js";
 import {reviewQuestions} from "./quiz.js";
-import {SENSE_MASTERY_CONFIG, replaySenses, summarizeWord} from "./sense-mastery.js";
-import {createSenseFactory, planAdaptive, disambiguationMode} from "./adaptive-quiz.js";
+import {SENSE_MASTERY_CONFIG, replaySenses, summarizeWord, adaptiveSummary} from "./sense-mastery.js";
+export {senseView, adaptiveSummary} from "./sense-mastery.js";
+import {createSenseFactory, planAdaptive, disambiguationMode, emptyMix} from "./adaptive-quiz.js";
 import {analyzeSenses, selectSenses, buildDaily, legacyMistakes} from "./sense-review.js";
 
 export const REVIEW = Object.freeze({
@@ -426,9 +427,16 @@ export function senseReviewEngine(data, revision, policy = schedule) {
 
     plan: (bank, scope = {}) => data.withSense(null, async tx => {
       const {evidence, states} = await loadEvidence(tx);
-      if (!evidence.catalog) return {questions: [], skipped: [], status: "empty", disambiguationMode:disambiguationMode(scope)};
+      if (!evidence.catalog) return {questions: [], insights: {}, mix: emptyMix(), skipped: [],
+        beforeStates: states, status: "empty", disambiguationMode:disambiguationMode(scope)};
       const ctx = makeContext(bank, evidence, states, scope.now ?? Date.now(), scope);
-      return planAdaptive(ctx, scope);
+      return {...planAdaptive(ctx, scope), beforeStates: states};
+    }),
+
+    // Result screen only. This replays history once, so never call it per answer.
+    adaptiveSummary: (beforeStates, answers) => data.withSense(null, async tx => {
+      const {states} = await loadEvidence(tx);
+      return adaptiveSummary(beforeStates, states, answers);
     }),
 
     start: (bank, options = {}) => data.withSense(null, async tx => {
