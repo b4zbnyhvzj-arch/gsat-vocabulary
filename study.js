@@ -621,7 +621,8 @@ export async function openStudy({words, title, cursorId, aliases, settings, stor
         ? catalogWord.senses.filter(s => senseFilter.has(s.senseId))
         : catalogWord.senses;
       const list = filtered.length ? filtered : catalogWord.senses;
-      el("meaning").hidden = list.length > 1;
+      // Hide merged whole-word meaning whenever sense items are shown so filtered single-sense study never leaks other senses.
+      el("meaning").hidden = true;
       sensesEl.replaceChildren(...list.map(sense => {
         const li = document.createElement("li");
         li.className = "learn-sense-item";

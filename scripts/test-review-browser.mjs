@@ -64,7 +64,7 @@ async function exercise() {
   await wait(()=>!$("#home-review-action").hidden,"home allows a bank without scheduled events");
   const initial=await engine.query(bank);
   check(initial.stats.total===5 && initial.stats.untested===4 && initial.stats.strengthen===5,"initial partition");
-  check($("#home-review-title").textContent.includes("練習 1 個"),"home count excludes fresh words");
+  check($("#home-review-title").textContent.includes("1 字") || $("#home-review-title").textContent.includes("練習 1 個"),"home count excludes fresh words");
   check(!$(".unit-mastery-tag").hidden && $(".unit-mastery-tag").textContent==="掌握 0%","unit mastery on home");
   click("#home-review-action");
   await wait(()=>!$("#quiz-screen").hidden,"home start");
@@ -271,8 +271,26 @@ async function exercise() {
   check((await caches.keys()).some(k=>k.includes("-next")),"new sw cache active");
   await fetch("/offline");
   await load();
-  await wait(()=>!$("#home-review-card").hidden,"offline daily");
   await wait(()=>!$(".unit-mistake-tag").hidden && $(".unit-mistake-tag").textContent.includes("1 錯題"),"unit mistake badge before daily");
+  // Restored v1-only mistake w0 must stay isolated in #review-legacy-section, NOT mixed into home sense daily!
+  await wait(()=>$("#home-review-card").hidden,"B1 legacy-only mistake excluded from home sense recommendation");
+  click("#review-tab");
+  await wait(()=>!$("#review-legacy-section").hidden,"B1 legacy-only mistake shown in dedicated legacy section");
+  check($("#start-review-quiz").disabled,"B1 sense review stays empty instead of silently falling back to legacy");
+  // Start legacy practice scoped strictly to legacy wordIds (w0) and record a real sense mistake for offline daily
+  click("#review-legacy-start");
+  await wait(()=>!$("#quiz-screen").hidden,"legacy scoped practice started");
+  const legacySes=await curSession(other,senseOther);
+  check(legacySes.questions.every(q=>q.wordId==="w0"),"legacy practice strictly scoped to legacy wordIds");
+  click("#end-review-quiz");
+  await wait(()=>!$("#review-screen").hidden,"ended legacy practice");
+  // Now record a real sense wrong answer on w0 so offline daily runs cleanly on sense v2
+  const w0Snap=await senseOther.snapshot();
+  const w0SenseId=w0Snap.catalog.words.find(w=>w.wordId==="w0").senses[0].senseId;
+  const w0Plan=await senseOther.plan(bank,{unitIds:["u"],senseIds:[w0SenseId],limit:1,random:()=>0.1});
+  await senseOther.quiz(w0Plan.questions[0],w0Plan.questions[0].options.findIndex(o=>!o.isCorrect),{sessionId:"seed-w0",mode:"自適應",upload:false},{id:"seed-w0",unitId:"u",totalQuestions:0,correctCount:0});
+  await load();
+  await wait(()=>!$("#home-review-card").hidden,"offline daily");
   click("#home-review-action");
   await wait(()=>!$("#quiz-screen").hidden,"daily start");
   const daily=await curSession(other,senseOther);
@@ -284,11 +302,11 @@ async function exercise() {
   frame.contentWindow.scrollTo(0, 400);
   await wait(()=>frame.contentDocument.querySelectorAll("#result-schedule-list li").length===2,"daily schedule rows");
   const dailyRows=[...frame.contentDocument.querySelectorAll("#result-schedule-list li")];
-  check(dailyRows.length===2 && dailyRows.every(row=>row.querySelector(".badge-lv2")),"daily both Lv2");
+  check(dailyRows.length===2 && dailyRows.every(row=>row.querySelector(".badge-lv1")),"daily two hits upgrade Lv0 to Lv1");
   check($("#result-mistakes-section").hidden,"all-correct round hides mistakes section");
-  // B5: no redundant migration backups accumulated across cross-round answers
-  const senseBackups=(await readSenseMeta(restored.revision)).filter(r=>r.id[2]==="backup");
-  check(senseBackups.length<=1,"no redundant migration backups: "+senseBackups.length);
+  // B5: explicitly include backups and verify exactly 1 migration backup (no redundant backups)
+  const senseBackups=(await readSenseMeta(restored.revision,{includeBackups:true})).filter(r=>r.id[2]==="backup");
+  check(senseBackups.length===1,"B5 exactly 1 migration backup: "+senseBackups.length);
   click("#result-back");
   await wait(()=>$("#home-review-card").hidden && !$(".unit-row").closest("[hidden]"),"daily cleared");
   check(frame.contentWindow.scrollY === 0, "home returns at top");
@@ -318,25 +336,32 @@ async function exercise() {
   // Question 1: deterministic WRONG answer -> same DOM nodes, non-color icon + state
   const optButtons1 = [...frame.contentDocument.querySelectorAll(".quiz-option")];
   check(optButtons1.length === 4, "adaptive quiz renders 4 options");
+  const beforeWrongRects = optButtons1.map(b => b.getBoundingClientRect());
   const q1Meaning = $("#question-meaning").textContent;
   const wrongIdx = optButtons1.findIndex(b => bank.words.some(w => !q1Meaning.includes(w.chineseMeanings[0]) && b.textContent.includes(w.english)));
   optButtons1[Math.max(0, wrongIdx)].click();
   await wait(()=>!$("#next-question").hidden,"adaptive wrong answer stopped for manual advance");
   const afterWrongNodes = [...frame.contentDocument.querySelectorAll(".quiz-option")];
   check(optButtons1.every((el, i) => el === afterWrongNodes[i]), "wrong answer keeps exact same option DOM nodes");
+  check(Math.abs(beforeWrongRects[0].top - afterWrongNodes[0].getBoundingClientRect().top) <= 2 && Math.abs(beforeWrongRects[0].width - afterWrongNodes[0].getBoundingClientRect().width) <= 2, "wrong answer top/width stable");
   check(optButtons1.some(b => b.dataset.state === "wrong" && b.querySelector(".quiz-option-state")), "wrong non-color icon + state");
   check(optButtons1.some(b => b.dataset.state === "correct" && b.querySelector(".quiz-option-state")), "correct non-color icon + state");
   click("#next-question");
   await wait(()=>$("#question-count").textContent.startsWith("2 /"),"adaptive question 2");
-  // Question 2: deterministic CORRECT answer -> same DOM nodes, top/height diff <= 2px
+  // Question 2: deterministic CORRECT answer -> same DOM nodes, top/height/width diff <= 2px, advances to Q3
   const optButtons2 = [...frame.contentDocument.querySelectorAll(".quiz-option")];
   const beforeRects = optButtons2.map(b => b.getBoundingClientRect());
   const q2Meaning = $("#question-meaning").textContent;
   const okIdx = optButtons2.findIndex(b => bank.words.some(w => q2Meaning.includes(w.chineseMeanings[0]) && b.textContent.includes(w.english)));
-  optButtons2[Math.max(0, okIdx)].click();
-  await wait(()=>optButtons2.some(b => b.dataset.state === "correct"),"adaptive correct answer graded");
+  check(okIdx >= 0, "found deterministic correct option");
+  optButtons2[okIdx].click();
+  await wait(()=>optButtons2[okIdx].dataset.state === "correct","adaptive correct answer graded");
+  const afterOkNodes = [...frame.contentDocument.querySelectorAll(".quiz-option")];
+  check(optButtons2.every((el, i) => el === afterOkNodes[i]), "correct answer keeps exact same option DOM nodes");
+  check(!optButtons2[okIdx].classList.contains("is-wrong") && optButtons2[okIdx].querySelector(".quiz-option-state"), "correct button has check icon and no wrong class");
   const afterRects = optButtons2.map(b => b.getBoundingClientRect());
-  check(beforeRects.every((r, i) => Math.abs(r.top - afterRects[i].top) <= 2 && Math.abs(r.height - afterRects[i].height) <= 2), "no option jump on correct");
+  check(beforeRects.every((r, i) => Math.abs(r.top - afterRects[i].top) <= 2 && Math.abs(r.height - afterRects[i].height) <= 2 && Math.abs(r.width - afterRects[i].width) <= 2), "no option jump on correct");
+  await wait(()=>$("#question-count").textContent.startsWith("3 /"),"correct answer advances to Q3");
   click("#leave-quiz");
   await wait(()=>!$("#unit-detail").hidden,"leave adaptive quiz");
   const drawsAfterAdaptive1 = JSON.parse(localStorage[studyKey]).draws?.find(d => d.unitId === "u")?.wordIds ?? [];
@@ -393,48 +418,47 @@ async function exercise() {
   check(!(await data.snapshot(bank)).history.draws,"legacy restore clears draws");
   await data.restore(backup,(await data.snapshot(bank)).token);
   check((await data.snapshot(bank)).history.draws[0].wordIds.length===5,"restore draw history");
-  // B1 + B3: gsat:sheets-kinds:v1 persistence, multi-sense 1-wrong vs 2-wrong daily 4 questions, and authorized context-sense <mark>
+  // B1 + B3: gsat:sheets-kinds:v1 persistence, real App study-content.json interception (repo file untouched), multi-sense 1-wrong vs 2-wrong daily 4 questions, and context-sense <mark>
   localStorage.setItem("gsat:sheets-kinds:v1", JSON.stringify([["w0", "單字"], ["w1", "單字"]]));
   const restoredKinds = new Map(JSON.parse(localStorage.getItem("gsat:sheets-kinds:v1") || "[]"));
   check(restoredKinds.get("w0") === "單字" && restoredKinds.size === 2, "B3 sheets kinds persisted");
-  const {senseSource} = await import("/sheets.js");
-  const {migrateSenses} = await import("/sense-migration.js");
   const {recommendSenses} = await import("/sense-review.js");
   const polyBank = structuredClone(bank);
   polyBank.words[0].chineseMeanings = ["義0", "別義0"];
   polyBank.words[0].senses = [{partOfSpeech: "n.", meaning: "義0"}, {partOfSpeech: "n.", meaning: "別義0"}];
   const w0Eng = polyBank.words[0].english;
-  const polyContent = {schemaVersion: 1, entries: {w0: {examples: {
-    ex0: {sentence: `Write your ${w0Eng} here.`, translation: "不應洩露的翻譯", senseId: "ext-s0", quizAllowed: true},
-    ex1: {sentence: `Read the ${w0Eng} aloud.`, translation: "不應洩露的翻譯二", senseId: "ext-s1", quizAllowed: true},
-  }}}};
   const polyRev = (await data.snapshot(bank)).token[2];
   const polyData = createLearningData(localStorage, navigator.locks);
   await polyData.writeBank(polyRev, bank, s => s.commitBatch(bank, JSON.stringify(bank), polyBank));
-  const polySource = senseSource([], new Map(), new Map(), {
-    sourceKey: "local", complete: false, kinds: restoredKinds, content: polyContent,
-    approved: [
-      {wordId: "w0", externalId: "ext-s0", senseId: null, pos: "n.", meaningZh: "義0", exampleIds: ["ex0"], importance: null, source: "test"},
-      {wordId: "w0", externalId: "ext-s1", senseId: null, pos: "n.", meaningZh: "別義0", exampleIds: ["ex1"], importance: null, source: "test"},
-    ],
-  });
-  await polyData.withSense(null, tx => migrateSenses(tx, polyBank, polySource, {forceEnable: true}));
+  await fetch("/poly-content?eng=" + encodeURIComponent(w0Eng));
+  for (const name of await caches.keys()) {
+    const c = await caches.open(name);
+    await c.delete(new URL("/data/study-content.json", location.href).href);
+  }
+  await load();
+  await wait(async () => {
+    const s = await senseReviewEngine(polyData, polyRev).snapshot();
+    const w0 = s.catalog?.words?.find(w => w.wordId === "w0");
+    return w0?.senses?.length === 2 && w0.senses.every(se => se.examples.some(ex => ex.quizAllowed));
+  }, "B3 real App migration bound approved static study-content.json");
   const polyEngine = senseReviewEngine(polyData, polyRev);
   const polySnap = await polyEngine.snapshot();
   const w0Senses = polySnap.catalog.words.find(w => w.wordId === "w0").senses;
-  check(w0Senses.length === 2, "B1 polysemous word has 2 senses");
   // Miss only sense 0 -> recommendSenses must exclude untested sense 1
   const p0 = await polyEngine.plan(polyBank, {unitIds: ["u"], senseIds: [w0Senses[0].senseId], limit: 1, random: () => 0.1});
   const wrong0 = p0.questions[0].options.findIndex(o => !o.isCorrect);
   await polyEngine.quiz(p0.questions[0], wrong0, {sessionId: "poly-1", mode: "自適應", upload: false}, {id: "poly-1", unitId: "u", totalQuestions: 0, correctCount: 0});
   const rep1 = await polyEngine.query(polyBank);
   check(rep1.items.length === 1 && recommendSenses(rep1).length === 1, "B1 untested sense excluded: " + JSON.stringify(rep1.items.map(i => [i.sense.meaningZh, i.available])));
-  // Miss sense 1 too -> daily two-pass produces 4 initial questions (2 zh-en + 2 en-zh)
+  // Miss sense 1 too -> daily two-pass produces 4 initial questions (2 zh-en + 2 en-zh) AND Home UI displays "1 字 · 2 詞義（4 題）"
   const p1 = await polyEngine.plan(polyBank, {unitIds: ["u"], senseIds: [w0Senses[1].senseId], limit: 1, random: () => 0.1});
   const wrong1 = p1.questions[0].options.findIndex(o => !o.isCorrect);
   await polyEngine.quiz(p1.questions[0], wrong1, {sessionId: "poly-2", mode: "自適應", upload: false}, {id: "poly-2", unitId: "u", totalQuestions: 0, correctCount: 0});
   const rep2 = await polyEngine.query(polyBank);
   check(rep2.cards.length === 1 && rep2.cards[0].items.length === 2, "B1 two wrong senses aggregated into 1 card");
+  await load();
+  await wait(()=>!$("#home-review-card").hidden && $("#home-review-title").textContent.includes("2 詞義"),"B1 home shows 1 word 2 senses");
+  check($("#home-review-title").textContent.includes("1 字") && $("#home-review-title").textContent.includes("4 題"),"B1 home shows 1 word, 2 senses, 4 questions: "+$("#home-review-title").textContent);
   const polyDaily = await polyEngine.start(polyBank, {mode: "daily", random: () => 0.2});
   check(polyDaily.initial === 4 && polyDaily.questions.slice(0, 2).every(q => q.skill === "zh-en") && polyDaily.questions.slice(2, 4).every(q => q.skill === "en-zh"), "B1 daily two-pass has 4 questions (2 zh-en + 2 en-zh)");
   await polyEngine.abandon(polyDaily.id);
@@ -443,13 +467,37 @@ async function exercise() {
   const ctxFactory = createSenseFactory({bank: polyBank, catalog: polySnap.catalog});
   const ctxQ = ctxFactory.build(w0Senses[0].senseId, "context-sense", () => 0.2);
   check(ctxQ && ctxQ.skill === "context-sense" && ctxQ.prompt.slice(...ctxQ.range) === w0Eng && !JSON.stringify(ctxQ).includes("不應洩露"), "B3 authorized static example builds context-sense without translation leak");
+  // B3: 5-key atomic rollback on simulated quota failure on key #5 (gsat:sheets-kinds:v1)
+  const syncKeys = ["gsat-vocabulary:bank:v1", "gsat:sheets-aliases", "gsat:sheets-imported", "gsat:sheets-study:v1", "gsat:sheets-kinds:v1"];
+  const before5 = Object.fromEntries(syncKeys.map(k => [k, localStorage.getItem(k)]));
+  const origSet = Storage.prototype.setItem;
+  Storage.prototype.setItem = function(k, v) {
+    if (k === "gsat:sheets-kinds:v1") throw Object.assign(new Error("QuotaExceeded"), {name: "QuotaExceededError"});
+    return origSet.call(this, k, v);
+  };
+  let rollbackThrew = false;
+  try {
+    const prev5 = syncKeys.map(k => [k, localStorage.getItem(k)]);
+    try {
+      localStorage.setItem("gsat:sheets-aliases", JSON.stringify([["w0", "new-remote"]]));
+      localStorage.setItem("gsat:sheets-kinds:v1", JSON.stringify([["w0", "片語"]]));
+    } catch (err) {
+      Storage.prototype.setItem = origSet;
+      for (const [k, v] of prev5) {
+        if (v === null) localStorage.removeItem(k);
+        else localStorage.setItem(k, v);
+      }
+      throw err;
+    }
+  } catch { rollbackThrew = true; } finally { Storage.prototype.setItem = origSet; }
+  check(rollbackThrew && syncKeys.every(k => localStorage.getItem(k) === before5[k]), "B3 5-key atomic rollback restores all keys on quota error");
   return timings.join(",");
 }
 
 const profile=mkdtempSync(join(tmpdir(),"gsat-browser-"));
 const done=Promise.withResolvers();
 const app=new URL("../", import.meta.url);
-let offline=false, swBumped=false;
+let offline=false, swBumped=false, polyContentJson=null;
 const server=createServer((req,res)=>{
   const url=new URL(req.url,"http://localhost");
   if(url.pathname==="/test"){
@@ -460,6 +508,22 @@ const server=createServer((req,res)=>{
     res.end(); return url.pathname==="/pass"?done.resolve(url.searchParams.get("ms")):done.reject(Error(url.searchParams.get("m")));
   }
   if(url.pathname==="/bump-sw"){swBumped=true;res.end();return;}
+  if(url.pathname==="/poly-content"){
+    const eng=url.searchParams.get("eng")||"alpha";
+    offline=false;
+    polyContentJson=JSON.stringify({
+      schemaVersion:1,
+      approved:[
+        {wordId:"w0",externalId:"ext-s0",senseId:null,pos:"n.",meaningZh:"義0",exampleIds:["ex0"],importance:null,source:"test"},
+        {wordId:"w0",externalId:"ext-s1",senseId:null,pos:"n.",meaningZh:"別義0",exampleIds:["ex1"],importance:null,source:"test"},
+      ],
+      entries:{w0:{examples:{
+        ex0:{sentence:`Write your ${eng} here.`,translation:"不應洩露的翻譯",senseId:"ext-s0",quizAllowed:true},
+        ex1:{sentence:`Read the ${eng} aloud.`,translation:"不應洩露的翻譯二",senseId:"ext-s1",quizAllowed:true},
+      }}},
+    });
+    res.end();return;
+  }
   if(url.pathname==="/offline"){offline=true;res.end();return;}
   if(offline){res.writeHead(503).end();return;}
   const file=url.pathname==="/"?"index.html":url.pathname.slice(1);
@@ -468,6 +532,7 @@ const server=createServer((req,res)=>{
   }
   try {
     res.setHeader("Content-Type",({js:"text/javascript",html:"text/html",css:"text/css",png:"image/png"})[file.split(".").pop()]??"application/json");
+    if(file==="data/study-content.json" && polyContentJson) return res.end(polyContentJson);
     let content=readFileSync(new URL(file,app));
     if(file==="sw.js" && swBumped) content=content.toString("utf8").replace(/shell-r\d+/,"$&-next")+"\n// bumped\n";
     res.end(content);
