@@ -242,7 +242,7 @@ async function exercise() {
   await fetch("/bump-sw");
   const swReg = await frame.contentWindow.navigator.serviceWorker.getRegistration();
   await swReg.update();
-  await wait(()=>!$("#update-banner").hidden,"update banner shown");
+  await wait(()=>!$("#update-banner").hidden && !$("#update-apply").disabled,"update banner ready");
   const beforeUpdateReload = new Promise(resolve => frame.addEventListener("load", resolve, {once:true}));
   click("#update-apply");
   await beforeUpdateReload;
@@ -267,9 +267,11 @@ async function exercise() {
   await wait(()=>$("#home-review-card").hidden && !$(".unit-row").closest("[hidden]"),"daily cleared");
   check(frame.contentWindow.scrollY === 0, "home returns at top");
   await wait(()=>$(".unit-mistake-tag").hidden,"unit mistake tag cleared after correct answer");
+  check(!$(".unit-row").textContent.includes("最佳"),"home unit hides best score badge");
   click(".unit-row");
   await wait(()=>!$("#unit-detail").hidden,"open unit detail");
   check($("#detail-mistake-badge").hidden,"detail mistake badge cleared after correct answer");
+  check(!$("#detail-progress").textContent.includes("最佳"),"unit detail hides best score badge");
   click("#review-tab");
   await wait(()=>!$("#start-review-quiz").disabled,"offline review");
   change("#review-mode","weak");

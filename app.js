@@ -581,19 +581,12 @@ function showUnitDetail() {
   detailCount.textContent = words.length === ready ? formatWordCount(words.length) : unitWordCounts(words.length, ready);
   detailWordBadge.textContent = formatWordCount(words.length);
 
-  const stat = computeUnitStats(studyCache).best.get(unitId);
   detailProgress.replaceChildren();
   if (words.length > 0) {
     const masteryBadge = document.createElement("span");
     masteryBadge.id = "detail-mastery-badge";
     applyUnitMasteryBadge(masteryBadge, unitMastery.get(unitId));
     detailProgress.append(masteryBadge);
-  }
-  if (stat) {
-    const badge = document.createElement("span");
-    badge.className = "badge badge-neutral";
-    badge.textContent = `最佳 ${accuracyFormat.format(stat.accuracy)}`;
-    detailProgress.append(badge);
   }
   const unitMistakeCount = unitMastery.has(unitId)
     ? unitMastery.get(unitId).unresolvedMistakes
@@ -2143,14 +2136,6 @@ function createUnitRow(unit, count, ready, stats) {
     meta.append(masteryTag);
   }
 
-  const best = stats.best.get(unit.id);
-  if (best) {
-    const scoreTag = document.createElement("span");
-    scoreTag.className = "status-tag";
-    scoreTag.textContent = `最佳 ${accuracyFormat.format(best.accuracy)}`;
-    meta.append(scoreTag);
-  }
-
   const missCount = unitMastery.has(unit.id)
     ? unitMastery.get(unit.id).unresolvedMistakes
     : (stats.pendingMistakes.get(unit.id) ?? 0);
@@ -3053,6 +3038,7 @@ async function checkAppUpdate() {
 
 function createSwUpdateController({
   serviceWorker,
+  onInstalling = () => {},
   onReady,
   onClear,
   onApplying,
@@ -3065,6 +3051,7 @@ function createSwUpdateController({
   const watchedRegs = new WeakSet();
   const watchedWorkers = new WeakSet();
   let registration = null;
+  let installingWorker = null;
   let waitingWorker = null;
   let dismissedWorker = null;
   let applying = false;
@@ -3094,8 +3081,19 @@ function createSwUpdateController({
     });
   }
 
+  function notifyInstalling(worker, { force = false } = {}) {
+    if (!worker || !serviceWorker?.controller) return false;
+    installingWorker = worker;
+    if (force || dismissedWorker !== worker) {
+      dismissedWorker = null;
+      onInstalling(worker);
+    }
+    return true;
+  }
+
   function notifyWaiting(worker, { force = false } = {}) {
     if (!worker || !serviceWorker?.controller) return false;
+    if (installingWorker === worker) installingWorker = null;
     waitingWorker = worker;
     if (force || dismissedWorker !== worker) {
       dismissedWorker = null;
@@ -3104,15 +3102,20 @@ function createSwUpdateController({
     return true;
   }
 
-  function watchInstalling(worker, reg) {
-    if (!worker || watchedWorkers.has(worker)) return;
+  function watchInstalling(worker, reg, { force = false } = {}) {
+    if (!worker) return;
+    if (worker.state === "installing" && serviceWorker?.controller) {
+      notifyInstalling(worker, { force });
+    }
+    if (watchedWorkers.has(worker)) return;
     watchedWorkers.add(worker);
     worker.addEventListener("statechange", () => {
       if (worker.state === "installed" && serviceWorker?.controller) {
         notifyWaiting(reg.waiting ?? worker);
-      } else if (worker.state === "redundant" && waitingWorker === worker) {
-        waitingWorker = null;
-        onClear();
+      } else if (worker.state === "redundant") {
+        if (installingWorker === worker) installingWorker = null;
+        if (waitingWorker === worker) waitingWorker = null;
+        if (!waitingWorker && !installingWorker) onClear();
       }
     });
   }
@@ -3127,7 +3130,7 @@ function createSwUpdateController({
         if (reg.installing) watchInstalling(reg.installing, reg);
       });
     }
-    if (reg.installing) watchInstalling(reg.installing, reg);
+    if (reg.installing) watchInstalling(reg.installing, reg, { force });
     if (reg.waiting && serviceWorker?.controller) {
       return notifyWaiting(reg.waiting, { force });
     }
@@ -3135,13 +3138,14 @@ function createSwUpdateController({
   }
 
   function dismiss() {
-    dismissedWorker = waitingWorker;
+    dismissedWorker = waitingWorker ?? installingWorker;
     onClear();
   }
 
   function apply() {
     if (applying || !confirmApply()) return false;
     const target = registration?.waiting ?? waitingWorker;
+    if (!target && (registration?.installing ?? installingWorker)) return false;
     applying = true;
     onApplying();
     bindControllerChange();
@@ -3169,7 +3173,13 @@ function createSwUpdateController({
     return true;
   }
 
-  return { watchRegistration, dismiss, apply, hasWaiting: () => Boolean(registration?.waiting ?? waitingWorker) };
+  return {
+    watchRegistration,
+    dismiss,
+    apply,
+    hasWaiting: () => Boolean(registration?.waiting ?? waitingWorker),
+    isUpdating: () => Boolean(registration?.waiting ?? waitingWorker ?? registration?.installing ?? installingWorker),
+  };
 }
 
 const updateBanner = document.querySelector("#update-banner");
@@ -3177,9 +3187,21 @@ const updateBannerDesc = document.querySelector("#update-banner-desc");
 const updateApplyButton = document.querySelector("#update-apply");
 const updateDismissButton = document.querySelector("#update-dismiss");
 const DEFAULT_UPDATE_DESC = "點擊立即更新以套用最新內容並重新載入。";
+const SW_UPDATE_COOLDOWN_MS = 5000;
+const SW_UPDATE_POLL_MS = 30000;
 
 const swUpdater = createSwUpdateController({
   serviceWorker: navigator.serviceWorker,
+  onInstalling: () => {
+    if (!updateBanner) return;
+    if (updateBannerDesc) updateBannerDesc.textContent = "正在下載新版本，完成後即可點擊更新…";
+    if (updateApplyButton) {
+      updateApplyButton.disabled = true;
+      updateApplyButton.textContent = "下載中…";
+    }
+    if (updateDismissButton) updateDismissButton.disabled = false;
+    updateBanner.hidden = false;
+  },
   onReady: () => {
     if (!updateBanner) return;
     if (updateBannerDesc) updateBannerDesc.textContent = DEFAULT_UPDATE_DESC;
@@ -3214,11 +3236,11 @@ const swUpdater = createSwUpdateController({
 });
 
 let lastBackgroundSwCheck = 0;
-async function checkSwUpdateInBackground() {
+async function checkSwUpdateInBackground({ force = false } = {}) {
   if (!window.isSecureContext || !navigator.serviceWorker || navigator.onLine === false) return;
-  if (round || editor || swUpdater.hasWaiting()) return;
+  if (round || editor || swUpdater.isUpdating()) return;
   const now = Date.now();
-  if (now - lastBackgroundSwCheck < 60000) return;
+  if (!force && now - lastBackgroundSwCheck < SW_UPDATE_COOLDOWN_MS) return;
   lastBackgroundSwCheck = now;
   try {
     const scope = new URL("./", location.href).href;
@@ -3229,6 +3251,14 @@ async function checkSwUpdateInBackground() {
       await registration.update();
     }
   } catch {}
+}
+
+if (window.isSecureContext && navigator.serviceWorker) {
+  window.addEventListener("online", () => void checkSwUpdateInBackground({ force: true }));
+  window.addEventListener("pageshow", () => void checkSwUpdateInBackground());
+  setInterval(() => {
+    if (document.visibilityState === "visible") void checkSwUpdateInBackground();
+  }, SW_UPDATE_POLL_MS);
 }
 
 updateApplyButton?.addEventListener("click", () => swUpdater.apply());
