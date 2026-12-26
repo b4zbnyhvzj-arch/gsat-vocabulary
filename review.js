@@ -1,7 +1,7 @@
 import {buildSession, current, nextSession, summary} from "./review-session.js";
 export {questionSource} from "./review-session.js";
 import {recordAnswer, skillKey, senseKey, independentRecall} from "./learning-record.js";
-import {masteryIndex, mastery, overall, masteryRatio, DAY, MASTERY} from "./mastery.js";
+import {masteryIndex, mastery, overall, masteryRatio, schoolDay, DAY, MASTERY} from "./mastery.js";
 import {schedule} from "./review-scheduler.js";
 import {confusions} from "./confusion.js";
 import {reviewQuestions} from "./quiz.js";
@@ -18,6 +18,7 @@ function historyIndex(events) {
   const counts = {answers: events.length, correct: 0, first: 0, retries: 0, unknown: 0};
   const states = new Map(), previous = new Map(), misses = new Map(), sessions = new Map();
   const wordLevels = new Map();
+  const dailyDone = new Map();
   let lastReview;
   const groups = masteryIndex(events, (e, key) => {
     previous.set(e.wordId, e);
@@ -28,7 +29,9 @@ function historyIndex(events) {
     else counts.retries++;
     if (e.version !== 2) return;
     if (e.sessionId && !sessions.has(e.sessionId)) sessions.set(e.sessionId, sessions.size);
-    if (modes.includes(e.mode)) lastReview = e;
+    // Daily sessions always finish a word with the reverse direction.
+    if (e.mode === "daily" && e.skill === "en-zh") dailyDone.set(e.wordId, schoolDay(Date.parse(e.at)));
+    if (e.mode === "daily" || modes.includes(e.mode)) lastReview = e;
     states.set(key, e.schedule ?? schedule(states.get(key), e));
   }, wordLevels);
   const recentPairs = new Map();
@@ -46,7 +49,7 @@ function historyIndex(events) {
     const n = sessions.get(e.sessionId);
     if (n != null) ages.set(id, sessions.size - 1 - n);
   }
-  return {groups, wordLevels, states, previous, misses, counts, pairs, recentPairs, lastReview, ages};
+  return {groups, wordLevels, states, previous, misses, counts, pairs, recentPairs, lastReview, ages, dailyDone};
 }
 
 function wordSenses(word, preferred) {
@@ -82,7 +85,7 @@ const validMistake = m => Number.isSafeInteger(m?.missCount) && m.missCount > 0 
   Number.isFinite(Date.parse(m.lastMissedAt));
 
 function reportFor(bank, mistakes, index, now = Date.now()) {
-  const {groups, wordLevels, states, previous, misses, counts, pairs, recentPairs, lastReview, ages} = index;
+  const {groups, wordLevels, states, previous, misses, counts, pairs, recentPairs, lastReview, ages, dailyDone} = index;
   const errors = new Map(mistakes.filter(validMistake).map(m => [m.wordId, m]));
   const books = new Map(bank.units.map(u => [u.id, u.textbook]));
   const playable = reviewQuestions(bank);
@@ -110,6 +113,7 @@ function reportFor(bank, mistakes, index, now = Date.now()) {
     const assessment = untested ? "untested" : !aggregate.complete ? "unavailable" :
       aggregate.assessed ? "assessed" : "insufficient";
     items.push({word, wordId, textbook: books.get(word.unitId), mistake, missCount,
+      dailyCompleted: dailyDone.get(wordId) === schoolDay(now),
       untested, everWrong: missCount > 0, neverWrong: !untested && missCount === 0,
       ...aggregate, assessment, abilities, pairCount, last,
       sessionsSince: ages.get(wordId) ?? null});
@@ -231,9 +235,28 @@ export function selectReview(report, options = {}) {
 }
 
 export function recommendReview(report, fallback = "zh-en") {
-  const picks = selectReview(report, {fallback});
+  const today = schoolDay(report.now);
+  const eligible = [];
+  for (const item of report.items) {
+    if (!item.everWrong || item.dailyCompleted) continue;
+    const choices = item.abilities.filter(a => a.available && a.skill !== "spelling");
+    const scheduled = choices.filter(a => a.schedule);
+    // An untested reverse direction must not pull a future word into today.
+    const due = scheduled.length ? scheduled.filter(a => schoolDay(a.schedule.due) <= today) : choices;
+    const abilities = due.filter(a => choices.some(b => b.skill !== a.skill &&
+      b.meaning === a.meaning && b.partOfSpeech === a.partOfSpeech));
+    if (abilities.length) eligible.push({...item, abilities});
+  }
+  const ranked = rankReview({...report, items: eligible}, {fallback});
+  const picks = categories.flatMap(key => ranked.filter(p => p.category === key));
   const stats = filterReview(report).stats;
   return {picks, stats, roundCount: picks.length, empty: !picks.length};
+}
+
+function dailyQuestions(picks) {
+  return ["zh-en", "en-zh"].flatMap(skill => picks.map(({word, target}) => ({
+    word, target: {...target, skill},
+  })));
 }
 
 // App constructs short-lived engines. Share only the replay index, keyed by
@@ -284,7 +307,10 @@ export function reviewEngine(data, revision, policy = schedule) {
       return session;
     }),
     start: (bank, options = {}) => locked(async store => {
-      const picks = selectReview(await inspect(store, bank, options.now), options);
+      const report = await inspect(store, bank, options.now);
+      const picks = options.mode === "daily"
+        ? dailyQuestions(recommendReview(report, options.fallback).picks)
+        : selectReview(report, options);
       if (options.mode === "study") return {status: picks.length ? "study" : "empty", words: picks.map(p => p.word)};
       if ((await store.load())?.status === "active") throw Error("請先繼續未完成的複習。");
       if (!picks.length) return {status:"empty", skipped:[], reason:"no-eligible-mistakes"};

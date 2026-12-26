@@ -603,3 +603,60 @@ test("a quiz or corrected review earns half progress, without bypassing demotion
   const rows=learn(0,5);
   assert.deepEqual([0,1,2,3].map(n=>level([...rows,...Array.from({length:n},(_,i)=>wrong(i+10))])),[3,2,1,0]);
 });
+
+test("daily includes all due mistakes in two ordered passes, without the custom cap",async()=>{
+  const bank=fixture(205);
+  const {api}=memory(mistakesFor(bank));
+  const session=await api.start(bank,{mode:"daily",now,fallback:"en-zh"});
+  assert.equal(session.initial,410);
+  const first=session.questions.slice(0,205), second=session.questions.slice(205);
+  assert.ok(first.every(q=>q.skill==="zh-en") && second.every(q=>q.skill==="en-zh"));
+  assert.equal(new Set(first.map(q=>q.wordId)).size,205);
+  assert.deepEqual(first.map(q=>q.wordId),second.map(q=>q.wordId));
+});
+
+test("daily uses Taipei dates, keeps retries in phase and remembers completion after reload",async()=>{
+  const bank=fixture(), errors=[mistake(0)];
+  const midnight=Date.parse("2026-01-01T16:00:00Z");
+  const rows=[event(0,{schedule:{...schedule(null,event(0)),due:midnight}})];
+  assert.ok(recommendReview(analyze(bank,errors,rows,midnight-1)).empty);
+  const {api}=memory(errors,rows);
+  let s=await api.start(bank,{mode:"daily",now:midnight,retries:1});
+  for(const [index,skill] of ["zh-en","zh-en","en-zh","en-zh"].entries()){
+    const q=s.questions[s.index];
+    assert.equal(q.skill,skill);
+    s=await api.submit(q.id,q.options.findIndex(o=>o.isCorrect===Boolean(index%2)),{now:midnight+index});
+    if(index===1) assert.equal(recommendReview(await api.query(bank,midnight+2)).roundCount,1);
+  }
+  assert.equal(s.status,"completed");
+  assert.ok(recommendReview(analyze(bank,errors,rows,midnight+DAY-1)).empty);
+  assert.equal(recommendReview(analyze(bank,errors,rows,midnight+DAY)).roundCount,1);
+});
+
+test("daily scores both directions, keeps their schedules and counts unmastered words once",async()=>{
+  for(const missed of [null,"zh-en","en-zh"]){
+    for(const retries of [0,1]){
+      const {api,history}=memory([mistake(0)]);
+      let s=await api.start(fixture(),{mode:"daily",now,retries});
+      while(s.status==="active"){
+        const q=s.questions[s.index];
+        const correct=q.skill!==missed || q.attempt>0;
+        s=await api.submit(q.id,q.options.findIndex(o=>o.isCorrect===correct),{now:now+s.index});
+      }
+      const summary=await api.finish(s.id);
+      assert.deepEqual(summary.targets.map(t=>t.skill),["zh-en","en-zh"]);
+      assert.equal(summary.unmastered.length,1);
+      assert.equal(summary.firstAccuracy,missed ? .5 : 1);
+      assert.equal(summary.retests,missed ? retries : 0);
+      for(const t of summary.targets){
+        const last=history.findLast(e=>e.skill===t.skill);
+        const m=mastery(masteryIndex(history).get(skillKey(last)));
+        assert.equal(t.due,last.schedule.due);
+        assert.equal(t.level,t.skill===missed && !retries ? 0 : 2);
+        assert.equal(m.valid,1);
+        assert.equal(m.recentErrors,Number(t.skill===missed));
+        assert.equal(m.days,Number(t.skill!==missed));
+      }
+    }
+  }
+});

@@ -43,7 +43,11 @@ export function nextSession(session, event) {
   const index = session.index + 1;
   if (!event.isCorrect && q.attempt < session.retries) {
     // Reuse exactly the initial options. Leave up to two intervening cards.
-    questions.splice(index + 2, 0, {...q, attempt: q.attempt + 1, id: randomId()});
+    let insert = Math.min(index + 2, questions.length);
+    if (session.mode === "daily") {
+      while (insert > index && questions[insert - 1].skill !== q.skill) insert--;
+    }
+    questions.splice(insert, 0, {...q, attempt: q.attempt + 1, id: randomId()});
   }
   const answers = [...session.answers, event];
   return {...session, index, questions, answers, status: index === questions.length ? "completed" : "active"};
@@ -56,9 +60,13 @@ export function summary(session, events) {
   const groups = masteryIndex(events.slice(0, end + 1));
   const first = session.answers.filter(e => e.first);
   const next = new Map();
-  for (const e of events) if (e.sessionId === session.id) next.set(e.wordId, e);
+  for (const e of events) if (e.sessionId === session.id) next.set(skillKey(e), e);
   const targets = [...next.values()].map(e => ({wordId: e.wordId, skill: e.skill,
     level: mastery(groups.get(skillKey(e))).level, due: e.schedule.due}));
+  const unmastered = new Map();
+  for (const target of targets) {
+    if (target.level < (unmastered.get(target.wordId)?.level ?? 3)) unmastered.set(target.wordId, target);
+  }
   return {firstAccuracy: first.filter(e => e.isCorrect).length / first.length,
-    retests: session.answers.length - first.length, unmastered: targets.filter(t => t.level < 3), targets};
+    retests: session.answers.length - first.length, unmastered: [...unmastered.values()], targets};
 }

@@ -1,4 +1,4 @@
-import {masteryRatio} from "./mastery.js";
+import {masteryRatio, schoolDay, DAY} from "./mastery.js";
 import {openStudy, closeStudy} from "./study.js";
 import {production, defaultSheet} from "./environment.js";
 import {deviceStore, registerDevice, syncService} from "./device-sync.js";
@@ -356,6 +356,7 @@ const homeReviewError = document.querySelector("#home-review-error");
 
 let reminderState = {ready: false};
 let reminderDirty = true;
+let reminderRollover;
 let reminderInFlight = null;
 let reminderSeq = 0;
 let lastResultMistakeWordIds = [];
@@ -387,15 +388,15 @@ function renderHomeReviewCard() {
     homeReviewCard.hidden = true;
     return;
   }
-  homeReviewCard.hidden = false;
+  homeReviewCard.hidden = !reminderState.activeSession && !reminderState.incompatible && !reminderState.roundCount;
   homeReviewError.hidden = true;
   const {roundCount, activeSession, stats, incompatible} = reminderState;
   const mode = REVIEW_MODES[activeSession?.mode]?.label ?? "錯題智慧複習";
   homeReviewCard.className = "home-review-card " + (activeSession ? "is-active" : roundCount ? "is-ready" : "is-clear");
-  homeReviewLabel.textContent = activeSession ? "繼續練習" : "錯題智慧複習";
+  homeReviewLabel.textContent = activeSession ? "繼續練習" : "今日建議複習";
   homeReviewTitle.textContent = incompatible ? "請先結束舊版混合複習，已作答紀錄會保留" : activeSession
     ? `${mode} · 第 ${activeSession.index + 1} / ${activeSession.questions.length} 題`
-    : roundCount ? `建議練習 ${roundCount} 個單字 · 約 ${estimateReviewMinutes(roundCount)} 分鐘`
+    : roundCount ? `建議練習 ${roundCount} 個單字 · 約 ${estimateReviewMinutes(roundCount * 2)} 分鐘`
     : stats.empty ? "目前沒有錯題" : "目前沒有適合推薦的錯題";
   homeReviewMeta.hidden = stats.empty;
   homeReviewMeta.textContent = stats.empty ? "" :
@@ -480,6 +481,12 @@ function applyReviewReminder(report, saved) {
     activeSession: saved?.status === "active" ? saved : null,
   };
   reminderDirty = false;
+  clearTimeout(reminderRollover);
+  const midnight = (schoolDay(report.now) + 1) * DAY - 8 * 3600000;
+  reminderRollover = setTimeout(() => {
+    invalidateReviewReminder();
+    if (!home.hidden) void refreshReviewReminder();
+  }, Math.max(1, midnight - Date.now()));
   renderHomeReviewCard();
   updateUnitMasteryUI();
   return reminderState;
@@ -597,10 +604,11 @@ function showHome() {
   if (reviewTab.disabled || !confirmLeaveRound() || !confirmLeaveEditor()) return;
   if (activeBank) renderHome(activeBank.units, activeBank.words);
   showScreen(home);
+  window.scrollTo(0, 0);
   void refreshReviewReminder();
   const row = Array.from(document.querySelectorAll("#unit-groups .unit-row"))
     .find(button => button.dataset.unitId === selectedUnitId);
-  (row ?? unitsTab).focus({ preventScroll: true });
+  (row ?? document.querySelector("#home-summary") ?? unitsTab).focus({ preventScroll: true });
   selectedUnitId = null;
 }
 
@@ -1200,6 +1208,7 @@ function showResults(completed) {
 
   lastMix = completed.mixed;
   lastMixLimit = completed.mixLimit ?? null;
+  document.querySelector("#retry-quiz").hidden = completed.mode === "daily";
   lastResultWasReview = isReview;
   lastResultFromHome = Boolean(completed.fromHome);
   lastResultWasAdvanced = advanced;
@@ -1333,6 +1342,7 @@ async function storeChange(message, action) {
 }
 
 const REVIEW_MODES = {
+  daily: {label: "今日建議複習"},
   drill: {label: "本次錯題加強"},
   smart: { index: "0", label: "錯題智慧複習", cta: "開始錯題智慧複習", desc: "依掌握度安排練習，自動挑選需要加強的方向。" },
   weak: { index: "1", label: "弱點特訓", cta: "開始弱點特訓", desc: "集中強化近期錯誤率高、掌握度低與容易混淆的單字。" },
@@ -1980,7 +1990,7 @@ async function startHomeReview() {
       return;
     }
     const saved = await engine().start(activeBank, {
-      mode: "smart",
+      mode: "daily",
       fallback: reverseMode ? "en-zh" : "zh-en",
     });
     if (home.hidden || round) return;
@@ -2920,7 +2930,7 @@ async function prepareOffline() {
     const existing = await navigator.serviceWorker.getRegistration(scope);
     const registration = existing?.scope === scope && existing.active
       ? existing
-      : await navigator.serviceWorker.register("./sw.js", { updateViaCache: "none" });
+      : await retryDevUpdate(() => navigator.serviceWorker.register("./sw.js", { updateViaCache: "none" }));
     const worker = registration.active ?? registration.installing ?? registration.waiting;
     await waitForOfflineWorker(worker);
     if (!await hasOfflineCache(worker)) throw new Error("離線資源不完整。");
@@ -2949,6 +2959,20 @@ function waitForInstall(worker) {
   });
 }
 
+async function retryDevUpdate(operation) {
+  if (location.hostname !== "gsat-vocab-dev-ccc8fd7.fizzybasin512.chatgpt.site") return operation();
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await operation();
+    } catch (error) {
+      if (attempt >= 5 || navigator.onLine === false || error.name === "SecurityError") {
+        throw new Error("DEV 更新檢查失敗，請確認網路後再試。原有資料會保留。", {cause:error});
+      }
+      await new Promise(resolve => setTimeout(resolve, 400 * attempt));
+    }
+  }
+}
+
 async function checkAppUpdate() {
   if (round || editor) return;
   const button = document.querySelector("#check-update"), status = document.querySelector("#update-status");
@@ -2959,9 +2983,9 @@ async function checkAppUpdate() {
     const scope = new URL("./", location.href).href;
     let registration = await navigator.serviceWorker.getRegistration(scope);
     if (!registration || registration.scope !== scope) {
-      registration = await navigator.serviceWorker.register("./sw.js", {updateViaCache:"none"});
+      registration = await retryDevUpdate(() => navigator.serviceWorker.register("./sw.js", {updateViaCache:"none"}));
     } else if (!registration.installing && !registration.waiting) {
-      await registration.update();
+      await retryDevUpdate(() => registration.update());
     }
     if (registration.installing) {
       status.textContent = "正在安裝更新…";
@@ -2976,7 +3000,11 @@ async function checkAppUpdate() {
     }
     await prepareOffline();
     if (location.hostname === "gsat-vocab-dev-ccc8fd7.fizzybasin512.chatgpt.site") {
-      const info = await fetch("./dev-version.json", {cache:"no-store"}).then(r => r.json());
+      const info = await retryDevUpdate(async () => {
+        const response = await fetch("./dev-version.json", {cache:"no-store"});
+        if (!response.ok) throw new Error("HTTP " + response.status);
+        return response.json();
+      });
       status.textContent = info.connected
         ? "DEV 站版本 " + info.commit.slice(0, 7) + "，目前沒有待安裝的更新。"
         : "DEV 站暫時無法確認 GitHub 版本，請稍後再試。";

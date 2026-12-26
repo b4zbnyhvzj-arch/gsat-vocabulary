@@ -70,8 +70,10 @@ export function masteryIndex(events, observe, words) {
     if (typeof e.sessionId !== "string" || !e.sessionId.trim()) continue;
     if (!sessions.has(e.wordId)) sessions.set(e.wordId, new Set());
     const seen = sessions.get(e.wordId);
-    const independent = !seen.has(e.sessionId) && independentRecall(e);
-    seen.add(e.sessionId);
+    // Daily runs two distinct passes. Each direction gets one first attempt.
+    const slot = e.mode === "daily" ? JSON.stringify([e.sessionId, e.skill]) : e.sessionId;
+    const independent = !seen.has(slot) && independentRecall(e);
+    seen.add(slot);
     if (independent) {
       const before = group.level;
       if (e.skill !== "cloze") advance(group, e);
@@ -82,7 +84,7 @@ export function masteryIndex(events, observe, words) {
         words.set(e.wordId, group.level);
       }
     } else if (e.isCorrect && e.hinted === false && (e.mode === "drill" ||
-        (!e.first && e.attempt > 0 && ["smart","weak","custom"].includes(e.mode)))) {
+        (!e.first && e.attempt > 0 && ["smart","weak","custom","daily"].includes(e.mode)))) {
       // Correcting a mistake earns Lv2, never spaced evidence toward Lv3.
       words?.set(e.wordId, 2);
       group.level = Math.max(2, group.level);
