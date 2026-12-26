@@ -251,6 +251,8 @@ async function exercise() {
   }
   await wait(()=>!$("#result-screen").hidden,"daily finish");
   frame.contentWindow.scrollTo(0, 400);
+  const dailyRows=[...frame.contentDocument.querySelectorAll("#result-schedule-list li")];
+  check(dailyRows.length===2 && dailyRows.every(row=>row.querySelector(".badge-lv2")),"daily both Lv2");
   click("#result-back");
   await wait(()=>$("#home-review-card").hidden && !$(".unit-row").closest("[hidden]"),"daily cleared");
   check(frame.contentWindow.scrollY === 0, "home returns at top");

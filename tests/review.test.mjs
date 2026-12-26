@@ -632,3 +632,31 @@ test("daily uses Taipei dates, keeps retries in phase and remembers completion a
   assert.ok(recommendReview(analyze(bank,errors,rows,midnight+DAY-1)).empty);
   assert.equal(recommendReview(analyze(bank,errors,rows,midnight+DAY)).roundCount,1);
 });
+
+test("daily scores both directions, keeps their schedules and counts unmastered words once",async()=>{
+  for(const missed of [null,"zh-en","en-zh"]){
+    for(const retries of [0,1]){
+      const {api,history}=memory([mistake(0)]);
+      let s=await api.start(fixture(),{mode:"daily",now,retries});
+      while(s.status==="active"){
+        const q=s.questions[s.index];
+        const correct=q.skill!==missed || q.attempt>0;
+        s=await api.submit(q.id,q.options.findIndex(o=>o.isCorrect===correct),{now:now+s.index});
+      }
+      const summary=await api.finish(s.id);
+      assert.deepEqual(summary.targets.map(t=>t.skill),["zh-en","en-zh"]);
+      assert.equal(summary.unmastered.length,1);
+      assert.equal(summary.firstAccuracy,missed ? .5 : 1);
+      assert.equal(summary.retests,missed ? retries : 0);
+      for(const t of summary.targets){
+        const last=history.findLast(e=>e.skill===t.skill);
+        const m=mastery(masteryIndex(history).get(skillKey(last)));
+        assert.equal(t.due,last.schedule.due);
+        assert.equal(t.level,t.skill===missed && !retries ? 0 : 2);
+        assert.equal(m.valid,1);
+        assert.equal(m.recentErrors,Number(t.skill===missed));
+        assert.equal(m.days,Number(t.skill!==missed));
+      }
+    }
+  }
+});
