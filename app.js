@@ -5,6 +5,7 @@ import {deviceStore, registerDevice, syncService} from "./device-sync.js";
 import {play, startSpeech, finishSpeech, stopSpeech, endPromptRetries} from "./pronunciation.js";
 import {studyCard, readSheets, verifySource, headers, prepareSheets, authorize, prepareIdentity, senseSource} from "./sheets.js";
 import {questionSource, reviewEngine, senseReviewEngine, selectReview, filterReview, recommendReview, REVIEW} from "./review.js";
+import {selectSenses, recommendSenses} from "./sense-review.js";
 import {migrateSenses, rollbackSenseMigration, restoreSenseBackup} from "./sense-migration.js";
 import {contrast} from "./confusion.js";
 import {randomId as newRoundId} from "./learning-record.js";
@@ -367,6 +368,7 @@ let reminderRollover;
 let reminderInFlight = null;
 let reminderSeq = 0;
 let lastResultMistakeWordIds = [];
+let lastResultMistakeSenseIds = [];
 
 function estimateReviewMinutes(wordCount) {
   if (!wordCount) return 0;
@@ -508,11 +510,28 @@ function updateUnitMasteryUI() {
   }
 }
 
-function applyReviewReminder(report, saved) {
+function applyReviewReminder(report, saved, senseReport = null) {
   if (!activeBank || !report) return reminderState;
   unitMastery = computeUnitMastery(report);
+  const baseRec = recommendReview(report, reverseMode ? "en-zh" : "zh-en");
+  let roundCount = baseRec.roundCount;
+  let picks = baseRec.picks;
+  if (senseReport?.enabled) {
+    const sensePicks = recommendSenses(senseReport);
+    if (sensePicks.length > 0) {
+      roundCount = sensePicks.length;
+      picks = sensePicks;
+    } else if (senseReport.legacy?.length > 0) {
+      const legacyIds = new Set(senseReport.legacy.map(b => b.wordId));
+      picks = baseRec.picks.filter(p => legacyIds.has(p.word.id));
+      roundCount = picks.length;
+    } else {
+      picks = [];
+      roundCount = 0;
+    }
+  }
   reminderState = {
-    ready: true, ...recommendReview(report, reverseMode ? "en-zh" : "zh-en"),
+    ready: true, ...baseRec, picks, roundCount, empty: roundCount === 0,
     incompatible: saved?.status === "incompatible",
     activeSession: saved?.status === "active" ? saved : null,
   };
@@ -534,6 +553,26 @@ function invalidateReviewReminder() {
   reminderInFlight = null;
 }
 
+async function resolveActiveSession() {
+  const active = await senseEngine().activeSession().catch(() => null);
+  if (active?.version === 2) return senseEngine().resume();
+  if (active?.version === 1) return engine().resume();
+  const [v2, v1] = await Promise.all([
+    senseEngine().resume().catch(() => null),
+    engine().resume().catch(() => null),
+  ]);
+  if (v2?.status === "active" || v2?.status === "incompatible") return v2;
+  if (v1?.status === "active" || v1?.status === "incompatible") return v1;
+  return null;
+}
+
+async function querySenseState(bank) {
+  const snap = await senseEngine().snapshot().catch(() => null);
+  if (!snap?.catalog) return { enabled: false, items: [], cards: [], legacy: snap?.legacy ?? [], now: Date.now() };
+  const report = await senseEngine().query(bank);
+  return { ...report, enabled: true };
+}
+
 function refreshReviewReminder({ force = false } = {}) {
   if (!activeBank) return Promise.resolve(reminderState);
   if (!force && !reminderDirty && reminderState.ready) {
@@ -545,9 +584,13 @@ function refreshReviewReminder({ force = false } = {}) {
   const bank = activeBank;
   const task = (async () => {
     try {
-      const [report, saved] = await Promise.all([engine().query(bank), engine().resume()]);
+      const [report, saved, senseReport] = await Promise.all([
+        engine().query(bank),
+        resolveActiveSession(),
+        querySenseState(bank).catch(() => null),
+      ]);
       if (seq !== reminderSeq || activeBank !== bank) return reminderState;
-      return applyReviewReminder(report, saved);
+      return applyReviewReminder(report, saved, senseReport);
     } catch (error) {
       if (seq === reminderSeq && activeBank === bank) {
         homeReviewCard.hidden = homeReviewError.hidden = false;
@@ -740,23 +783,61 @@ const senseEngine = () => {
 };
 
 let senseMigrationInFlight = null;
-async function ensureSenseMigration(bank = activeBank) {
+let cachedStaticStudyContent = null;
+async function loadStaticStudyContent() {
+  if (cachedStaticStudyContent) return cachedStaticStudyContent;
+  const loaded = await loadData("./data/study-content.json").catch(() => null);
+  if (loaded?.schemaVersion === 1) cachedStaticStudyContent = loaded;
+  return cachedStaticStudyContent ?? { schemaVersion: 1, entries: {} };
+}
+
+function classifySenseMigrationError(error) {
+  const msg = String(error?.message ?? error ?? "");
+  if (error?.name === "QuotaExceededError" || /空間不足|quota/i.test(msg)) {
+    return "詞義遷移暫停：裝置儲存空間不足，已保留原有學習紀錄。";
+  }
+  if (/鎖|lock|已變更|其他分頁/i.test(msg)) {
+    return "詞義遷移暫停：資料鎖定中或已在其他分頁變更，稍後重試。";
+  }
+  return "詞義遷移暫停（已保留原有路徑）：" + msg;
+}
+
+function syncSenseEnableButton(disabled) {
+  const enableBtn = document.querySelector("#enable-sense-migration");
+  if (enableBtn) enableBtn.hidden = !disabled;
+}
+
+async function ensureSenseMigration(bank = activeBank, { forceEnable = false } = {}) {
   if (!bank?.units?.length) return null;
-  if (senseMigrationInFlight) return senseMigrationInFlight;
+  if (senseMigrationInFlight && !forceEnable) return senseMigrationInFlight;
   const task = (async () => {
     try {
+      const content = await loadStaticStudyContent();
       const source = senseSource([], aliases, studyRows, {
         sourceKey: localStorage.getItem("gsat:sheet") ?? "local",
         complete: false,
-        content: {},
+        kinds: sheetKinds,
+        content,
         approved: [],
       });
       return await learning().withSense(null, async tx => {
         if (tx.guard.revision !== revision) return null;
+        const head = tx.getMeta ? await tx.getMeta("head") : null;
+        if (head?.enabled === false && !forceEnable) {
+          syncSenseEnableButton(true);
+          return null;
+        }
         if ((await tx.load())?.status === "active") return null;
-        return migrateSenses(tx, bank, source);
+        const activeV2 = tx.getMeta ? await tx.getMeta("session") : null;
+        if (activeV2?.status === "active") return null;
+        const res = await migrateSenses(tx, bank, source, { forceEnable });
+        syncSenseEnableButton(false);
+        return res;
       });
-    } catch {
+    } catch (error) {
+      console.warn("詞義遷移失敗，維持原有路徑：", error);
+      const statusEl = document.querySelector("#sense-backup-status");
+      if (statusEl) statusEl.textContent = classifySenseMigrationError(error);
       return null;
     } finally {
       if (senseMigrationInFlight === task) senseMigrationInFlight = null;
@@ -990,9 +1071,17 @@ async function beginAdaptiveQuiz(unitId, mixed, mixLimitValue) {
   const bank = activeBank;
   const unitIds = mixed ?? [unitId];
   await ensureSenseMigration(bank);
+  let draws;
+  if (mixLimitValue != null) {
+    try {
+      const snap = await learning().studySnapshot();
+      draws = Object.fromEntries((snap.history.draws ?? []).map(r => [r.unitId, r.wordIds]));
+    } catch {}
+  }
   const plan = await senseEngine().plan(bank, {
     unitIds,
     limit: mixLimitValue ?? undefined,
+    ...(draws ? { draws } : {}),
   });
   if (round || !screen || screen.hidden || bank !== activeBank || (screen === detail && selectedUnitId !== unitId)) return;
   if (plan.status !== "active" || !plan.questions.length) {
@@ -1002,6 +1091,24 @@ async function beginAdaptiveQuiz(unitId, mixed, mixLimitValue) {
     quizError.hidden = false;
     quizError.textContent = error.message;
     return;
+  }
+  if (mixLimitValue != null && plan.drawnWordIds && Object.keys(plan.drawnWordIds).length) {
+    try {
+      await learning().writeStudy(revision, study => {
+        study.updateDraws(existing => {
+          const merged = new Map((existing ?? []).map(r => [r.unitId, r.wordIds]));
+          for (const [uid, wids] of Object.entries(plan.drawnWordIds)) {
+            if (Array.isArray(wids) && wids.length) merged.set(uid, wids);
+          }
+          return {
+            selected: plan.questions,
+            history: [...merged.entries()].map(([u, wordIds]) => ({ unitId: u, wordIds })),
+          };
+        });
+      });
+    } catch (error) {
+      console.warn("無法保存自適應抽題輪替紀錄：", error);
+    }
   }
   round = {
     id: newRoundId(),
@@ -1254,7 +1361,16 @@ async function answerQuestion(currentRound, index, position) {
       const next = await activeEngine.submit(question.id, position, {elapsedMs});
       currentRound.questions = next.questions;
       event = next.answers.at(-1);
-      if (next.status === "completed") currentRound.summary = await activeEngine.finish(next.id);
+      if (next.status === "completed") {
+        // Start finish() in parallel with speech/feedback so the final question never stalls.
+        currentRound.finishPromise = activeEngine.finish(next.id).then(summary => {
+          currentRound.summary = summary;
+          return summary;
+        }).catch(err => {
+          console.warn("載入結算摘要失敗：", err);
+          return null;
+        });
+      }
     } else {
       const unitId = question.unitId;
       const score = round.scores.get(unitId) ?? {unitId, totalQuestions: 0, correctCount: 0};
@@ -1334,7 +1450,12 @@ async function answerQuestion(currentRound, index, position) {
     return;
   }
   if (event.first || !round.isReview) {
-    round.mistakes.push({wordId: question.wordId, english: question.english, meaning: question.meaning});
+    round.mistakes.push({
+      wordId: question.wordId,
+      senseId: question.senseId ?? null,
+      english: question.english,
+      meaning: question.meaning,
+    });
   }
   if (!spelling) {
     buttons[position].classList.add("is-wrong");
@@ -1388,22 +1509,81 @@ function showResults(completed) {
   lastResultMistakeWordIds = !isReview
     ? [...new Set(mistakes.map(m => m.wordId).filter(Boolean))]
     : [];
+  lastResultMistakeSenseIds = !isReview
+    ? [...new Set(mistakes.map(m => m.senseId).filter(Boolean))]
+    : [];
 
   document.querySelector("#result-title").textContent = isReview ? "智慧複習完成"
     : advanced ? "進階學測型測驗完成" : "測驗完成";
-  const unmasteredCount = isReview
-    ? (completed.summary.unmastered
-      ? completed.summary.unmastered.length
-      : (completed.summary.targets ?? []).filter(t => t.level < 3).length)
-    : 0;
-  document.querySelector("#result-unit").textContent = isReview
-    ? `首次作答 · 重測 ${completed.summary.retests} 次 · 尚未掌握 ${unmasteredCount} 個`
-    : lastMix
-    ? lastMix.flatMap(id => {
-        const score = completed.scores.get(id);
-        return score ? [`${unitNames.get(id)} ${score.correctCount}/${score.totalQuestions}`] : [];
-      }).join(" · ")
-    : unitNames.get(unitId);
+
+  const scheduleSection = document.querySelector("#result-schedule-section");
+  const scheduleList = document.querySelector("#result-schedule-list");
+  function renderReviewSummary(summary) {
+    if (!isReview) return;
+    if (!summary) {
+      document.querySelector("#result-unit").textContent = "正在整理本輪複習統計…";
+      scheduleList.replaceChildren();
+      scheduleSection.hidden = true;
+      return;
+    }
+    let unmasteredCount = 0;
+    if (summary.unmastered) {
+      unmasteredCount = summary.unmastered.length;
+    } else {
+      const bySense = new Map();
+      for (const target of summary.targets ?? []) {
+        const key = target.senseId ?? target.wordId;
+        bySense.set(key, Math.min(bySense.get(key) ?? 3, target.level));
+      }
+      unmasteredCount = [...bySense.values()].filter(lv => lv < 3).length;
+    }
+    document.querySelector("#result-unit").textContent =
+      `首次作答 · 重測 ${summary.retests} 次 · 尚未掌握 ${unmasteredCount} 個`;
+    if (summary.targets?.length) {
+      const scheduleRows = summary.targets.map(target => {
+        const li = document.createElement("li");
+        li.className = "result-schedule-row";
+        const left = document.createElement("div");
+        left.className = "result-schedule-main";
+        const wordEl = document.createElement("strong");
+        wordEl.lang = "en";
+        wordEl.textContent = wordsById.get(target.wordId)?.english ?? target.wordId;
+        const skillEl = document.createElement("span");
+        skillEl.className = "result-schedule-skill";
+        skillEl.textContent = SKILL_LABELS[target.skill] ?? target.skill;
+        left.append(wordEl, skillEl);
+
+        const right = document.createElement("div");
+        right.className = "result-schedule-meta";
+        right.append(createMasteryBadge(target.level));
+        li.append(left, right);
+        return li;
+      });
+      scheduleList.replaceChildren(...scheduleRows);
+      scheduleSection.hidden = false;
+    } else {
+      scheduleList.replaceChildren();
+      scheduleSection.hidden = true;
+    }
+  }
+
+  if (isReview) {
+    renderReviewSummary(completed.summary ?? null);
+    if (!completed.summary && completed.finishPromise) {
+      void completed.finishPromise.then(summary => {
+        if (!resultScreen.hidden && summary) renderReviewSummary(summary);
+      });
+    }
+  } else {
+    document.querySelector("#result-unit").textContent = lastMix
+      ? lastMix.flatMap(id => {
+          const score = completed.scores.get(id);
+          return score ? [`${unitNames.get(id)} ${score.correctCount}/${score.totalQuestions}`] : [];
+        }).join(" · ")
+      : unitNames.get(unitId);
+    scheduleList.replaceChildren();
+    scheduleSection.hidden = true;
+  }
   resultBack.textContent = isReview ? (lastResultFromHome ? "返回首頁" : "返回錯題本") : "返回單元";
   document.querySelector("#correct-total").textContent = `${correctCount} / ${total}`;
   document.querySelector("#wrong-total").textContent = mistakes.length;
@@ -1414,35 +1594,6 @@ function showResults(completed) {
   ring.setAttribute("stroke-dasharray", circumference.toFixed(2));
   ring.setAttribute("stroke-dashoffset", (circumference * (1 - accuracy)).toFixed(2));
   ring.classList.toggle("is-pass", passed || accuracy === 1);
-
-  const scheduleSection = document.querySelector("#result-schedule-section");
-  const scheduleList = document.querySelector("#result-schedule-list");
-  if (isReview && completed.summary?.targets?.length) {
-    const scheduleRows = completed.summary.targets.map(target => {
-      const li = document.createElement("li");
-      li.className = "result-schedule-row";
-      const left = document.createElement("div");
-      left.className = "result-schedule-main";
-      const wordEl = document.createElement("strong");
-      wordEl.lang = "en";
-      wordEl.textContent = wordsById.get(target.wordId)?.english ?? target.wordId;
-      const skillEl = document.createElement("span");
-      skillEl.className = "result-schedule-skill";
-      skillEl.textContent = SKILL_LABELS[target.skill] ?? target.skill;
-      left.append(wordEl, skillEl);
-
-      const right = document.createElement("div");
-      right.className = "result-schedule-meta";
-      right.append(createMasteryBadge(target.level));
-      li.append(left, right);
-      return li;
-    });
-    scheduleList.replaceChildren(...scheduleRows);
-    scheduleSection.hidden = false;
-  } else {
-    scheduleList.replaceChildren();
-    scheduleSection.hidden = true;
-  }
 
   const guide = document.querySelector("#result-review-guide");
   const guideError = document.querySelector("#result-guide-error");
@@ -1468,10 +1619,12 @@ function showResults(completed) {
     item.append(word, definition);
     return item;
   });
+  const mistakesSection = document.querySelector("#result-mistakes-section");
   const list = document.querySelector("#mistake-list");
   list.replaceChildren(...items);
   list.hidden = items.length === 0;
-  document.querySelector("#no-mistakes").hidden = items.length > 0;
+  document.querySelector("#no-mistakes").hidden = true;
+  if (mistakesSection) mistakesSection.hidden = items.length === 0;
   showScreen(resultScreen);
   invalidateReviewReminder();
   void refreshReviewReminder({ force: true });
@@ -1923,6 +2076,15 @@ function reviewOptions() {
     category: control("category").value, limit: control("limit").valueAsNumber,
     minErrors: control("errors").valueAsNumber, minErrorRate: Number(control("rate").value)};
 }
+function senseReviewOptions(options = reviewOptions()) {
+  return {
+    ...options,
+    category: options.category || undefined,
+    textbook: options.textbook || undefined,
+    limit: Number.isInteger(options.limit) && options.limit > 0 ? options.limit : undefined,
+    minErrors: Number.isInteger(options.minErrors) && options.minErrors >= 0 ? options.minErrors : 0,
+  };
+}
 function reviewFailure(error) {
   reviewQuizError.hidden = false;
   reviewQuizError.textContent = error.message;
@@ -1934,7 +2096,11 @@ function updateReviewPractice() {
   reviewQuizError.hidden = true;
   try {
     const options = reviewOptions();
-    const picks = selectReview(reviewReport, options);
+    const senseRep = reviewReport.senseReport;
+    const useSense = Boolean(senseRep?.enabled);
+    const sensePicks = useSense ? selectSenses(senseRep, senseReviewOptions(options)) : [];
+    const legacyPicks = selectReview(reviewReport, options);
+    const picks = useSense && sensePicks.length ? sensePicks : (!useSense || reviewReport.senseLegacy?.length ? legacyPicks : []);
     const view = control("history").value;
     const listOptions = view === "mistakes" ? {...options, view} :
       {view, category: options.category, unitIds: options.unitIds, textbook: options.textbook};
@@ -1949,7 +2115,9 @@ function updateReviewPractice() {
     reviewStart.disabled = openingReview || !reviewReport.canStart;
     if (reviewReport.incompatible) reviewFailure(Error("請先結束舊版混合複習，已作答紀錄會保留。"));
     reviewQuizCount.textContent = picks.length
-      ? `本輪只練習 ${numberFormat.format(picks.length)} 個曾答錯的單字`
+      ? (useSense && sensePicks.length
+        ? `本輪只練習 ${numberFormat.format(sensePicks.length)} 個曾答錯的詞義`
+        : `本輪只練習 ${numberFormat.format(picks.length)} 個曾答錯的單字`)
       : "目前沒有符合條件且可出題的錯題。";
     reviewQuizNote.hidden = !reviewReport.missing.length;
     reviewQuizNote.textContent = `${reviewReport.missing.length} 個單字已不在題庫，保留紀錄並略過。`;
@@ -1965,10 +2133,15 @@ for (const radio of document.querySelectorAll('[name="review-direction"]')) {
 }
 syncReviewModeUI();
 
-function studyMistakes(words, title = "錯題學習") {
+async function studyMistakes(words, title = "錯題學習", senseIds = undefined) {
+  const snap = await senseEngine().snapshot().catch(() => null);
   return openStudy({words: words.map(w => studyCard(w, studyRows.get(w.id))), title,
     cursorId: "review:" + title, aliases, settings: activeBank.quizSettings.wordSettings,
-    storage: learning(), revision, loadData, onEnter: () => showScreen(studyScreen), onExit: showReview});
+    storage: learning(), revision, loadData,
+    catalog: snap?.catalog ?? undefined,
+    states: snap?.states ?? undefined,
+    senseIds,
+    onEnter: () => showScreen(studyScreen), onExit: showReview});
 }
 
 function renderReviewMetrics(stats) {
@@ -2085,17 +2258,17 @@ async function renderReview() {
     await ensureSenseMigration(activeBank);
     const [report, saved, senseReport] = await Promise.all([
       engine().query(activeBank),
-      engine().resume(),
-      senseEngine().query(activeBank).catch(() => null),
+      resolveActiveSession(),
+      querySenseState(activeBank).catch(() => null),
     ]);
     if (sequence !== reviewRead || reviewScreen.hidden) return;
-    applyReviewReminder(report, saved);
+    applyReviewReminder(report, saved, senseReport);
     const topPair = new Map();
     for (const pair of report.pairs) {
       if (!topPair.has(pair.from) && wordsById.has(pair.to)) topPair.set(pair.from, pair);
     }
     const senseCards = new Map((senseReport?.cards ?? []).map(c => [c.wordId, c]));
-    reviewReport = {...report, topPair, senseCards, senseLegacy: senseReport?.legacy ?? []};
+    reviewReport = {...report, topPair, senseReport, senseCards, senseLegacy: senseReport?.legacy ?? []};
     if (saved?.status === "incompatible") {
       resumeButton.hidden = true;
       resumeWrap.hidden = false;
@@ -2169,9 +2342,23 @@ async function startReviewQuiz(resume = false) {
   try {
     if (reviewScreen.hidden) await showReview();
     if (reviewScreen.hidden) return;
-    const saved = resume ? await engine().resume() : await engine().start(activeBank, reviewOptions());
+    let saved;
+    if (resume) {
+      saved = await resolveActiveSession();
+    } else {
+      const options = reviewOptions();
+      const useSense = Boolean(reviewReport?.senseReport?.enabled);
+      if (useSense) {
+        saved = await senseEngine().start(activeBank, senseReviewOptions(options));
+        if (saved?.status === "empty" && reviewReport?.senseLegacy?.length) {
+          saved = await engine().start(activeBank, options);
+        }
+      } else {
+        saved = await engine().start(activeBank, options);
+      }
+    }
     if (reviewScreen.hidden || round) return;
-    if (saved?.status === "study") return await studyMistakes(saved.words);
+    if (saved?.status === "study") return await studyMistakes(saved.words, "錯題學習", saved.senseIds);
     if (saved?.status !== "active") throw Error(saved?.skipped?.[0]?.reason ?? "沒有可複習的題目。");
     openReviewSession(saved);
   } catch (error) {
@@ -2197,7 +2384,14 @@ async function abandonReviewSession({ sessionId = null, returnTo = null } = {}) 
   const endReviewBtn = document.querySelector("#end-review-quiz");
   if (endReviewBtn) endReviewBtn.disabled = true;
   try {
-    await engine().abandon(sessionId);
+    const active = await resolveActiveSession();
+    if (active?.version === 2) {
+      await senseEngine().abandon(sessionId);
+    } else if (active?.version === 1) {
+      await engine().abandon(sessionId);
+    } else {
+      await Promise.allSettled([engine().abandon(sessionId), senseEngine().abandon(sessionId)]);
+    }
     invalidateReviewReminder();
     if (returnTo === "home") {
       showHome();
@@ -2243,16 +2437,31 @@ async function startHomeReview() {
   homeReviewAction.setAttribute("aria-busy", "true");
   homeReviewError.hidden = true;
   try {
-    const existing = await engine().resume();
+    const existing = await resolveActiveSession();
     if (home.hidden || round) return;
     if (existing?.status === "active") {
       openReviewSession(existing, null, { fromHome: true });
       return;
     }
-    const saved = await engine().start(activeBank, {
-      mode: "daily",
-      fallback: reverseMode ? "en-zh" : "zh-en",
-    });
+    const senseState = await querySenseState(activeBank).catch(() => null);
+    let saved;
+    if (senseState?.enabled) {
+      saved = await senseEngine().start(activeBank, {
+        mode: "daily",
+        fallback: reverseMode ? "en-zh" : "zh-en",
+      });
+      if (saved?.status === "empty" && senseState.legacy?.length) {
+        saved = await engine().start(activeBank, {
+          mode: "daily",
+          fallback: reverseMode ? "en-zh" : "zh-en",
+        });
+      }
+    } else {
+      saved = await engine().start(activeBank, {
+        mode: "daily",
+        fallback: reverseMode ? "en-zh" : "zh-en",
+      });
+    }
     if (home.hidden || round) return;
     if (saved?.status !== "active") {
       invalidateReviewReminder();
@@ -2281,12 +2490,20 @@ async function drillResultMistakes() {
   button.setAttribute("aria-busy", "true");
   errorEl.hidden = true;
   try {
-    const saved = await engine().start(activeBank, {
-      mode: "drill",
-      wordIds: lastResultMistakeWordIds,
-      limit: Math.min(200, lastResultMistakeWordIds.length),
-      fallback: reverseMode ? "en-zh" : "zh-en",
-    });
+    const senseState = await querySenseState(activeBank).catch(() => null);
+    const saved = senseState?.enabled && lastResultMistakeSenseIds.length
+      ? await senseEngine().start(activeBank, {
+          mode: "drill",
+          senseIds: lastResultMistakeSenseIds,
+          limit: Math.min(200, lastResultMistakeSenseIds.length),
+          fallback: reverseMode ? "en-zh" : "zh-en",
+        })
+      : await engine().start(activeBank, {
+          mode: "drill",
+          wordIds: lastResultMistakeWordIds,
+          limit: Math.min(200, lastResultMistakeWordIds.length),
+          fallback: reverseMode ? "en-zh" : "zh-en",
+        });
     if (resultScreen.hidden || round) return;
     if (saved?.status !== "active") throw Error(saved?.skipped?.[0]?.reason ?? "目前無法針對本次錯題建立練習。");
     openReviewSession(saved, "本次錯題加強");
@@ -3029,6 +3246,7 @@ document.querySelector("#rollback-sense-migration")?.addEventListener("click", a
       return rollbackSenseMigration(tx, head.backupId);
     });
     cachedSenseEngine = null;
+    syncSenseEnableButton(true);
     if (senseBackupStatus) {
       senseBackupStatus.textContent = res.changed
         ? `已回滾詞義遷移（epoch ${res.epoch}），既有作答紀錄均已保留。`
@@ -3036,6 +3254,21 @@ document.querySelector("#rollback-sense-migration")?.addEventListener("click", a
     }
   } catch (error) {
     if (senseBackupStatus) senseBackupStatus.textContent = "回滾失敗：" + error.message;
+  }
+});
+document.querySelector("#enable-sense-migration")?.addEventListener("click", async () => {
+  try {
+    const res = await ensureSenseMigration(activeBank, { forceEnable: true });
+    cachedSenseEngine = null;
+    invalidateReviewReminder();
+    void refreshReviewReminder({ force: true });
+    if (senseBackupStatus) {
+      senseBackupStatus.textContent = res
+        ? `已重新啟用詞義學習系統（generation ${res.generation}）。`
+        : "無法重新啟用，請確認目前沒有進行中的複習。";
+    }
+  } catch (error) {
+    if (senseBackupStatus) senseBackupStatus.textContent = "重新啟用失敗：" + error.message;
   }
 });
 
@@ -3709,7 +3942,9 @@ const syncStatus = document.querySelector("#sync-status");
 const clientField = document.querySelector("#google-id");
 const clientKey = "gsat:sheets-client";
 const studyRowsKey = "gsat:sheets-study:v1";
+const kindsKey = "gsat:sheets-kinds:v1";
 let studyRows = new Map();
+let sheetKinds = new Map();
 const aliasKey = "gsat:sheets-aliases";
 let nextPull = 0;
 const syncButton = document.querySelector("#sync-now");
@@ -3839,9 +4074,15 @@ async function synchronize(snapshot = false, login = false, withStudy = false) {
     localStorage.setItem(aliasKey, JSON.stringify([...aliases]));
     localStorage.setItem(baselineKey, JSON.stringify([...result.imported]));
     if (fullData) {
-      await learning().writeStudy(revision, () =>
-        localStorage.setItem(studyRowsKey, JSON.stringify([...result.studyRows])));
+      await learning().writeStudy(revision, () => {
+        localStorage.setItem(studyRowsKey, JSON.stringify([...result.studyRows]));
+        if (result.kinds) localStorage.setItem(kindsKey, JSON.stringify([...result.kinds]));
+      });
       studyRows = result.studyRows;
+      if (result.kinds) sheetKinds = result.kinds;
+    } else if (result.kinds) {
+      localStorage.setItem(kindsKey, JSON.stringify([...result.kinds]));
+      sheetKinds = result.kinds;
     }
     if (!snapshot) nextPull = Date.now() + 300000;
     syncStatus.textContent = (snapshot ? "私人快照" : "Google 題庫") + "已核對 " + aliases.size + " 筆。" +
@@ -3904,6 +4145,7 @@ async function setupSync() {
     clientField.value = localStorage.getItem(clientKey) || clientField.defaultValue;
   } catch {}
   try { studyRows = new Map(JSON.parse(localStorage.getItem(studyRowsKey) || "[]")); } catch {}
+  try { sheetKinds = new Map(JSON.parse(localStorage.getItem(kindsKey) || "[]")); } catch {}
   try { setDevice(production ? await deviceStore() : null); }
   catch { syncStatus.textContent = "無法讀取裝置授權，請檢查網站儲存空間。"; }
   const picker = document.querySelector("#snapshot-file");

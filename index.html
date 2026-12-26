@@ -559,15 +559,15 @@
           </div>
         </dl>
 
+        <div id="result-mistakes-section" class="group-section" hidden>
+          <p id="mistakes-title" class="group-header">本輪答錯的單字</p>
+          <p id="no-mistakes" class="group-list empty-inline-row" hidden>本輪沒有答錯的單字。</p>
+          <ul id="mistake-list" class="group-list mistake-list" role="list" hidden></ul>
+        </div>
+
         <div id="result-schedule-section" class="group-section" hidden>
           <p class="group-header">本次練習的各項能力</p>
           <ul id="result-schedule-list" class="group-list result-schedule-list" role="list"></ul>
-        </div>
-
-        <div class="group-section">
-          <p id="mistakes-title" class="group-header">本輪答錯的單字</p>
-          <p id="no-mistakes" class="group-list empty-inline-row">本輪沒有答錯的單字。</p>
-          <ul id="mistake-list" class="group-list mistake-list" role="list" hidden></ul>
         </div>
 
         <section id="result-review-guide" class="result-review-guide" aria-label="錯題複習引導" hidden>
@@ -913,6 +913,10 @@
             </button>
             <button id="rollback-sense-migration" type="button" class="list-row list-row-button">
               <span class="row-label row-danger">回滾詞義遷移</span>
+              <svg class="row-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18l6-6-6-6"></path></svg>
+            </button>
+            <button id="enable-sense-migration" type="button" class="list-row list-row-button" hidden>
+              <span class="row-label row-accent">重新啟用詞義學習系統</span>
               <svg class="row-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18l6-6-6-6"></path></svg>
             </button>
           </div>

@@ -54,10 +54,12 @@ async function exercise() {
   original.close();
   const beforeUpgrade=localStorage[studyKey];
   const {createLearningData,makeLearningBackup}=await import("/learning-data.js");
-  const {reviewEngine}=await import("/review.js");
-  const {historyRows,marker,pendingCount}=await import("/attempts.js");
+  const {reviewEngine,senseReviewEngine}=await import("/review.js");
+  const {historyRows,marker,pendingCount,readSenseMeta}=await import("/attempts.js");
   const data=createLearningData(localStorage,navigator.locks);
   const engine=reviewEngine(data,null);
+  const sense=senseReviewEngine(data,null);
+  const curSession=async(eng=engine,sEng=sense)=>(await sEng.activeSession())??(await sEng.resume())??(await eng.resume());
   await load();
   await wait(()=>!$("#home-review-action").hidden,"home allows a bank without scheduled events");
   const initial=await engine.query(bank);
@@ -66,7 +68,7 @@ async function exercise() {
   check(!$(".unit-mastery-tag").hidden && $(".unit-mastery-tag").textContent==="掌握 0%","unit mastery on home");
   click("#home-review-action");
   await wait(()=>!$("#quiz-screen").hidden,"home start");
-  const homeSession=await engine.resume();
+  const homeSession=await curSession();
   check(homeSession.initial===2 && homeSession.questions.every(q=>q.wordId==="w0") && homeSession.questions.map(q=>q.skill).join()==="zh-en,en-zh","home selected non-mistake");
   click("#end-review-quiz");
   await wait(()=>!$("#home-review-action").disabled && !$("#home-review-card").hidden && !$(".unit-row").closest("[hidden]"),"home return");
@@ -145,27 +147,29 @@ async function exercise() {
   click("#start-review-quiz");
   await wait(()=>!$("#quiz-screen").hidden,"smart");
   check(!$("#end-review-quiz").hidden,"early-end button visible in review");
-  const active=await engine.resume();
+  const active=await curSession();
   check(active.initial===mistakes().length && active.questions.every(q=>mistakes().some(m=>m.wordId===q.wordId)),"mixed selection");
   const first=active.questions[0];
   frame.contentDocument.querySelectorAll(".quiz-option")[first.options.findIndex(o=>!o.isCorrect)].click();
   await wait(()=>!$("#next-question").hidden,"retest");
-  const paused=await engine.pause();
+  const paused=await curSession();
   check(paused.index===1 && paused.questions.length===paused.initial+1,"retest queued");
   await load(); click("#review-tab");
   await wait(()=>!$("#review-resume").hidden,"resume");
   check(!$("#review-resume-wrap").hidden && !$("#review-abandon").hidden,"abandon button visible");
   click("#review-resume");
   await wait(()=>!$("#quiz-screen").hidden,"reopened");
-  const resumed=await engine.resume();
+  const resumed=await curSession();
   check(JSON.stringify(resumed)===JSON.stringify(paused),"order changed");
   check($("#question-meaning").textContent===(paused.questions[1].prompt??paused.questions[1].meaning),"cursor");
   while(!$("#quiz-screen").hidden){
-    const s=await engine.resume(), q=s.questions[s.index];
+    const s=await curSession(), q=s.questions[s.index];
     frame.contentDocument.querySelectorAll(".quiz-option")[q.options.findIndex(o=>o.isCorrect)].click();
     await wait(()=>$("#quiz-screen").hidden || $("#question-count").textContent.startsWith((s.index+2)+" /"),"advance");
   }
-  check($("#result-unit").textContent.includes("重測 1"),"summary "+$("#result-unit").textContent+" "+JSON.stringify((await engine.resume()).answers.map(e=>[e.attempt,e.isCorrect])));
+  await wait(()=>$("#result-unit").textContent.includes("重測 1"),"summary "+$("#result-unit").textContent);
+  check(!$("#result-mistakes-section").hidden && !$("#result-schedule-section").hidden,"result mistakes and schedule both visible");
+  check($("#result-mistakes-section").getBoundingClientRect().top < $("#result-schedule-section").getBoundingClientRect().top,"wrong words placed above schedule list");
   const corrected=await engine.query(bank);
   check(corrected.items.filter(item=>item.everWrong).every(item=>item.level===2),"review corrections earn Lv2");
   click("#review-tab");
@@ -180,18 +184,34 @@ async function exercise() {
   await wait(()=>!$("#review-resume-wrap").hidden && !$("#review-abandon").hidden,"paused for banner abandon");
   click("#review-abandon");
   await wait(()=>$("#review-resume-wrap").hidden,"abandoned from banner");
-  check(await engine.resume()===null,"session cleared after abandon");
+  check(await curSession()===null,"session cleared after abandon");
+  // B2: single-sense v2 review reload -> resume -> abandon
+  const singleSenseBtn=[...frame.contentDocument.querySelectorAll(".review-sense-btn")].find(b=>b.textContent==="練此義" && !b.disabled);
+  check(Boolean(singleSenseBtn),"single-sense practice button present");
+  singleSenseBtn.click();
+  await wait(()=>!$("#quiz-screen").hidden,"single-sense v2 started");
+  const v2Started=await sense.activeSession();
+  check(v2Started?.version===2,"single-sense session is v2");
+  await load(); click("#review-tab");
+  await wait(()=>!$("#review-resume").hidden && !$("#review-abandon").hidden,"v2 resume and abandon visible after reload");
+  click("#review-resume");
+  await wait(()=>!$("#quiz-screen").hidden,"v2 resumed after reload");
+  click("#leave-quiz");
+  await wait(()=>!$("#review-resume-wrap").hidden && !$("#review-abandon").hidden,"v2 paused for abandon");
+  click("#review-abandon");
+  await wait(()=>$("#review-resume-wrap").hidden,"v2 abandoned");
+  check(await sense.activeSession()===null,"v2 session cleared after abandon");
   const n=(await historyRows()).length;
   change("#review-mode","study"); click("#start-review-quiz");
   await wait(()=>!$("#study-screen").hidden,"study opened");
-  check($("#study-kk").textContent==="[test]" && $("#study-examples").textContent.includes("一句"),"enrichment");
+  check($("#study-kk").textContent==="[test]" && ($("#study-senses").textContent+$("#study-examples").textContent).includes("一句"),"enrichment");
   click("#study-close");
   await wait(()=>!$("#start-review-quiz").disabled,"return");
   check((await historyRows()).length===n,"study must not credit");
   change("#review-mode","custom"); change("#review-skill","spelling"); change("#review-limit","1");
   click("#start-review-quiz");
   await wait(()=>$("#quiz-options input"),"spelling");
-  $("#quiz-options input").value=(await engine.resume()).questions[0].english;
+  $("#quiz-options input").value=(await curSession()).questions[0].english;
   click("#quiz-options button");
   await wait(()=>!$("#result-screen").hidden,"spelling complete");
   check((await pendingCount())===1,"DEV changed original queue");
@@ -228,6 +248,7 @@ async function exercise() {
   check((await reopened.query(bank)).stats.untested===report.stats.untested,"smart touched new words");
   const restored=await data.restore(JSON.stringify(makeLearningBackup(bank,JSON.parse(beforeUpgrade))),snapshot.token);
   const other=reviewEngine(data,restored.revision);
+  const senseOther=senseReviewEngine(data,restored.revision);
   check((await other.history()).length===0 && !(await other.resume()),"stale events after restore");
   const restoredReport=await other.query(bank);
   check(restoredReport.stats.untested===4 && restoredReport.items.every(w=>w.level===0),"fabricated restore evidence");
@@ -254,15 +275,20 @@ async function exercise() {
   await wait(()=>!$(".unit-mistake-tag").hidden && $(".unit-mistake-tag").textContent.includes("1 錯題"),"unit mistake badge before daily");
   click("#home-review-action");
   await wait(()=>!$("#quiz-screen").hidden,"daily start");
-  const daily=await other.resume();
+  const daily=await curSession(other,senseOther);
   for(const [i,q] of daily.questions.entries()){
     await wait(()=>$("#question-count").textContent===(i+1)+" / 2","daily direction "+i);
     frame.contentDocument.querySelectorAll(".quiz-option")[q.options.findIndex(o=>o.isCorrect)].click();
   }
   await wait(()=>!$("#result-screen").hidden,"daily finish");
   frame.contentWindow.scrollTo(0, 400);
+  await wait(()=>frame.contentDocument.querySelectorAll("#result-schedule-list li").length===2,"daily schedule rows");
   const dailyRows=[...frame.contentDocument.querySelectorAll("#result-schedule-list li")];
   check(dailyRows.length===2 && dailyRows.every(row=>row.querySelector(".badge-lv2")),"daily both Lv2");
+  check($("#result-mistakes-section").hidden,"all-correct round hides mistakes section");
+  // B5: no redundant migration backups accumulated across cross-round answers
+  const senseBackups=(await readSenseMeta(restored.revision)).filter(r=>r.id[2]==="backup");
+  check(senseBackups.length<=1,"no redundant migration backups: "+senseBackups.length);
   click("#result-back");
   await wait(()=>$("#home-review-card").hidden && !$(".unit-row").closest("[hidden]"),"daily cleared");
   check(frame.contentWindow.scrollY === 0, "home returns at top");
@@ -281,34 +307,66 @@ async function exercise() {
   click("#study-hide-toggle");
   click("#study-close");
   await wait(()=>!$("#unit-detail").hidden,"return unit detail from study");
-  // Verify adaptive quiz option coordinates remain stable on answer (no layout jump)
+  // Deterministic option stability (both correct and wrong) + B6 adaptive draws rotation across reload
   const adaptiveRadio = frame.contentDocument.querySelector('input[name="unit-direction"][value="adaptive"]');
   adaptiveRadio.checked = true;
   adaptiveRadio.dispatchEvent(new Event("change", {bubbles:true}));
+  change("#unit-limit","custom");
+  $("#unit-limit-custom").value="3";
   click("#start-quiz");
   await wait(()=>!$("#quiz-screen").hidden && $("#quiz-mode").textContent.includes("自適應"),"adaptive quiz start");
-  const optButtons = [...frame.contentDocument.querySelectorAll(".quiz-option")];
-  check(optButtons.length === 4, "adaptive quiz renders 4 options");
-  const beforeTops = optButtons.map(b => Math.round(b.getBoundingClientRect().top));
-  optButtons[0].click();
-  await wait(()=>optButtons.some(b => b.classList.contains("is-correct")),"adaptive answer graded");
-  const afterTops = optButtons.map(b => Math.round(b.getBoundingClientRect().top));
-  check(optButtons.some(b => b.dataset.state === "correct" && b.querySelector(".quiz-option-state")),"non-color icon + state");
-  if (!optButtons.some(b => b.classList.contains("is-wrong"))) {
-    check(beforeTops.every((t, i) => Math.abs(t - afterTops[i]) <= 2), "no option jump on correct");
-  }
+  // Question 1: deterministic WRONG answer -> same DOM nodes, non-color icon + state
+  const optButtons1 = [...frame.contentDocument.querySelectorAll(".quiz-option")];
+  check(optButtons1.length === 4, "adaptive quiz renders 4 options");
+  const q1Meaning = $("#question-meaning").textContent;
+  const wrongIdx = optButtons1.findIndex(b => bank.words.some(w => !q1Meaning.includes(w.chineseMeanings[0]) && b.textContent.includes(w.english)));
+  optButtons1[Math.max(0, wrongIdx)].click();
+  await wait(()=>!$("#next-question").hidden,"adaptive wrong answer stopped for manual advance");
+  const afterWrongNodes = [...frame.contentDocument.querySelectorAll(".quiz-option")];
+  check(optButtons1.every((el, i) => el === afterWrongNodes[i]), "wrong answer keeps exact same option DOM nodes");
+  check(optButtons1.some(b => b.dataset.state === "wrong" && b.querySelector(".quiz-option-state")), "wrong non-color icon + state");
+  check(optButtons1.some(b => b.dataset.state === "correct" && b.querySelector(".quiz-option-state")), "correct non-color icon + state");
+  click("#next-question");
+  await wait(()=>$("#question-count").textContent.startsWith("2 /"),"adaptive question 2");
+  // Question 2: deterministic CORRECT answer -> same DOM nodes, top/height diff <= 2px
+  const optButtons2 = [...frame.contentDocument.querySelectorAll(".quiz-option")];
+  const beforeRects = optButtons2.map(b => b.getBoundingClientRect());
+  const q2Meaning = $("#question-meaning").textContent;
+  const okIdx = optButtons2.findIndex(b => bank.words.some(w => q2Meaning.includes(w.chineseMeanings[0]) && b.textContent.includes(w.english)));
+  optButtons2[Math.max(0, okIdx)].click();
+  await wait(()=>optButtons2.some(b => b.dataset.state === "correct"),"adaptive correct answer graded");
+  const afterRects = optButtons2.map(b => b.getBoundingClientRect());
+  check(beforeRects.every((r, i) => Math.abs(r.top - afterRects[i].top) <= 2 && Math.abs(r.height - afterRects[i].height) <= 2), "no option jump on correct");
   click("#leave-quiz");
   await wait(()=>!$("#unit-detail").hidden,"leave adaptive quiz");
+  const drawsAfterAdaptive1 = JSON.parse(localStorage[studyKey]).draws?.find(d => d.unitId === "u")?.wordIds ?? [];
+  check(drawsAfterAdaptive1.length === 3, "B6 adaptive round 1 persisted 3 draws");
+  // Reload and start round 2 with limit 2 -> must draw the remaining 2 unseen words
+  await load();
+  click(".unit-row");
+  await wait(()=>!$("#unit-detail").hidden,"unit detail after reload for adaptive round 2");
+  const adaptiveRadio2 = frame.contentDocument.querySelector('input[name="unit-direction"][value="adaptive"]');
+  adaptiveRadio2.checked = true;
+  adaptiveRadio2.dispatchEvent(new Event("change", {bubbles:true}));
+  change("#unit-limit","custom");
+  $("#unit-limit-custom").value="2";
+  click("#start-quiz");
+  await wait(()=>!$("#quiz-screen").hidden && $("#quiz-mode").textContent.includes("自適應"),"adaptive round 2 start");
+  const drawsAfterAdaptive2 = JSON.parse(localStorage[studyKey]).draws?.find(d => d.unitId === "u")?.wordIds ?? [];
+  check(drawsAfterAdaptive2.length === 5 && new Set(drawsAfterAdaptive2).size === 5, "B6 adaptive round 2 rotated remaining unseen words");
+  click("#leave-quiz");
+  await wait(()=>!$("#unit-detail").hidden,"leave adaptive round 2");
   const zhRadio = frame.contentDocument.querySelector('input[name="unit-direction"][value="zh"]');
   zhRadio.checked = true;
   zhRadio.dispatchEvent(new Event("change", {bubbles:true}));
+  change("#unit-limit","all");
   click("#review-tab");
   await wait(()=>!$("#start-review-quiz").disabled,"offline review");
   change("#review-mode","weak");
   click("#start-review-quiz");
   await wait(()=>!$("#quiz-screen").hidden,"offline weak mode");
   check($("#quiz-title").textContent.includes("弱點特訓"),"weak title");
-  const prior=JSON.parse(localStorage[studyKey]);
+  const {draws: _priorDraws, ...prior}=JSON.parse(localStorage[studyKey]);
   for (const count of [3, 2]) {
     await load();
     if (count===3) {
@@ -335,6 +393,56 @@ async function exercise() {
   check(!(await data.snapshot(bank)).history.draws,"legacy restore clears draws");
   await data.restore(backup,(await data.snapshot(bank)).token);
   check((await data.snapshot(bank)).history.draws[0].wordIds.length===5,"restore draw history");
+  // B1 + B3: gsat:sheets-kinds:v1 persistence, multi-sense 1-wrong vs 2-wrong daily 4 questions, and authorized context-sense <mark>
+  localStorage.setItem("gsat:sheets-kinds:v1", JSON.stringify([["w0", "單字"], ["w1", "單字"]]));
+  const restoredKinds = new Map(JSON.parse(localStorage.getItem("gsat:sheets-kinds:v1") || "[]"));
+  check(restoredKinds.get("w0") === "單字" && restoredKinds.size === 2, "B3 sheets kinds persisted");
+  const {senseSource} = await import("/sheets.js");
+  const {migrateSenses} = await import("/sense-migration.js");
+  const {recommendSenses} = await import("/sense-review.js");
+  const polyBank = structuredClone(bank);
+  polyBank.words[0].chineseMeanings = ["義0", "別義0"];
+  polyBank.words[0].senses = [{partOfSpeech: "n.", meaning: "義0"}, {partOfSpeech: "n.", meaning: "別義0"}];
+  const w0Eng = polyBank.words[0].english;
+  const polyContent = {schemaVersion: 1, entries: {w0: {examples: {
+    ex0: {sentence: `Write your ${w0Eng} here.`, translation: "不應洩露的翻譯", senseId: "ext-s0", quizAllowed: true},
+    ex1: {sentence: `Read the ${w0Eng} aloud.`, translation: "不應洩露的翻譯二", senseId: "ext-s1", quizAllowed: true},
+  }}}};
+  const polyRev = (await data.snapshot(bank)).token[2];
+  const polyData = createLearningData(localStorage, navigator.locks);
+  await polyData.writeBank(polyRev, bank, s => s.commitBatch(bank, JSON.stringify(bank), polyBank));
+  const polySource = senseSource([], new Map(), new Map(), {
+    sourceKey: "local", complete: false, kinds: restoredKinds, content: polyContent,
+    approved: [
+      {wordId: "w0", externalId: "ext-s0", senseId: null, pos: "n.", meaningZh: "義0", exampleIds: ["ex0"], importance: null, source: "test"},
+      {wordId: "w0", externalId: "ext-s1", senseId: null, pos: "n.", meaningZh: "別義0", exampleIds: ["ex1"], importance: null, source: "test"},
+    ],
+  });
+  await polyData.withSense(null, tx => migrateSenses(tx, polyBank, polySource, {forceEnable: true}));
+  const polyEngine = senseReviewEngine(polyData, polyRev);
+  const polySnap = await polyEngine.snapshot();
+  const w0Senses = polySnap.catalog.words.find(w => w.wordId === "w0").senses;
+  check(w0Senses.length === 2, "B1 polysemous word has 2 senses");
+  // Miss only sense 0 -> recommendSenses must exclude untested sense 1
+  const p0 = await polyEngine.plan(polyBank, {unitIds: ["u"], senseIds: [w0Senses[0].senseId], limit: 1, random: () => 0.1});
+  const wrong0 = p0.questions[0].options.findIndex(o => !o.isCorrect);
+  await polyEngine.quiz(p0.questions[0], wrong0, {sessionId: "poly-1", mode: "自適應", upload: false}, {id: "poly-1", unitId: "u", totalQuestions: 0, correctCount: 0});
+  const rep1 = await polyEngine.query(polyBank);
+  check(rep1.items.length === 1 && recommendSenses(rep1).length === 1, "B1 untested sense excluded: " + JSON.stringify(rep1.items.map(i => [i.sense.meaningZh, i.available])));
+  // Miss sense 1 too -> daily two-pass produces 4 initial questions (2 zh-en + 2 en-zh)
+  const p1 = await polyEngine.plan(polyBank, {unitIds: ["u"], senseIds: [w0Senses[1].senseId], limit: 1, random: () => 0.1});
+  const wrong1 = p1.questions[0].options.findIndex(o => !o.isCorrect);
+  await polyEngine.quiz(p1.questions[0], wrong1, {sessionId: "poly-2", mode: "自適應", upload: false}, {id: "poly-2", unitId: "u", totalQuestions: 0, correctCount: 0});
+  const rep2 = await polyEngine.query(polyBank);
+  check(rep2.cards.length === 1 && rep2.cards[0].items.length === 2, "B1 two wrong senses aggregated into 1 card");
+  const polyDaily = await polyEngine.start(polyBank, {mode: "daily", random: () => 0.2});
+  check(polyDaily.initial === 4 && polyDaily.questions.slice(0, 2).every(q => q.skill === "zh-en") && polyDaily.questions.slice(2, 4).every(q => q.skill === "en-zh"), "B1 daily two-pass has 4 questions (2 zh-en + 2 en-zh)");
+  await polyEngine.abandon(polyDaily.id);
+  // B3: authorized static example builds context-sense question with range and no translation leak
+  const {createSenseFactory} = await import("/adaptive-quiz.js");
+  const ctxFactory = createSenseFactory({bank: polyBank, catalog: polySnap.catalog});
+  const ctxQ = ctxFactory.build(w0Senses[0].senseId, "context-sense", () => 0.2);
+  check(ctxQ && ctxQ.skill === "context-sense" && ctxQ.prompt.slice(...ctxQ.range) === w0Eng && !JSON.stringify(ctxQ).includes("不應洩露"), "B3 authorized static example builds context-sense without translation leak");
   return timings.join(",");
 }
 
