@@ -333,22 +333,25 @@ async function exercise() {
   $("#unit-limit-custom").value="3";
   click("#start-quiz");
   await wait(()=>!$("#quiz-screen").hidden && $("#quiz-mode").textContent.includes("自適應"),"adaptive quiz start");
-  // Question 1: deterministic WRONG answer -> same DOM nodes, non-color icon + state
+  await wait(()=>!$("#quiz-screen").classList.contains("nav-enter-forward") && !$("#quiz-screen").classList.contains("nav-enter-back"),"quiz entrance settled");
+  // Question 1: deterministic WRONG answer -> all 4 options keep exact DOM nodes and left/top/width/height <= 2px
   const optButtons1 = [...frame.contentDocument.querySelectorAll(".quiz-option")];
   check(optButtons1.length === 4, "adaptive quiz renders 4 options");
   const beforeWrongRects = optButtons1.map(b => b.getBoundingClientRect());
   const q1Meaning = $("#question-meaning").textContent;
   const wrongIdx = optButtons1.findIndex(b => bank.words.some(w => !q1Meaning.includes(w.chineseMeanings[0]) && b.textContent.includes(w.english)));
-  optButtons1[Math.max(0, wrongIdx)].click();
+  check(wrongIdx >= 0, "found deterministic wrong option");
+  optButtons1[wrongIdx].click();
   await wait(()=>!$("#next-question").hidden,"adaptive wrong answer stopped for manual advance");
   const afterWrongNodes = [...frame.contentDocument.querySelectorAll(".quiz-option")];
   check(optButtons1.every((el, i) => el === afterWrongNodes[i]), "wrong answer keeps exact same option DOM nodes");
-  check(Math.abs(beforeWrongRects[0].top - afterWrongNodes[0].getBoundingClientRect().top) <= 2 && Math.abs(beforeWrongRects[0].width - afterWrongNodes[0].getBoundingClientRect().width) <= 2, "wrong answer top/width stable");
-  check(optButtons1.some(b => b.dataset.state === "wrong" && b.querySelector(".quiz-option-state")), "wrong non-color icon + state");
+  const afterWrongRects = afterWrongNodes.map(b => b.getBoundingClientRect());
+  check(beforeWrongRects.every((r, i) => Math.abs(r.left - afterWrongRects[i].left) <= 2 && Math.abs(r.top - afterWrongRects[i].top) <= 2 && Math.abs(r.width - afterWrongRects[i].width) <= 2 && Math.abs(r.height - afterWrongRects[i].height) <= 2), "no option jump on wrong");
+  check(optButtons1[wrongIdx].dataset.state === "wrong" && optButtons1[wrongIdx].querySelector(".quiz-option-state"), "wrong non-color icon + state");
   check(optButtons1.some(b => b.dataset.state === "correct" && b.querySelector(".quiz-option-state")), "correct non-color icon + state");
   click("#next-question");
   await wait(()=>$("#question-count").textContent.startsWith("2 /"),"adaptive question 2");
-  // Question 2: deterministic CORRECT answer -> same DOM nodes, top/height/width diff <= 2px, advances to Q3
+  // Question 2: deterministic CORRECT answer -> all 4 options keep exact DOM nodes and left/top/width/height <= 2px, advances to Q3
   const optButtons2 = [...frame.contentDocument.querySelectorAll(".quiz-option")];
   const beforeRects = optButtons2.map(b => b.getBoundingClientRect());
   const q2Meaning = $("#question-meaning").textContent;
@@ -360,7 +363,7 @@ async function exercise() {
   check(optButtons2.every((el, i) => el === afterOkNodes[i]), "correct answer keeps exact same option DOM nodes");
   check(!optButtons2[okIdx].classList.contains("is-wrong") && optButtons2[okIdx].querySelector(".quiz-option-state"), "correct button has check icon and no wrong class");
   const afterRects = optButtons2.map(b => b.getBoundingClientRect());
-  check(beforeRects.every((r, i) => Math.abs(r.top - afterRects[i].top) <= 2 && Math.abs(r.height - afterRects[i].height) <= 2 && Math.abs(r.width - afterRects[i].width) <= 2), "no option jump on correct");
+  check(beforeRects.every((r, i) => Math.abs(r.left - afterRects[i].left) <= 2 && Math.abs(r.top - afterRects[i].top) <= 2 && Math.abs(r.width - afterRects[i].width) <= 2 && Math.abs(r.height - afterRects[i].height) <= 2), "no option jump on correct");
   await wait(()=>$("#question-count").textContent.startsWith("3 /"),"correct answer advances to Q3");
   click("#leave-quiz");
   await wait(()=>!$("#unit-detail").hidden,"leave adaptive quiz");
@@ -467,30 +470,52 @@ async function exercise() {
   const ctxFactory = createSenseFactory({bank: polyBank, catalog: polySnap.catalog});
   const ctxQ = ctxFactory.build(w0Senses[0].senseId, "context-sense", () => 0.2);
   check(ctxQ && ctxQ.skill === "context-sense" && ctxQ.prompt.slice(...ctxQ.range) === w0Eng && !JSON.stringify(ctxQ).includes("不應洩露"), "B3 authorized static example builds context-sense without translation leak");
-  // B3: 5-key atomic rollback on simulated quota failure on key #5 (gsat:sheets-kinds:v1)
-  const syncKeys = ["gsat-vocabulary:bank:v1", "gsat:sheets-aliases", "gsat:sheets-imported", "gsat:sheets-study:v1", "gsat:sheets-kinds:v1"];
-  const before5 = Object.fromEntries(syncKeys.map(k => [k, localStorage.getItem(k)]));
-  const origSet = Storage.prototype.setItem;
-  Storage.prototype.setItem = function(k, v) {
-    if (k === "gsat:sheets-kinds:v1") throw Object.assign(new Error("QuotaExceeded"), {name: "QuotaExceededError"});
-    return origSet.call(this, k, v);
+  // B3: call real exported writeSyncStorageAtomically on size-inversion quota (220 chars: [200,2,2,2,2] -> [100,89,2,2,34])
+  const {writeSyncStorageAtomically} = await import("/sheets.js");
+  const invMap = new Map([["k0", "a".repeat(200)], ["k1", "bb"], ["k2", "cc"], ["k3", "dd"], ["k4", "ee"]]);
+  const invTotal = () => [...invMap.values()].reduce((s, v) => s + v.length, 0);
+  const invStore = {
+    getItem: k => invMap.has(k) ? invMap.get(k) : null,
+    removeItem: k => invMap.delete(k),
+    setItem: (k, v) => {
+      const nextTotal = invTotal() - (invMap.get(k)?.length ?? 0) + v.length;
+      if (nextTotal > 220) throw Object.assign(new Error("QuotaExceeded"), {name: "QuotaExceededError"});
+      invMap.set(k, v);
+    },
   };
-  let rollbackThrew = false;
+  let invThrew = false;
   try {
-    const prev5 = syncKeys.map(k => [k, localStorage.getItem(k)]);
-    try {
-      localStorage.setItem("gsat:sheets-aliases", JSON.stringify([["w0", "new-remote"]]));
-      localStorage.setItem("gsat:sheets-kinds:v1", JSON.stringify([["w0", "片語"]]));
-    } catch (err) {
-      Storage.prototype.setItem = origSet;
-      for (const [k, v] of prev5) {
-        if (v === null) localStorage.removeItem(k);
-        else localStorage.setItem(k, v);
-      }
-      throw err;
+    writeSyncStorageAtomically(invStore, [
+      ["k0", "x".repeat(100)], ["k1", "y".repeat(89)], ["k2", "zz"], ["k3", "ww"], ["k4", "q".repeat(34)],
+    ]);
+  } catch { invThrew = true; }
+  check(invThrew && invStore.getItem("k0") === "a".repeat(200) && invStore.getItem("k1") === "bb" && invStore.getItem("k4") === "ee",
+    "B3 real writeSyncStorageAtomically handles size-inversion rollback");
+  // B1/B5: readError fault injection -> Home & Review block legacy fallback and show error instead of starting word-level review
+  const origGet = frame.contentWindow.IDBObjectStore.prototype.get;
+  const origGetAll = frame.contentWindow.IDBObjectStore.prototype.getAll;
+  frame.contentWindow.IDBObjectStore.prototype.get = function(key) {
+    if (Array.isArray(key) && key[0] === "sense-v1") {
+      throw new Error("injected sense IDB read failure");
     }
-  } catch { rollbackThrew = true; } finally { Storage.prototype.setItem = origSet; }
-  check(rollbackThrew && syncKeys.every(k => localStorage.getItem(k) === before5[k]), "B3 5-key atomic rollback restores all keys on quota error");
+    return origGet.apply(this, arguments);
+  };
+  frame.contentWindow.IDBObjectStore.prototype.getAll = function(range) {
+    if (Array.isArray(range?.lower) && range.lower[0] === "sense-v1") {
+      throw new Error("injected sense IDB read failure");
+    }
+    return origGetAll.apply(this, arguments);
+  };
+  try {
+    click("#review-tab");
+    await wait(() => !$("#review-quiz-error").hidden && $("#start-review-quiz").disabled, "B1/B5 readError blocks review legacy fallback");
+    check($("#review-list").children.length === 0, "B1/B5 readError shows no legacy review rows");
+    click("#units-tab");
+    await wait(() => !$("#home-review-error").hidden && $("#home-review-action").hidden, "B1/B5 readError blocks home legacy fallback");
+  } finally {
+    frame.contentWindow.IDBObjectStore.prototype.get = origGet;
+    frame.contentWindow.IDBObjectStore.prototype.getAll = origGetAll;
+  }
   return timings.join(",");
 }
 

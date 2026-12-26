@@ -224,3 +224,44 @@ export function senseSource(rows, aliases, studyRows, options={}) {
   return {...options, aliases, studyRows,
     kinds:rows.length ? extractKinds(rows,aliases) : options.kinds ?? new Map()};
 }
+
+// Two-pass shrink-first rollback guarantees total storage never exceeds the
+// pre-write footprint during recovery, even when one key shrinks and another grows.
+export function writeSyncStorageAtomically(storage, entries) {
+  const snapshots = entries.map(([key, next]) => ({
+    key,
+    prev: storage.getItem(key),
+    next,
+  }));
+  const written = [];
+  try {
+    for (const item of snapshots) {
+      if (item.next === null) storage.removeItem(item.key);
+      else storage.setItem(item.key, item.next);
+      written.push(item);
+    }
+  } catch (writeError) {
+    const rollbackErrors = [];
+    const restore = item => {
+      try {
+        if (item.prev === null) storage.removeItem(item.key);
+        else storage.setItem(item.key, item.prev);
+      } catch (err) {
+        rollbackErrors.push({key: item.key, error: err});
+      }
+    };
+    const reversed = [...written].reverse();
+    // Pass 1: free space first (keys that grew or were newly created).
+    for (const item of reversed) {
+      const nextLen = item.next === null ? 0 : item.next.length;
+      if (item.prev === null || item.prev.length < nextLen) restore(item);
+    }
+    // Pass 2: restore remaining keys (keys that shrank or stayed the same size).
+    for (const item of reversed) {
+      const nextLen = item.next === null ? 0 : item.next.length;
+      if (item.prev !== null && item.prev.length >= nextLen) restore(item);
+    }
+    if (rollbackErrors.length) writeError.rollbackErrors = rollbackErrors;
+    throw writeError;
+  }
+}

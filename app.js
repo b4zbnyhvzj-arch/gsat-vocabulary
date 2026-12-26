@@ -3,7 +3,7 @@ import {openStudy, closeStudy} from "./study.js";
 import {production, defaultSheet} from "./environment.js";
 import {deviceStore, registerDevice, syncService} from "./device-sync.js";
 import {play, startSpeech, finishSpeech, stopSpeech, endPromptRetries} from "./pronunciation.js";
-import {studyCard, readSheets, verifySource, headers, prepareSheets, authorize, prepareIdentity, senseSource} from "./sheets.js";
+import {studyCard, readSheets, verifySource, headers, prepareSheets, authorize, prepareIdentity, senseSource, writeSyncStorageAtomically} from "./sheets.js";
 import {questionSource, reviewEngine, senseReviewEngine, selectReview, filterReview, recommendReview, REVIEW} from "./review.js";
 import {selectSenses, recommendSenses} from "./sense-review.js";
 import {migrateSenses, rollbackSenseMigration, restoreSenseBackup} from "./sense-migration.js";
@@ -16,7 +16,7 @@ import {ADVANCED_QUESTION_TYPE, createAdvancedQuiz, createMixedQuiz, createQuiz,
 import {planOfficialImport} from "./official-bank.js";
 import {APP_VERSION, RESTORE_JOURNAL, RESTORE_REVISION, createLearningData, makeLearningBackup, parseLearningBackup} from "./learning-data.js";
 import {
-  BANK_SCHEMA_VERSION, BANK_STORAGE_KEY, DuplicateWordError, mergeBanks, parseBank, validateBank, quizReadyWords,
+  BANK_SCHEMA_VERSION, BANK_STORAGE_KEY, DuplicateWordError, createBankStorage, mergeBanks, parseBank, validateBank, quizReadyWords,
 } from "./bank.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -399,9 +399,20 @@ function renderHomeReviewCard() {
     homeReviewCard.hidden = true;
     return;
   }
-  homeReviewCard.hidden = !reminderState.activeSession && !reminderState.incompatible && !reminderState.roundCount;
+  const {roundCount, wordCount, isSense, activeSession, stats, incompatible, readError} = reminderState;
+  homeReviewCard.hidden = !activeSession && !incompatible && !roundCount && !readError;
+  if (readError && !activeSession) {
+    homeReviewCard.className = "home-review-card is-clear";
+    homeReviewLabel.textContent = "今日建議複習";
+    homeReviewTitle.textContent = "暫時無法讀取詞義學習紀錄";
+    homeReviewMeta.hidden = true;
+    homeReviewAction.hidden = true;
+    if (homeReviewAbandon) homeReviewAbandon.hidden = true;
+    homeReviewError.textContent = "讀取詞義資料時發生錯誤，請稍後重試：" + (readError.message ?? readError);
+    homeReviewError.hidden = false;
+    return;
+  }
   homeReviewError.hidden = true;
-  const {roundCount, wordCount, isSense, activeSession, stats, incompatible} = reminderState;
   const mode = REVIEW_MODES[activeSession?.mode]?.label ?? "錯題智慧複習";
   homeReviewCard.className = "home-review-card " + (activeSession ? "is-active" : roundCount ? "is-ready" : "is-clear");
   homeReviewLabel.textContent = activeSession ? "繼續練習" : "今日建議複習";
@@ -523,7 +534,15 @@ function applyReviewReminder(report, saved, senseReport = null) {
   let wordCount = baseRec.roundCount;
   let picks = baseRec.picks;
   let isSense = false;
-  if (senseReport?.enabled) {
+  let readError = null;
+  if (senseReport?.readError) {
+    // Never fall back to legacy word-level recommendations when sense read fails.
+    picks = [];
+    roundCount = 0;
+    wordCount = 0;
+    isSense = true;
+    readError = senseReport.readError;
+  } else if (senseReport?.enabled) {
     // Strictly isolate sense recommendations from legacy word-level mistakes.
     const sensePicks = recommendSenses(senseReport);
     picks = sensePicks;
@@ -532,7 +551,7 @@ function applyReviewReminder(report, saved, senseReport = null) {
     isSense = true;
   }
   reminderState = {
-    ready: true, ...baseRec, picks, roundCount, wordCount, isSense, empty: roundCount === 0,
+    ready: true, ...baseRec, picks, roundCount, wordCount, isSense, readError, empty: roundCount === 0,
     incompatible: saved?.status === "incompatible",
     activeSession: saved?.status === "active" ? saved : null,
   };
@@ -608,7 +627,7 @@ function refreshReviewReminder({ force = false } = {}) {
       const [report, saved, senseReport] = await Promise.all([
         engine().query(bank),
         resolveActiveSession(),
-        querySenseState(bank).catch(() => null),
+        querySenseState(bank),
       ]);
       if (seq !== reminderSeq || activeBank !== bank) return reminderState;
       return applyReviewReminder(report, saved, senseReport);
@@ -632,7 +651,9 @@ function refreshReviewReminder({ force = false } = {}) {
 const studyButton = document.querySelector("#start-study");
 studyButton.onclick = async () => {
   await ensureSenseMigration(activeBank);
-  const snap = await senseEngine().snapshot().catch(() => null);
+  let snap = null;
+  try { snap = await senseEngine().snapshot(); }
+  catch (error) { reportSenseReadError("開啟學習頁", error); }
   return openStudy({
     words: selectedUnitWords().map(word => studyCard(word, studyRows.get(word.id))),
     title: detailTitle.textContent,
@@ -2124,6 +2145,16 @@ function updateReviewPractice() {
   try {
     const options = reviewOptions();
     const senseRep = reviewReport.senseReport;
+    if (senseRep?.readError) {
+      reviewReport.canStart = false;
+      reviewStart.disabled = true;
+      reviewQuizCount.textContent = "";
+      renderReviewList([]);
+      const legacySection = document.querySelector("#review-legacy-section");
+      if (legacySection) legacySection.hidden = true;
+      reviewFailure(new Error("暫時無法讀取詞義學習紀錄，請重新整理或稍後再試：" + (senseRep.readError.message ?? senseRep.readError)));
+      return;
+    }
     const useSense = Boolean(senseRep?.enabled);
     const sensePicks = useSense ? selectSenses(senseRep, senseReviewOptions(options)) : [];
     const legacyPicks = useSense ? [] : selectReview(reviewReport, options);
@@ -2298,7 +2329,7 @@ async function renderReview() {
     const [report, saved, senseReport] = await Promise.all([
       engine().query(activeBank),
       resolveActiveSession(),
-      querySenseState(activeBank).catch(() => null),
+      querySenseState(activeBank),
     ]);
     if (sequence !== reviewRead || reviewScreen.hidden) return;
     applyReviewReminder(report, saved, senseReport);
@@ -2386,6 +2417,7 @@ async function startReviewQuiz(resume = false) {
       saved = await resolveActiveSession();
     } else {
       const options = reviewOptions();
+      if (reviewReport?.senseReport?.readError) throw reviewReport.senseReport.readError;
       const useSense = Boolean(reviewReport?.senseReport?.enabled);
       if (useSense) {
         saved = await senseEngine().start(activeBank, { ...senseReviewOptions(options), source: { studyRows } });
@@ -2479,7 +2511,8 @@ async function startHomeReview() {
       openReviewSession(existing, null, { fromHome: true });
       return;
     }
-    const senseState = await querySenseState(activeBank).catch(() => null);
+    const senseState = await querySenseState(activeBank);
+    if (senseState?.readError) throw senseState.readError;
     let saved;
     if (senseState?.enabled) {
       saved = await senseEngine().start(activeBank, {
@@ -2487,13 +2520,11 @@ async function startHomeReview() {
         fallback: reverseMode ? "en-zh" : "zh-en",
         source: { studyRows },
       });
-    } else if (!senseState?.readError) {
+    } else {
       saved = await engine().start(activeBank, {
         mode: "daily",
         fallback: reverseMode ? "en-zh" : "zh-en",
       });
-    } else {
-      throw senseState.readError;
     }
     if (home.hidden || round) return;
     if (saved?.status !== "active") {
@@ -2524,9 +2555,10 @@ async function drillResultMistakes() {
   errorEl.hidden = true;
   try {
     const senseState = await querySenseState(activeBank);
+    if (senseState?.readError) throw senseState.readError;
     let saved;
     if (senseState?.enabled) {
-      const snap = await senseEngine().snapshot().catch(() => null);
+      const snap = await senseEngine().snapshot();
       const boundSenseIds = new Set(lastResultMistakeSenseIds);
       const unboundWordIds = new Set();
       if (snap?.catalog) {
@@ -4150,24 +4182,25 @@ async function synchronize(snapshot = false, login = false, withStudy = false) {
     const result = prepareSheets(activeBank, data, baseline);
     const expected = JSON.stringify(activeBank);
     const bankChanged = JSON.stringify(result.bank) !== expected;
-    // Atomic 5-key sync write with full rollback if any setItem (e.g. quota) fails.
-    const saved = await writeBank((bankStorage, bank) => {
-      const syncKeys = [BANK_STORAGE_KEY, aliasKey, baselineKey, studyRowsKey, kindsKey];
-      const prev5 = syncKeys.map(k => [k, localStorage.getItem(k)]);
-      try {
-        const committed = bankChanged ? bankStorage.commitBatch(bank, expected, result.bank) : bank;
-        localStorage.setItem(aliasKey, JSON.stringify([...result.aliases]));
-        localStorage.setItem(baselineKey, JSON.stringify([...result.imported]));
-        if (fullData) localStorage.setItem(studyRowsKey, JSON.stringify([...result.studyRows]));
-        if (result.kinds) localStorage.setItem(kindsKey, JSON.stringify([...result.kinds]));
-        return committed;
-      } catch (err) {
-        for (const [k, v] of prev5) {
-          if (v === null) localStorage.removeItem(k);
-          else localStorage.setItem(k, v);
-        }
-        throw err;
+    // Atomic 5-key sync write with two-pass shrink-first rollback on failure.
+    const saved = await writeBank((_bankStorage, bank) => {
+      let nextBank = bank;
+      const entries = [];
+      if (bankChanged) {
+        let nextRaw = null;
+        const staging = {
+          getItem: key => key === BANK_STORAGE_KEY ? expected : null,
+          setItem: (key, value) => { if (key === BANK_STORAGE_KEY) nextRaw = value; },
+        };
+        nextBank = createBankStorage(staging).commitBatch(bank, expected, result.bank);
+        entries.push([BANK_STORAGE_KEY, nextRaw]);
       }
+      entries.push([aliasKey, JSON.stringify([...result.aliases])]);
+      entries.push([baselineKey, JSON.stringify([...result.imported])]);
+      if (fullData) entries.push([studyRowsKey, JSON.stringify([...result.studyRows])]);
+      if (result.kinds) entries.push([kindsKey, JSON.stringify([...result.kinds])]);
+      writeSyncStorageAtomically(localStorage, entries);
+      return nextBank;
     }, {});
     if (snapshot) {
       localStorage.setItem("gsat:sheet", snapshot.sheet);

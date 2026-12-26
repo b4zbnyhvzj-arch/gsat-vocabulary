@@ -7,6 +7,7 @@ import {RESTORE_REVISION} from "../learning-data.js";
 import {exportRow, senseSkillKey} from "../learning-record.js";
 import {migrateSenses, readProjection, rollbackSenseMigration, parseSenseBackup} from "../sense-migration.js";
 import {reviewEngine,senseReviewEngine} from "../review.js";
+import {writeSyncStorageAtomically} from "../sheets.js";
 
 function createMockSenseData() {
   const {bank, source} = makeFixture();
@@ -346,4 +347,65 @@ test("reviewed polysemy mappings unlock Lv3 only for the intended sense",async()
     }
     assert.deepEqual(levels,[0,0,1,1,1,2,2,2,3]);
   }
+});
+
+test("writeSyncStorageAtomically rolls back cleanly at every failure point including size-inversion quota", () => {
+  function makeQuotaStorage(initial, maxChars, failKey = null) {
+    const map = new Map(Object.entries(initial).filter(([, v]) => v !== null));
+    const total = () => [...map.values()].reduce((s, v) => s + v.length, 0);
+    return {
+      map,
+      getItem: k => map.has(k) ? map.get(k) : null,
+      removeItem: k => { map.delete(k); },
+      setItem: (k, v) => {
+        if (k === failKey) throw Object.assign(new Error("Injected failure on " + k), {name: "QuotaExceededError"});
+        const nextTotal = total() - (map.get(k)?.length ?? 0) + v.length;
+        if (nextTotal > maxChars) throw Object.assign(new Error("QuotaExceeded"), {name: "QuotaExceededError"});
+        map.set(k, v);
+      },
+    };
+  }
+
+  // 1. Failure at each index 0..4 restores exact prior state (including removing previously-absent keys)
+  const keys = ["k0", "k1", "k2", "k3", "k4"];
+  const initial = {k0: "old0", k1: "old1", k2: null, k3: "old3", k4: null};
+  const nextEntries = keys.map((k, i) => [k, "new" + i]);
+  for (let failIdx = 0; failIdx < keys.length; failIdx++) {
+    const store = makeQuotaStorage(initial, 1000, keys[failIdx]);
+    assert.throws(() => writeSyncStorageAtomically(store, nextEntries), /Injected failure/);
+    for (const k of keys) assert.equal(store.getItem(k), initial[k], `failIdx=${failIdx} key=${k}`);
+  }
+
+  // 2. Exact size-inversion quota case: quota 220, [200,2,2,2,2] -> [100,89,2,2,34] fails on key 4
+  const invInit = {k0: "a".repeat(200), k1: "bb", k2: "cc", k3: "dd", k4: "ee"};
+  const invNext = [
+    ["k0", "x".repeat(100)],
+    ["k1", "y".repeat(89)],
+    ["k2", "zz"],
+    ["k3", "ww"],
+    ["k4", "q".repeat(34)],
+  ];
+  const invStore = makeQuotaStorage(invInit, 220);
+  assert.throws(() => writeSyncStorageAtomically(invStore, invNext), /QuotaExceeded/);
+  for (const k of keys) assert.equal(invStore.getItem(k), invInit[k], `size-inversion key=${k}`);
+
+  // 3. Secondary rollback error on one key does not prevent restoring other keys and attaches rollbackErrors
+  const baseStore = makeQuotaStorage({k0: "old0", k1: "old1", k2: "old2"}, 1000);
+  const flakyStore = {
+    getItem: k => baseStore.getItem(k),
+    removeItem: k => baseStore.removeItem(k),
+    setItem: (k, v) => {
+      if (k === "k2" && v === "new2") throw new Error("write fail");
+      if (k === "k1" && v === "old1") throw new Error("secondary rollback fail");
+      baseStore.setItem(k, v);
+    },
+  };
+  let caught = null;
+  try {
+    writeSyncStorageAtomically(flakyStore, [["k0", "new0"], ["k1", "new1"], ["k2", "new2"]]);
+  } catch (err) { caught = err; }
+  assert.ok(caught && caught.message === "write fail");
+  assert.equal(caught.rollbackErrors?.length, 1);
+  assert.equal(caught.rollbackErrors[0].key, "k1");
+  assert.equal(baseStore.getItem("k0"), "old0");
 });
