@@ -166,6 +166,8 @@ async function exercise() {
     await wait(()=>$("#quiz-screen").hidden || $("#question-count").textContent.startsWith((s.index+2)+" /"),"advance");
   }
   check($("#result-unit").textContent.includes("重測 1"),"summary "+$("#result-unit").textContent+" "+JSON.stringify((await engine.resume()).answers.map(e=>[e.attempt,e.isCorrect])));
+  check(!$("#result-mistakes-section").hidden && !$("#result-schedule-section").hidden,"summary shows both mistakes and schedule sections");
+  check($("#result-mistakes-section").getBoundingClientRect().top < $("#result-schedule-section").getBoundingClientRect().top,"summary places mistakes above schedule");
   const corrected=await engine.query(bank);
   check(corrected.items.filter(item=>item.everWrong).every(item=>item.level===2),"review corrections earn Lv2");
   click("#review-tab");
@@ -260,6 +262,7 @@ async function exercise() {
     frame.contentDocument.querySelectorAll(".quiz-option")[q.options.findIndex(o=>o.isCorrect)].click();
   }
   await wait(()=>!$("#result-screen").hidden,"daily finish");
+  check($("#result-mistakes-section").hidden,"summary hides mistakes section when all answers are correct");
   frame.contentWindow.scrollTo(0, 400);
   const dailyRows=[...frame.contentDocument.querySelectorAll("#result-schedule-list li")];
   check(dailyRows.length===2 && dailyRows.every(row=>row.querySelector(".badge-lv2")),"daily both Lv2");

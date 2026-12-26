@@ -2,7 +2,7 @@ const VERSION = "v0.16.1";
 const CONTENT_REVISION = "unpublished";
 const scope = new URL(self.registration.scope);
 const cachePrefix = `gsat-vocabulary:${scope.href}:`;
-const cacheName = cachePrefix + VERSION + ":shell-r56:official:" + CONTENT_REVISION;
+const cacheName = cachePrefix + VERSION + ":shell-r56-1:official:" + CONTENT_REVISION;
 const index = new URL("./index.html", scope);
 const assets = [
   "./index.html",

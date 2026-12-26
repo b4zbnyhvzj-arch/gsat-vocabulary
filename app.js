@@ -1337,10 +1337,12 @@ function showResults(completed) {
     item.append(word, definition);
     return item;
   });
+  const mistakesSection = document.querySelector("#result-mistakes-section");
   const list = document.querySelector("#mistake-list");
   list.replaceChildren(...items);
   list.hidden = items.length === 0;
   document.querySelector("#no-mistakes").hidden = items.length > 0;
+  if (mistakesSection) mistakesSection.hidden = items.length === 0;
   showScreen(resultScreen);
   invalidateReviewReminder();
   void refreshReviewReminder({ force: true });
