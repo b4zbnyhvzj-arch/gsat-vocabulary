@@ -197,7 +197,8 @@ export async function migrateSenses(tx,bank,source,{forceEnable=false}={}) {
   check(bankToken==="null" || bankToken===JSON.stringify(bank));
   // Older catalogs ignored embedded approvals even when they were in the digest.
   // 4/5 split every top-level semicolon and record parent-to-child lineage.
-  const policyVersion = source.content?.approved?.length ? 5 : 4;
+  // 6/7 follow listed rewordings, and recover words an earlier sync left pending.
+  const policyVersion = source.content?.approved?.length ? 7 : 6;
   const migrationKey = [revision,policyVersion,bankToken==="null" ? JSON.stringify(bank) : bankToken,await digest(source)];
   if (!paused && head?.enabled && same(head.migrationKey,migrationKey)) {
     if (tx.hasMeta && head.sequence===sequence && !head.needsBinding) {

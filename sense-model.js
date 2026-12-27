@@ -33,6 +33,21 @@ export const normalizeGloss = gloss => gloss.normalize("NFKC").replace(/\s+/gu,"
 export const makeFingerprint = (sourceKey,wordId,pos,meaningZh) =>
   JSON.stringify([sourceKey,wordId,pos,normalizeGloss(meaningZh)]);
 const head = s => s.normalize("NFKC").trim().toLowerCase();
+
+// Owner-approved rewording of existing senses: [english, old pos, old gloss,
+// new pos, new gloss]. Only a listed rewording keeps its sense ID and history.
+// Keep old rows so devices that skipped a sync can still follow them.
+export const SENSE_RENAMES = [
+  ["torment","v.","痛苦","v.","使痛苦"],
+  ["concerning","prep.","令人擔憂的（形容詞）","adj.","令人擔憂的"],
+  ["instruct","v.","告知","v.","（正式）告知"],
+  ["intend","v.","預期","v.","預定"],
+  ["worldwide","adj.","在全世界","adv.","在全世界"],
+  ["preserve","n.","醃漬食品","n.","果醬、水果蜜餞"],
+  ["transport","n.","使欣喜若狂（v.）","v.","使欣喜若狂"],
+  ["freezing","adj.","僵住不動的（語境）","v.","僵住不動"],
+  ["facility","n.","方便性","n.","輕易、流暢"]
+];
 const phrase = (w,src) => w.partOfSpeech === "phr." || src.kinds?.get(w.id) === "片語";
 
 // A gloss needs a letter or digit; punctuation alone is not a meaning.
@@ -208,6 +223,22 @@ function trackContext(entry,available,generation) {
   else if (available !== (log.length%2===1)) log.push(generation);
 }
 
+// Fingerprints this candidate had under earlier, listed wordings.
+function formerPrints(sourceKey,word,c) {
+  return SENSE_RENAMES.filter(([english,,,pos,gloss])=>english===head(word.english) && pos===c.pos &&
+    normalizeGloss(gloss)===normalizeGloss(c.meaningZh))
+    .map(([,pos,gloss])=>makeFingerprint(sourceKey,word.id,pos,gloss));
+}
+
+// Fingerprints of the glosses that v0.17.0 merged into this one entry.
+function mergedPrints(entry) {
+  return entry.fingerprints.flatMap(fp=>{
+    const [sourceKey,wordId,pos,gloss] = JSON.parse(fp);
+    const pieces = pos === "phr." ? [] : splitGloss(gloss,pos);
+    return pieces.length>1 ? pieces.map(p=>makeFingerprint(sourceKey,wordId,p.pos,p.meaningZh)) : [];
+  });
+}
+
 const add = (arr,item) => { if (text(item) && !arr.includes(item)) arr.push(item); };
 export function reconcileCatalog(bank,source,prior,newId=randomId) {
   validateBank(bank);
@@ -240,10 +271,14 @@ export function reconcileCatalog(bank,source,prior,newId=randomId) {
     const view = {wordId,unitId:word.unitId,english:word.english,kind:"legacy",senses:[]};
     words.push(view);
     if (!list.length || conflict) blocked.add(wordId);
+    const current = new Set(list.map(c=>makeFingerprint(map.sourceKey,wordId,c.pos,c.meaningZh)));
     for (const c of list) {
       const fp = makeFingerprint(map.sourceKey,wordId,c.pos,c.meaningZh);
       const old = byWord.get(wordId) ?? [];
       const matches = old.filter(e=>e.fingerprints.includes(fp));
+      // A wording that is still on the Sheet keeps its own sense.
+      const former = formerPrints(map.sourceKey,word,c).filter(f=>!current.has(f));
+      if (!matches.length) matches.push(...old.filter(e=>e.fingerprints.some(f=>former.includes(f))));
       // A newly retained G column may correct an inferred verb label. Reuse
       // identity only for an unambiguous, otherwise identical former verb.
       // If that verb was split meanwhile, fold its children back in as well.
@@ -272,7 +307,7 @@ export function reconcileCatalog(bank,source,prior,newId=randomId) {
       claim("fp:"+fp);
       if (entry) claim("id:"+entry.senseId);
       if (c.externalId) claim("ext:"+c.externalId);
-      plans.push({word,view,c,fp,old,entry,invalid,link,sheet,a,only:list.length===1,parents});
+      plans.push({word,view,c,fp,former,old,entry,invalid,link,sheet,a,only:list.length===1,parents});
     }
   }
   // Match the entire batch before interpreting an unmatched label as an addition.
@@ -281,9 +316,9 @@ export function reconcileCatalog(bank,source,prior,newId=randomId) {
   for (const p of plans) {
     if (p.invalid) continue;
     for (const e of p.parents) replaced.add(e.senseId);
-    if (!p.c.splitFrom) continue;
-    const merged = makeFingerprint(map.sourceKey,p.word.id,p.c.pos,p.c.splitFrom);
-    const parents = p.old.filter(e=>!matched.has(e.senseId) && e.fingerprints.includes(merged));
+    // The other merged glosses may since have been reworded or deleted.
+    const prints = [p.fp,...p.former];
+    const parents = p.old.filter(e=>!matched.has(e.senseId) && mergedPrints(e).some(f=>prints.includes(f)));
     if (parents.length!==1) continue;
     p.parents = parents;
     replaced.add(parents[0].senseId);
