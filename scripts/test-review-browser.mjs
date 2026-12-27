@@ -1211,17 +1211,35 @@ async function exercise() {
     click(detailBox+" .review-abandon-btn");
     await wait(()=>$(detailBox).hidden,"ended from the banner");
     check((await historyRows()).length===kept+2 && (await saved())===null,"ending keeps the answers");
-    // A round whose words changed says so instead of asking a stale question.
-    await start("zh",3); await miss(); click("#leave-quiz");
-    const stale=(await saved()).plan.questions[2].wordId, edited=JSON.parse(localStorage["gsat-vocabulary:bank:v1"]);
-    edited.words.find(w=>w.id===stale).chineseMeanings=["改過的意思"];
-    localStorage["gsat-vocabulary:bank:v1"]=JSON.stringify(edited);
-    await load(); await wait(()=>!$(homeBox).hidden,"stale banner");
-    click(homeBox+" .review-resume-banner");
-    await wait(()=>!$(homeBox+" .form-error").hidden,"stale round explained");
-    check($("#quiz-screen").hidden && $(homeBox+" .form-error").textContent.includes("題庫已更新"),"stale round stays closed");
-    click(homeBox+" .review-abandon-btn");
-    await wait(()=>$(homeBox).hidden,"stale round ended");
+    // A round whose words changed says so instead of asking a stale question,
+    // even when the new meaning only adds characters around the old one.
+    const original=localStorage["gsat-vocabulary:bank:v1"];
+    for(const dir of ["zh","en","spelling","adaptive"]){
+      await load(); await openUnit(); await start(dir,3);
+      if(dir==="spelling"){ $("#quiz-options input").value="nope"; click("#quiz-options button"); await wait(()=>!$("#next-question").hidden,"stale spelling"); }
+      else await miss();
+      const stale=(await saved()).plan.questions[1], edited=JSON.parse(original);
+      edited.words.find(w=>w.id===stale.wordId).chineseMeanings=["新"+stale.meaning];
+      const count=(await historyRows()).length;
+      localStorage["gsat-vocabulary:bank:v1"]=JSON.stringify(edited);
+      await load(); await wait(()=>!$(homeBox).hidden,"stale banner "+dir);
+      click(homeBox+" .review-resume-banner");
+      await wait(()=>!$(homeBox+" .form-error").hidden,"stale round explained "+dir);
+      check($("#quiz-screen").hidden && $(homeBox+" .form-error").textContent.includes("題庫已更新") &&
+        (await historyRows()).length===count,"stale round stays closed "+dir);
+      // Undoing the edit makes the same round playable again.
+      localStorage["gsat-vocabulary:bank:v1"]=original;
+      if(dir==="zh"){
+        await load(); await wait(()=>!$(homeBox).hidden,"unchanged banner");
+        click(homeBox+" .review-resume-banner");
+        await wait(()=>!$("#quiz-screen").hidden && $("#question-meaning").textContent===stale.meaning,"unchanged round continues");
+        click("#leave-quiz"); await wait(()=>!$(detailBox).hidden,"unchanged round left");
+        click(detailBox+" .review-abandon-btn"); await wait(()=>$(detailBox).hidden,"unchanged round ended");
+      } else {
+        click(homeBox+" .review-abandon-btn");
+        await wait(()=>$(homeBox).hidden,"stale round ended");
+      }
+    }
   }
   return timings.join(",");
 }

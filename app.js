@@ -1348,7 +1348,7 @@ async function resumeSavedQuiz(box) {
       catalog = snap.catalog;
     }
     if (round || currentScreen !== screen) return;
-    const next = resumeQuiz(saved, activeBank, catalog);
+    const next = resumeQuiz(saved, activeBank, catalog, sheetKinds);
     if (!next) throw Error("題庫已更新，這次測驗無法接續。請提前結束後重新開始，已作答的紀錄會保留。");
     const {labels, unitId} = saved.plan;
     if (labels.direction && labels.direction !== quizDirection) {

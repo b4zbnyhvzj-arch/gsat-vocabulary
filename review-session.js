@@ -1,4 +1,4 @@
-import {reviewQuestions} from "./quiz.js";
+import {reviewQuestions, createSpellingQuiz} from "./quiz.js";
 import {randomId, skillKey, senseSkillKey, skills} from "./learning-record.js";
 import {masteryIndex, mastery} from "./mastery.js";
 
@@ -97,26 +97,48 @@ export const missedQuestion = (question, event) => ({
 
 export const scoreId = (round, unitId) => round.mixed ? round.id + ":" + round.mixed.indexOf(unitId) : round.id;
 
-// Returns null when a remaining question no longer matches the word bank.
-export function resumeQuiz({plan, answers}, bank, catalog) {
+// Would the current bank still ask exactly this? Meanings match as a whole,
+// like the question builders, never as part of a longer one.
+function quizChecker(plan, remaining, bank, catalog, kinds) {
   const words = new Map(bank.words.map(w => [w.id, w]));
-  const senses = new Map((catalog?.words ?? []).flatMap(w => w.senses.map(s => [s.senseId, s])));
-  const index = answers.length, questions = plan.questions.slice(0, index);
-  for (const q of plan.questions.slice(index)) {
-    const word = words.get(q.wordId);
-    if (!word || word.unitId !== q.unitId || word.english !== q.english) return null;
-    if (!plan.senseMode) {
-      if (!word.chineseMeanings.some(m => m.includes(q.meaning))) return null;
-      questions.push(q);
-      continue;
-    }
-    const sense = senses.get(q.senseId);
-    if (!sense || sense.pos !== q.partOfSpeech || sense.meaningZh !== q.meaning ||
-        (q.skill === "context-sense" && !sense.examples.some(e => e.exampleId === q.exampleId &&
-          e.quizAllowed && e.sentence === q.prompt))) return null;
-    // Same sense after a sync: answer it against the current catalog.
-    questions.push({...q, generation: catalog.map.generation});
+  const senseKeyOf = q => JSON.stringify([q.wordId, q.partOfSpeech, q.meaning]);
+  let matches;
+  if (plan.senseMode) {
+    const senses = new Map((catalog?.words ?? []).flatMap(w => w.senses.map(s => [s.senseId, s])));
+    // An unfinished review holds back the migration, so the catalog can be older than the bank.
+    const built = catalog?.bankToken && catalog.bankToken !== JSON.stringify(bank)
+      ? new Map(JSON.parse(catalog.bankToken).words.map(w => [w.id, w])) : words;
+    const cells = w => JSON.stringify([w?.partOfSpeech, w?.chineseMeanings, w?.senses]);
+    matches = (q, word) => {
+      const sense = senses.get(q.senseId);
+      return sense && sense.pos === q.partOfSpeech && sense.meaningZh === q.meaning &&
+        cells(built.get(q.wordId)) === cells(word) &&
+        (q.skill !== "context-sense" || sense.examples.some(e => e.exampleId === q.exampleId &&
+          e.quizAllowed && e.sentence === q.prompt));
+    };
+  } else if (plan.spellingMode) {
+    const units = [...new Set(remaining.map(q => q.unitId))];
+    const askable = new Set(createSpellingQuiz(bank.words, units, {kinds}).questions.map(senseKeyOf));
+    matches = q => askable.has(senseKeyOf(q));
+  } else {
+    matches = (q, word) => word.chineseMeanings.includes(q.meaning) &&
+      (q.partOfSpeech === word.partOfSpeech || word.partOfSpeech.split(/\s*&\s*/).includes(q.partOfSpeech)) &&
+      // Another option may have gained this meaning, which would make two right answers.
+      (plan.advanced || q.options.every(o => o.isCorrect || !words.get(o.wordId)?.chineseMeanings.includes(q.meaning)));
   }
+  return q => {
+    const word = words.get(q.wordId);
+    return Boolean(word && word.unitId === q.unitId && word.english === q.english && matches(q, word));
+  };
+}
+
+// Returns null when a remaining question no longer matches the word bank.
+export function resumeQuiz({plan, answers}, bank, catalog, kinds) {
+  const index = answers.length, remaining = plan.questions.slice(index);
+  if (!remaining.every(quizChecker(plan, remaining, bank, catalog, kinds))) return null;
+  // Same sense after a sync: answer it against the current catalog.
+  const questions = plan.questions.slice(0, index).concat(plan.senseMode
+    ? remaining.map(q => ({...q, generation: catalog.map.generation})) : remaining);
   const scores = new Map(), mistakes = [];
   answers.forEach((event, i) => {
     const {unitId} = plan.questions[i];
