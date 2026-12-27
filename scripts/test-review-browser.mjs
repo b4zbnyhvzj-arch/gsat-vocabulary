@@ -1178,6 +1178,40 @@ async function exercise() {
     check(session.index===1 && session.answers[0].unsure===true && $("#question-count").textContent.startsWith("2 /"),"unsure kept after reload");
     click("#end-review-quiz");
     await wait(()=>$("#quiz-screen").hidden,"unsure drill ended");
+    // Regression: unsure answer after viewing review -> home reminder refresh -> re-enter review must update wrong count;
+    // and entering via #detail-mistake-badge must immediately apply mistake filter without retaining previous all-words list.
+    {
+      click("#review-tab");
+      await wait(() => !$("#review-screen").hidden && $("#review-list").children.length > 0, "review loaded before unsure re-miss");
+      const sumWrong = () => [...$("#review-list").textContent.matchAll(/錯\s*(\d+)\s*次/g)].reduce((s, m) => s + Number(m[1]), 0);
+      const wrongBefore = sumWrong();
+      click("#units-tab");
+      await wait(() => !$("#home").hidden, "home before unsure re-miss");
+      click(".unit-row");
+      await wait(() => !$("#unit-detail").hidden, "unit detail before unsure re-miss");
+      change("#unit-limit", "custom");
+      $("#unit-limit-custom").value = "1";
+      click("#start-quiz");
+      await wait(() => !$("#quiz-screen").hidden && !$("#unsure-answer").hidden, "quiz for unsure re-miss");
+      click("#unsure-answer");
+      await wait(() => !$("#next-question").hidden, "unsure re-miss recorded");
+      click("#next-question");
+      await wait(() => !$("#result-screen").hidden, "result after unsure re-miss");
+      click("#units-tab");
+      await wait(() => !$("#home").hidden, "home after unsure re-miss");
+      await new Promise(r => setTimeout(r, 150));
+      click("#review-tab");
+      await wait(() => !$("#review-screen").hidden && sumWrong() >= wrongBefore + 1, "review wrong count updates after unsure and home reminder refresh");
+      // Switch to all words, then enter via #detail-mistake-badge -> must immediately filter to mistakes (not keep all 5)
+      click('.review-history-btn[data-history="all"]');
+      await wait(() => $("#review-list").children.length === 5, "review shows all 5 words");
+      click("#units-tab");
+      await wait(() => !$("#home").hidden, "home before mistake badge");
+      click(".unit-row");
+      await wait(() => !$("#unit-detail").hidden && !$("#detail-mistake-badge").hidden, "detail mistake badge visible");
+      click("#detail-mistake-badge");
+      check(!$("#review-screen").hidden && $("#review-list").children.length < 5, "detail mistake badge immediately applies mistake filter without stale all-words list");
+    }
     // With upload on, as in PROD, the row waits on the device and later rows still go out.
     const ready=await pendingCount(), held=await heldCount(), store=await openV1();
     const ids=(await s2.snapshot()).catalog.words.find(w=>w.wordId==="w1").senses.map(s=>s.senseId);

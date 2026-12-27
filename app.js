@@ -137,8 +137,11 @@ let bankSubmission;
 let reviewRead = 0;
 let reviewLoaded = false;
 let reviewDataDirty = true;
+let reviewCacheFresh = false;
+let needsSenseSync = false;
 let cachedReviewBundle = null;
-let renderedReviewSig = "";
+let reviewBundleVersion = 0;
+let renderedReviewVersion = 0;
 let learningData;
 let revision;
 let selectedUnitId = null;
@@ -599,6 +602,7 @@ function applyReviewReminder(report, saved, senseReport = null) {
 function invalidateReviewReminder() {
   reminderDirty = true;
   reviewDataDirty = true;
+  reviewCacheFresh = false;
   reminderSeq++;
   reminderInFlight = null;
 }
@@ -773,6 +777,10 @@ function refreshReviewReminder({ force = false } = {}) {
   const bank = activeBank;
   const task = (async () => {
     try {
+      if (needsSenseSync) {
+        await ensureSenseMigration(bank).catch(() => null);
+        if (seq !== reminderSeq || activeBank !== bank) return reminderState;
+      }
       const [report, saved, senseReport] = await Promise.all([
         engine().query(bank),
         resolveActiveSession(),
@@ -780,8 +788,8 @@ function refreshReviewReminder({ force = false } = {}) {
       ]);
       if (seq !== reminderSeq || activeBank !== bank) return reminderState;
       if (senseReport?.enabled) {
-        cachedReviewBundle = { bank, report, saved, senseReport };
-        reviewDataDirty = false;
+        cachedReviewBundle = { bank, report, saved, senseReport, version: ++reviewBundleVersion };
+        reviewCacheFresh = true;
       }
       return applyReviewReminder(report, saved, senseReport);
     } catch (error) {
@@ -1095,6 +1103,7 @@ async function ensureSenseMigration(bank = activeBank, { forceEnable = false } =
       return null;
     } finally {
       if (senseMigrationInFlight === task) senseMigrationInFlight = null;
+      if (bank === activeBank) needsSenseSync = false;
       if (bank === activeBank && (!senseCatalogCache.loaded || migrated)) void refreshSenseCatalogUI(bank);
     }
   })();
@@ -1937,6 +1946,7 @@ async function answerQuestion(currentRound, index, position) {
   flushEvents();
   if (event && Array.isArray(currentRound.events)) currentRound.events.push(event);
   if (!currentRound.isReview || !event.isCorrect) void refreshStudyCache();
+  if (!currentRound.senseMode) needsSenseSync = true;
   invalidateReviewReminder();
   if (round !== currentRound) return;
   const {isCorrect, correct: correctPosition} = event;
@@ -2471,9 +2481,11 @@ function createReviewRow(record) {
       confirmBtn.setAttribute("aria-pressed", String(Boolean(sItem.state.familiar)));
       confirmBtn.textContent = sItem.state.familiar ? "已確認" : "標記已確認";
       confirmBtn.addEventListener("click", async () => {
+        if ((reviewDataDirty && !reviewCacheFresh) || !reviewReport) return;
+        const latestFamiliar = Boolean(reviewReport.senseStates?.get(sItem.sense.senseId)?.familiar ?? sItem.state.familiar);
         confirmBtn.disabled = true;
         try {
-          await senseEngine().confirm(sItem.sense.senseId, !sItem.state.familiar);
+          await senseEngine().confirm(sItem.sense.senseId, !latestFamiliar);
           invalidateReviewReminder();
           await renderReview();
         } catch (error) {
@@ -2948,25 +2960,17 @@ function renderReviewList(records) {
   appendPage();
 }
 
-function reviewBundleSignature(report, saved, senseReport) {
-  if (senseReport?.readError) return "err:" + String(senseReport.readError?.message ?? senseReport.readError);
-  const s = report?.stats ?? {};
-  return [
-    revision ?? "",
-    saved?.status ?? "",
-    saved?.id ?? "",
-    saved?.index ?? "",
-    report?.items?.length ?? 0,
-    s.total ?? 0, s.strengthen ?? 0, s.consolidating ?? 0, s.mastered ?? 0, s.untested ?? 0,
-    report?.pairs?.length ?? 0,
-    senseReport?.enabled ? 1 : 0,
-    senseReport?.cards?.length ?? 0,
-    senseReport?.items?.length ?? 0,
-    senseReport?.legacy?.length ?? 0,
-  ].join("|");
+function setReviewPendingControls(disabled) {
+  if (!disabled) return;
+  reviewStart.disabled = true;
+  if (resumeButton) resumeButton.disabled = true;
+  if (abandonButton) abandonButton.disabled = true;
+  for (const btn of reviewScreen.querySelectorAll(".review-sense-confirm, .review-sense-btn, .review-mark-btn")) {
+    btn.disabled = true;
+  }
 }
 
-function applyReviewBundle(report, saved, senseReport, sig = reviewBundleSignature(report, saved, senseReport)) {
+function applyReviewBundle(report, saved, senseReport, version = 0) {
   applyReviewReminder(report, saved, senseReport);
   syncReviewModeUI();
   updateStorageWarning();
@@ -2987,36 +2991,42 @@ function applyReviewBundle(report, saved, senseReport, sig = reviewBundleSignatu
   if (saved?.status === "incompatible") {
     resumeButton.hidden = true;
     if (resumeWrap) resumeWrap.hidden = false;
+    if (abandonButton) abandonButton.disabled = false;
     reviewReport.incompatible = true;
   } else if (saved?.status === "active") {
     const modeName = REVIEW_MODES[saved.mode]?.label ?? "錯題智慧複習";
     const meta = document.querySelector("#review-resume-meta");
     if (meta) meta.textContent = `${modeName} · 第 ${saved.index + 1} / ${saved.questions.length} 題`;
     resumeButton.hidden = false;
+    resumeButton.disabled = false;
     if (resumeWrap) resumeWrap.hidden = false;
+    if (abandonButton) abandonButton.disabled = false;
   } else {
     resumeButton.hidden = true;
     if (resumeWrap) resumeWrap.hidden = true;
   }
   reviewLoaded = true;
   reviewContent.hidden = false;
-  renderedReviewSig = sig;
+  if (version) renderedReviewVersion = version;
   updateReviewPractice();
 }
 
 async function renderReview() {
   const sequence = ++reviewRead;
-  const wasDirty = reviewDataDirty;
-  // Instant paint from warm cache on first entry -> zero loading flash
-  if ((!reviewLoaded || !reviewReport) && !wasDirty && cachedReviewBundle?.bank === activeBank && cachedReviewBundle.senseReport?.enabled) {
-    applyReviewBundle(cachedReviewBundle.report, cachedReviewBundle.saved, cachedReviewBundle.senseReport);
+  // Instant paint from warm cache or immediately apply current filter/unit without blanking
+  if (reviewCacheFresh && cachedReviewBundle?.bank === activeBank && cachedReviewBundle.senseReport?.enabled &&
+      (!reviewLoaded || !reviewReport || renderedReviewVersion !== cachedReviewBundle.version)) {
+    applyReviewBundle(cachedReviewBundle.report, cachedReviewBundle.saved, cachedReviewBundle.senseReport, cachedReviewBundle.version);
+  } else if (reviewLoaded && reviewReport) {
+    syncReviewModeUI();
+    updateReviewPractice();
   }
 
   // Only show initial loading placeholders when nothing has ever been rendered yet
   const hasExistingUI = reviewLoaded && Boolean(reviewReport);
   if (!hasExistingUI) {
     reviewReport = null;
-    renderedReviewSig = "";
+    renderedReviewVersion = 0;
     reviewList.replaceChildren();
     control("metrics").hidden = control("more").hidden = reviewEmpty.hidden = true;
     control("confusions-section").hidden = reviewQuizError.hidden = reviewQuizNote.hidden = true;
@@ -3030,9 +3040,10 @@ async function renderReview() {
     if (studyCache.mistakes.length) reviewContent.hidden = false;
   } else {
     reviewQuizError.hidden = true;
+    if (reviewDataDirty && !reviewCacheFresh) setReviewPendingControls(true);
   }
 
-  // Background stale-while-revalidate: never stale, never blanks existing UI
+  // Always revalidate in background and replace in place (never skip via partial signature)
   let snapshot;
   try {
     snapshot = await readMistakes();
@@ -3042,7 +3053,7 @@ async function renderReview() {
   }
   if (sequence !== reviewRead || reviewScreen.hidden) return;
   if (JSON.stringify(activeBank) !== JSON.stringify(snapshot.bank)) applyBank(snapshot.bank);
-  if (!hasExistingUI) renderReviewUnitsPicker();
+  renderReviewUnitsPicker();
   updateStorageWarning();
   reviewLoaded = true;
   reviewContent.hidden = false;
@@ -3055,15 +3066,25 @@ async function renderReview() {
       querySenseState(bank),
     ]);
     if (sequence !== reviewRead || reviewScreen.hidden || activeBank !== bank) return;
-    const sig = reviewBundleSignature(report, saved, senseReport);
-    cachedReviewBundle = { bank, report, saved, senseReport };
+    const version = ++reviewBundleVersion;
+    cachedReviewBundle = { bank, report, saved, senseReport, version };
+    reviewCacheFresh = true;
     reviewDataDirty = false;
-    if (!hasExistingUI || wasDirty || sig !== renderedReviewSig || Boolean(senseReport?.readError)) {
-      applyReviewBundle(report, saved, senseReport, sig);
-    }
+    applyReviewBundle(report, saved, senseReport, version);
   } catch (error) {
     if (sequence !== reviewRead || reviewScreen.hidden) return;
-    if (!hasExistingUI) reviewQuizCount.textContent = "";
+    reviewReport = null;
+    cachedReviewBundle = null;
+    reviewCacheFresh = false;
+    renderedReviewVersion = 0;
+    reviewDataDirty = true;
+    reviewList.replaceChildren();
+    control("metrics").hidden = control("more").hidden = reviewEmpty.hidden = true;
+    control("confusions-section").hidden = true;
+    resumeButton.hidden = true;
+    if (resumeWrap) resumeWrap.hidden = true;
+    reviewStart.disabled = true;
+    reviewQuizCount.textContent = "";
     reviewFailure(error);
   }
 }
@@ -4333,7 +4354,8 @@ window.addEventListener("storage", async event => {
     reviewLoaded = false;
     reviewReport = null;
     cachedReviewBundle = null;
-    renderedReviewSig = "";
+    reviewCacheFresh = false;
+    renderedReviewVersion = 0;
     reviewDataDirty = true;
     reviewContent.hidden = true;
     showRecovery(error.message);
