@@ -55,7 +55,7 @@ async function exercise() {
   const beforeUpgrade=localStorage[studyKey];
   const {createLearningData,makeLearningBackup}=await import("/learning-data.js");
   const {reviewEngine,senseReviewEngine}=await import("/review.js");
-  const {historyRows,marker,pendingCount,readSenseMeta}=await import("/attempts.js");
+  const {historyRows,marker,pendingCount,readSenseMeta,pending,heldCount,markSent}=await import("/attempts.js");
   const data=createLearningData(localStorage,navigator.locks);
   const engine=reviewEngine(data,null);
   const sense=senseReviewEngine(data,null);
@@ -244,7 +244,7 @@ async function exercise() {
   await data.open(); await data.open();
   check(!localStorage[marker] && mistakes().reduce((n,m)=>n+m.missCount,0)===before+1,"redo exactly once");
   const q=(await engine.resume()).questions[1];
-  const results=await Promise.allSettled([engine.submit(q.id,q.english),engine.submit(q.id,q.english)]);
+  const results=await Promise.allSettled([engine.submit(q.id,q.english,{alias:"S",keepSpelling:true}),engine.submit(q.id,q.english,{alias:"S",keepSpelling:true})]);
   check(results.filter(r=>r.status==="fulfilled").length===1,"concurrent commit");
   check((await engine.finish(start.id)).retests===1,"finished");
   const count=(await historyRows()).length;
@@ -264,7 +264,7 @@ async function exercise() {
   let stale=false;
   try { await engine.resume(); } catch { stale=true; }
   check(stale,"stale tab permitted");
-  await wait(async()=> (await caches.keys()).some(k=>k.includes("v0.19.4")),"sw install");
+  await wait(async()=> (await caches.keys()).some(k=>k.includes("v0.19.5")),"sw install");
   for(const path of ["review","review-session","mastery","confusion","learning-record","review-scheduler","sense-model","sense-migration","sense-mastery-config","sense-mastery","adaptive-config","adaptive-quiz","sense-review"])
     await wait(async()=>!!await caches.match("/"+path+".js"),"offline "+path);
   await navigator.serviceWorker.ready;
@@ -891,6 +891,31 @@ async function exercise() {
     click("#sync-now");
     await wait(()=>status().includes("沿用上次的詞義例句"),"an unreadable tab is reported: "+status());
     staleTab.remove();
+  }
+  {
+    // Spelling has no option numbers, so the sync service refuses it. It must
+    // never take part in a batch, even when an older version queued it as ready.
+    const heldRow=(await historyRows()).find(r=>r.pending===2);
+    check(await heldCount()===1 && heldRow.row[5]==="S" && heldRow.row[8]===null,"review spelling is kept for later");
+    const ready=await pendingCount(), store=await openV1();
+    await new Promise((resolve,reject)=>{
+      const tx=store.transaction("events","readwrite");
+      for(let i=0;i<60;i++) tx.objectStore("events").add({id:"0stuck"+i,pending:1,
+        row:["0stuck"+i,...legacy.slice(1,3),"拼字",...legacy.slice(4,8),null,"aple",null,"apple",false,false,"w0"]});
+      tx.objectStore("events").add({id:"zchoice",pending:1,row:["zchoice",...legacy.slice(1)]});
+      tx.oncomplete=resolve;tx.onabort=reject;
+    });
+    store.close();
+    const batch=await pending();
+    check(batch.length===Math.min(50,ready+1) && batch.some(r=>r.id==="zchoice") && batch.every(r=>r.row[8]!==null),
+      "stuck spelling still blocks the queue");
+    check(await heldCount()===61 && await pendingCount()===ready+1,"stuck spelling is kept, not dropped");
+    await markSent(batch);
+    check(!(await pending()).length && await heldCount()===61,"queue drains without the spelling rows");
+    // A later version that may send spelling gets every row exactly once.
+    const sent=[];
+    for(let rows;(rows=await pending(true)).length;){sent.push(...rows.map(r=>r.id));await markSent(rows);}
+    check(sent.length===61 && new Set(sent).size===61 && await heldCount()===0,"later upload is complete and unique");
   }
   return timings.join(",");
 }

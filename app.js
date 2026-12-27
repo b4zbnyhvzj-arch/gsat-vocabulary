@@ -10,7 +10,7 @@ import {migrateSenses, rollbackSenseMigration, restoreSenseBackup} from "./sense
 import {quizSenseExamples, resolveEvent, senseExamplesFor} from "./sense-model.js";
 import {contrast} from "./confusion.js";
 import {randomId as newRoundId} from "./learning-record.js";
-import {pendingCount, pending as pendingEvents, markSent, historyRows} from "./attempts.js";
+import {pendingCount, heldCount, pending as pendingEvents, markSent, historyRows} from "./attempts.js";
 import {isBaseOnlyVerb} from "./verb-lexicon.js";
 import {ADVANCED_QUESTION_TYPE, createAdvancedQuiz, createMixedQuiz, createQuiz, createSpellingQuiz, drawQuestions} from "./quiz.js";
 import {createSenseFactory} from "./adaptive-quiz.js";
@@ -1734,7 +1734,8 @@ async function answerQuestion(currentRound, index, position) {
   try {
     if (round.isReview) {
       const activeEngine = round.senseMode ? senseEngine() : engine();
-      const next = await activeEngine.submit(question.id, position, {elapsedMs});
+      const next = await activeEngine.submit(question.id, position,
+        {elapsedMs, alias: aliases.get(question.wordId), keepSpelling: production});
       currentRound.questions = next.questions;
       event = next.answers.at(-1);
       if (next.status === "completed") {
@@ -4675,7 +4676,11 @@ let token, aliases = new Map(), syncing = false, sending = false, connection = 0
 
 async function showQueue() {
   const label = document.querySelector("#queue-status");
-  try { label.textContent = (production ? "待上傳作答 " : "本機待傳紀錄（DEV 不上傳）") + await pendingCount() + " 筆"; }
+  try {
+    const [waiting, held] = await Promise.all([pendingCount(), heldCount()]);
+    label.textContent = (production ? "待上傳作答 " : "本機待傳紀錄（DEV 不上傳）") + waiting + " 筆" +
+      (held ? `。另有 ${held} 筆拼字先存在本機，暫不上傳，不影響同步。` : "");
+  }
   catch { label.textContent = "無法讀取逐題紀錄，請確認瀏覽器儲存空間。"; }
 }
 

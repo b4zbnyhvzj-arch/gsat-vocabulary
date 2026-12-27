@@ -1,6 +1,6 @@
 // Keep DB v1 for rollback. Existing string keys are attempts. Array keys hold
 // local metadata only and never enter the pending index or attempt export.
-import {readEvent, exportRow, skillKey, senseSkillKey} from "./learning-record.js";
+import {readEvent, exportRow, skillKey, senseSkillKey, acceptedByService} from "./learning-record.js";
 
 let database;
 function open() {
@@ -26,10 +26,23 @@ async function transaction(action,mode="readwrite") {
     catch (error) { tx.abort(); reject(error); }
   });
 }
-export const pending=()=>transaction(s=>s.index("pending").getAll(1,50),"readonly");
+// pending: 0 not queued or sent, 1 ready to send, 2 waiting for a service that
+// accepts spelling. Turning this on sends the waiting rows with their original
+// event IDs, which the service already uses to drop duplicates.
+const SPELLING_UPLOAD = false;
+const READY = 1, HELD = 2;
+export async function pending(spelling=SPELLING_UPLOAD) {
+  if (spelling) return transaction(s=>s.index("pending").getAll(IDBKeyRange.bound(READY,HELD),50),"readonly");
+  const rows = await transaction(s=>s.index("pending").getAll(READY),"readonly");
+  // Queued by a version that did not separate them yet.
+  const held = rows.filter(r=>!acceptedByService(r.row));
+  if (held.length) await transaction(s=>{for (const r of held) s.put({...r,pending:HELD});});
+  return rows.filter(r=>acceptedByService(r.row)).slice(0,50);
+}
 export const markSent=events=>transaction(s=>{for (const e of events) s.put({...e,pending:0});});
 export const historyRows=()=>transaction(s=>s.getAll(IDBKeyRange.upperBound([],true)),"readonly");
-export const pendingCount=()=>transaction(s=>s.index("pending").count(1),"readonly");
+export const pendingCount=()=>transaction(s=>s.index("pending").count(READY),"readonly");
+export const heldCount=()=>transaction(s=>s.index("pending").count(HELD),"readonly");
 const get = key => transaction(s => s.get(key), "readonly");
 const meta = (revision, key) => ["review-v1", revision ?? "", key];
 const sessionKey = revision => meta(revision, "session");
@@ -74,10 +87,12 @@ export async function commitAnswer({storage, studyKey, revision, event, alias, u
   if (sense && order!==sense.guard.sequence+1) throw Error("詞義作答進度已變更。");
   const state = schedule(sense ? sense.prior ?? prior?.value : prior?.value, event);
   const row = exportRow(event, alias);
+  const queue = !upload || event.skill === "context-sense" ? 0 :
+    SPELLING_UPLOAD || acceptedByService(row) ? READY : HELD;
   storage.setItem(marker, event.id);
   const write = s => {
     if (order === 1) s.add({id: meta(revision, "before-v2"), raw: before});
-    s.add({id: event.id, revision, pending: upload && event.skill !== "context-sense" ? 1 : 0, row, event: {...event, order, schedule: state}});
+    s.add({id: event.id, revision, pending: queue, row, event: {...event, order, schedule: state}});
     s.put({id: sequence, value: order});
     s.put({id: head, value: state});
     if (!sense && session) s.put({id: sessionKey(revision), value: session});

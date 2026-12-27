@@ -72,7 +72,7 @@ export function parseSenseBackup(textValue,scope) {
     const e = readEvent(r);
     check(e && e.id===r.id && !events.has(r.id) && (r.revision ?? null)===b.revision &&
       Array.isArray(r.row) && r.row.length===15 && r.row[0]===r.id && r.row[14]===e.wordId &&
-      (r.pending===0 || r.pending===1 || r.pending===undefined));
+      [undefined,0,1,2].includes(r.pending));
     if (e.version===2) {
       check(number(e.order) && e.order>0 && e.order<=b.sequence && !orders.has(e.order));
       orders.add(e.order);

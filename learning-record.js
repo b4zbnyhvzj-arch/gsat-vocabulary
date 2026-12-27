@@ -66,6 +66,9 @@ export function recordAnswer(question, response, {sessionId, mode, hinted = fals
 }
 
 // Preserve the existing 15-column export. Never infer an option ID from text.
+// The sync service only accepts answers with both option numbers, and refuses
+// the whole batch otherwise. Spelling has none, so it stays on this device.
+export const acceptedByService = row => row[8] !== null && row[10] !== null;
 export function exportRow(e, alias) {
   return [e.id, e.at, e.elapsedMs, e.mode, e.unitId, alias ?? e.wordId, e.prompt,
     JSON.stringify(e.choices), e.position === null ? null : e.position + 1, e.userAnswer,

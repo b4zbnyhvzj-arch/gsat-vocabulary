@@ -335,13 +335,14 @@ export function reviewEngine(data, revision, policy = schedule) {
       if (session.status === "active") await store.save(session);
       return session;
     }),
-    submit: (token, response, {hinted = false, now, elapsedMs} = {}) => locked(async store => {
+    submit: (token, response, {hinted = false, now, elapsedMs, alias, keepSpelling} = {}) => locked(async store => {
       const session = await store.load();
       const q = current(session, token);
       if (!await compatible(store, session)) throw Error("請先結束舊版混合複習。");
       const event = recordAnswer(q, response, {sessionId: session.id, mode: session.mode, hinted, now, elapsedMs});
       const next = nextSession(session, event);
-      await store.commit({event, session: next, schedule: policy});
+      await store.commit({event, session: next, schedule: policy, alias,
+        upload: Boolean(keepSpelling) && event.skill === "spelling"});
       return next;
     }),
     finish: id => locked(async store => {
@@ -539,7 +540,9 @@ export function senseReviewEngine(data, revision, policy = schedule) {
       const prior = await get(tx, "schedule", senseSkillKey(q.senseId, q.skill)) ?? null;
       await tx.commit({
         event,
-        upload: false,
+        // Reviews are not uploaded, but spelling is kept for a later upload.
+        alias: options.alias,
+        upload: Boolean(options.keepSpelling) && event.skill === "spelling",
         schedule: policy,
         sense: {guard: tx.guard, session: next, prior},
       });

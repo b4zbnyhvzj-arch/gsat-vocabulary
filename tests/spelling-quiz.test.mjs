@@ -2,7 +2,7 @@ import {reconcileCatalog} from "../sense-model.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {createSpellingQuiz} from "../quiz.js";
-import {readEvent} from "../learning-record.js";
+import {readEvent, recordAnswer, exportRow, acceptedByService} from "../learning-record.js";
 import {createSenseFactory} from "../adaptive-quiz.js";
 import {makeFixture} from "./sense-fixtures.mjs";
 
@@ -188,3 +188,21 @@ for (const [label, meanings, senses, expected] of [
     assert.deepEqual(assertSpellingParity(bank, ["b"]), expected.filter(q => q.startsWith("speech")));
   });
 }
+
+test("only answers with option numbers match the sync service's row rule", () => {
+  // Mirrors the deployed check: both option numbers must be integers from 1 to 4.
+  const service = row => row.length===15 &&
+    row.every(x => ["string","number","boolean"].includes(typeof x)) &&
+    [8,10].every(i => Number.isInteger(row[i]) && row[i]>=1 && row[i]<=4);
+  for (const mode of ["基礎","拼字","多單元 · 拼字","自適應","daily"]) {
+    for (const skill of ["zh-en","en-zh","cloze","spelling"]) {
+      for (const response of skill==="spelling" ? ["apple","aple"] : [0,3]) {
+        const question = {id:"e", wordId:"w", unitId:"u", skill, meaning:"蘋果", english:"apple", attempt:0,
+          options:[0,1,2,3].map(i => ({wordId:i ? "x"+i : "w", text:"t"+i, isCorrect:!i}))};
+        const row = exportRow(recordAnswer(question, response, {sessionId:"s", mode}));
+        assert.equal(acceptedByService(row), service(row), mode+" "+skill);
+        assert.equal(acceptedByService(row), skill!=="spelling");
+      }
+    }
+  }
+});

@@ -109,7 +109,7 @@ async function browserRun(makeQuestion,serialized) {
   const {createLearningData}=await import("/learning-data.js");
   const {recordAnswer}=await import("/learning-record.js");
   const {migrateSenses,restoreSenseBackup,rollbackSenseMigration}=await import("/sense-migration.js");
-  const {historyRows,pendingCount,loadReview,readSenseMeta,writeSenseMeta}=await import("/attempts.js");
+  const {historyRows,pendingCount,heldCount,loadReview,readSenseMeta,writeSenseMeta}=await import("/attempts.js");
   const {bank,source,input}=makeFixture();
   const data=createLearningData(localStorage,navigator.locks);
   const run=action=>data.withSense(null,action);
@@ -154,7 +154,8 @@ async function browserRun(makeQuestion,serialized) {
   await data.withSense(guard,tx=>tx.commit({event,upload:true,schedule,
     sense:{guard,prior:null,session:{status:"completed"}}}));
   await rejects(()=>data.withSense(guard,()=>{}));
-  check((await historyRows()).length===2 && await pendingCount()===1,"outbox");
+  // The queued answer is spelling, which waits on this device.
+  check((await historyRows()).length===2 && await pendingCount()===0 && await heldCount()===1,"outbox");
   check(await loadReview(null)===null,"legacy session");
   const meta=await readSenseMeta(null);
   check(meta.some(r=>r.id[2]==="session") && meta.some(r=>r.id[2]==="schedule"),"atomic metadata");
