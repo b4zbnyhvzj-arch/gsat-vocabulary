@@ -1696,6 +1696,8 @@ function recordQuizTiming(index, timing, saved) {
   const ms = value => value == null ? "—" : Math.round(value - timing.requested);
   requestAnimationFrame(() => setTimeout(() => {
     const painted = performance.now();
+    // Another frame can take over the page's speech events.
+    const frames = document.querySelectorAll("iframe").length;
     quizTimings.unshift(() => {
       const parts = [`第 ${index+1} 題`, labels[timing.reason], `儲存 ${ms(saved)}`];
       if (timing.end != null) {
@@ -1709,6 +1711,8 @@ function recordQuizTiming(index, timing, saved) {
       if (timing.flags?.length) parts.push("狀態 " + timing.flags.map(f => `${f.flag} ${ms(f.at)}`).join(" → "));
       if (timing.voices != null) parts.push(`語音 ${timing.voices} 種`);
       if (timing.voice) parts.push(timing.voice);
+      if (timing.backup) parts.push("備用發音");
+      if (timing.voices != null) parts.push(`內嵌頁框 ${frames}`);
       if (timing.late) {
         const {start, sound, end} = timing.late;
         parts.push(start ?? sound ?? end ? `換題後 開始 ${ms(start)}／發聲 ${ms(sound)}／結束 ${ms(end)}` : "換題後也沒有通知");
@@ -1728,7 +1732,7 @@ async function answerQuestion(currentRound, index, position) {
   if (currentRound.reverse) endPromptRetries();
   const following = round.questions[index + 1]?.skill;
   const speech = currentRound.reverse ? null : startSpeech(question.english, false,
-    Boolean(following) && following !== "en-zh" && following !== "context-sense");
+    Boolean(following) && following !== "en-zh" && following !== "context-sense", true);
   const buttons = optionList.children;
   const controls = optionList.querySelectorAll("button,input");
   const clicked = performance.now();

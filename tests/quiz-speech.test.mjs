@@ -671,3 +671,90 @@ test("missing events never rotate into novelty voices", async t => {
   }
   assert.ok(!used.includes("Albert"), used.join());
 });
+
+// WebKit sends speech events to the document that created speechSynthesis last.
+async function stolenSetup(t, {frameFails = false} = {}) {
+  const env = await setup(t);
+  const spoken = [], frames = [];
+  const engine = name => ({name, speaking:false, pending:false, getVoices: () => [], cancels:0,
+    cancel() { this.cancels++; this.speaking = false; },
+    speak(u) { spoken.push([name, u.text]); this.player = u; this.speaking = true; }});
+  const main = globalThis.speechSynthesis = engine("main");
+  class Utterance { constructor(text) { this.text = text; } }
+  globalThis.SpeechSynthesisUtterance = Utterance;
+  document.body = {append() {}};
+  document.createElement = () => {
+    const frame = {removed:false, setAttribute() {}, remove() { this.removed = true; },
+      contentWindow: frameFails ? {} : {speechSynthesis: engine("frame"), SpeechSynthesisUtterance: Utterance}};
+    frames.push(frame);
+    return frame;
+  };
+  const ask = (word, tap = true) => {
+    const handle = env.startSpeech(word, false, true, tap);
+    const state = {handle, count:0};
+    state.done = env.finishSpeech(handle, () => { state.count++; env.stopSpeech(true); });
+    return state;
+  };
+  return {...env, main, spoken, frames, ask};
+}
+
+test("lost speech events move to a fresh frame inside the next tap and advance on its end", async t => {
+  const {ask, tick, spoken, frames, main} = await stolenSetup(t);
+  const first = ask("apple");
+  await tick(1800);
+  await first.done;
+  // A prompt outside a tap must not move: iOS would refuse to speak there.
+  const prompt = ask("pear", false);
+  assert.equal(frames.length, 0);
+  await tick(1080);
+  await prompt.done;
+  const second = ask("teacher");
+  assert.equal(frames.length, 1);
+  assert.deepEqual(spoken.at(-1), ["frame","teacher"]);
+  assert.equal(main.speaking, false, "the old engine is released");
+  const {speechSynthesis: synth} = frames[0].contentWindow;
+  synth.player.onstart();
+  synth.player.onboundary();
+  await tick(700);
+  assert.equal(second.count, 0);
+  synth.speaking = false;
+  synth.player.onend();
+  await second.done;
+  assert.equal(second.count, 1);
+  assert.equal(second.handle.timing.reason, "end");
+  assert.equal(second.handle.timing.backup, true);
+  // Later words stay there, prompts included.
+  const third = ask("pen", false);
+  assert.deepEqual(spoken.at(-1), ["frame","pen"]);
+  synth.player.onend();
+  await third.done;
+  assert.equal(frames.length, 1);
+});
+
+for (const frameFails of [false, true]) {
+  test(`a fresh frame without events is tried once, then words use their estimated length (blocked: ${frameFails})`, async t => {
+    const {ask, tick, frames, main} = await stolenSetup(t, {frameFails});
+    const first = ask("apple");
+    await tick(1800);
+    await first.done;
+    if (!frameFails) {
+      const second = ask("apple");
+      await tick(1799);
+      assert.equal(second.count, 0);
+      await tick(1);
+      await second.done;
+    }
+    for (let i = 0; i < 2; i++) {
+      const later = ask("apple");
+      await tick(1150);
+      await later.done;
+      assert.equal(later.count, 1);
+      assert.equal(later.handle.timing.reason, "estimate");
+    }
+    assert.equal(frames.length, 1);
+    if (frameFails) {
+      assert.ok(frames[0].removed);
+      assert.equal(main.player.text, "apple");
+    }
+  });
+}

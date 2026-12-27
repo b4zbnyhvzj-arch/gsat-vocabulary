@@ -90,12 +90,37 @@ const estimate = word => /^[a-z]+$/.test(word) ? 800 + word.length * 70 : longLi
 export const speechLimit = (word, voice) =>
   isSamantha(voice) ? estimate(word) : longLimit(word);
 
-// During a phone call an iPhone can read a word aloud without reporting a word
-// boundary or an end, and speaking stays true until cancelled. No event therefore
-// does not mean no sound. Once a whole normal wait passed like that, later words
-// wait for their estimated length instead, and are left running, never cancelled.
+// WebKit reports speech to one document per page: the last one that created its
+// speechSynthesis. When another frame takes that over, words here are still heard
+// but start, boundary and end never arrive, speaking stays true and the voice list
+// stays empty. Removing that frame does not help. A new frame of our own does.
 let eventless = false;
 let leftover = null;
+let realm = globalThis, realmFrame = null, realmTried = false;
+const heardEvent = () => { eventless=false; realmTried=false; };
+
+// Call inside a tap: iOS lets a new document speak only after a gesture.
+// If its events are missing too, words wait for their estimated length instead,
+// and are left running, never cancelled.
+function replaceRealm() {
+  if (!eventless || realmTried) return;
+  realmTried=true;
+  let frame;
+  try {
+    realm.speechSynthesis.cancel();
+    frame=document.createElement("iframe");
+    frame.hidden=true;
+    frame.tabIndex=-1;
+    frame.setAttribute("aria-hidden","true");
+    document.body.append(frame);
+    const next=frame.contentWindow;
+    if (!next.speechSynthesis || !next.SpeechSynthesisUtterance) throw Error("No speech");
+    realmFrame?.remove();
+    realmFrame=frame;
+    realm=next;
+    eventless=false;
+  } catch { frame?.remove?.(); }
+}
 
 function speak(word, rate, timing, drain) {
   return new Promise(resolve=>{
@@ -103,7 +128,7 @@ function speak(word, rate, timing, drain) {
     let retriesAllowed=true, attempt=0;
     const requested=Date.now();
     let idleDeadline=requested+1200;
-    const cancel=()=>{ try { globalThis.speechSynthesis?.cancel(); } catch {} };
+    const cancel=()=>{ try { realm.speechSynthesis?.cancel(); } catch {} };
     const done=(ok, reason = ok === true ? "end" : "error")=>{
       if (finished) return;
       finished=true;
@@ -115,7 +140,7 @@ function speak(word, rate, timing, drain) {
         timing.end = performance.now();
         timing.reason = reason;
       }
-      if (ok === true && !["timeout","estimate"].includes(reason)) eventless=false;
+      if (ok === true && !["timeout","estimate"].includes(reason)) heardEvent();
       if (ok !== true) cancel();
       resolve(ok);
     };
@@ -127,7 +152,7 @@ function speak(word, rate, timing, drain) {
       retriesAllowed=false;
       if (retryTimer != null) done("cancel");
     }};
-    if (!globalThis.speechSynthesis || !globalThis.SpeechSynthesisUtterance) return done(false);
+    if (!realm.speechSynthesis || !realm.SpeechSynthesisUtterance) return done(false);
 
     function begin() {
       const id=++attempt;
@@ -158,16 +183,16 @@ function speak(word, rate, timing, drain) {
         },100);
       }
       try {
-        if (!rate && !retried && (speechSynthesis.pending || speechSynthesis.speaking)) cancel();
-        const voices = speechSynthesis.getVoices();
+        if (!rate && !retried && (realm.speechSynthesis.pending || realm.speechSynthesis.speaking)) cancel();
+        const voices = realm.speechSynthesis.getVoices();
         voice = rate ? pickEnglishVoice(voices) : quizVoice(voices);
-        if (speechSynthesis.paused) speechSynthesis.resume();
-        const player=new SpeechSynthesisUtterance(word);
+        if (realm.speechSynthesis.paused) realm.speechSynthesis.resume();
+        const player=new realm.SpeechSynthesisUtterance(word);
         active.player=player;
         player.lang=voice?.lang || "en-US";
         player.rate=rate ?? 1;
         if (voice) player.voice=voice;
-        if (timing) Object.assign(timing, {voice:voice?.name, voices:voices.length,
+        if (timing) Object.assign(timing, {voice:voice?.name, voices:voices.length, backup:realm !== globalThis,
           attempts:retried ? 2 : 1, started:null, sound:null, flags:[]});
         player.onend=()=>{ if (current()) done(true); };
         player.onerror=e=>fail(e?.error);
@@ -176,7 +201,7 @@ function speak(word, rate, timing, drain) {
           let observedSpeaking=false, quietTicks=0, startupTicks=0;
           // WebKit can set speaking as soon as an utterance is queued. The first
           // native start supersedes that estimate, never the other way around.
-          let staleSpeaking=Boolean(speechSynthesis.speaking);
+          let staleSpeaking=Boolean(realm.speechSynthesis.speaking);
           let queuedTicks=0;
           // A stuck speaking flag must not block the next question.
           const limit=(ms, estimated=false)=>{
@@ -204,7 +229,7 @@ function speak(word, rate, timing, drain) {
             const heard=name=>()=>{
               if (leftover !== mine) return;
               late[name] ??= performance.now();
-              if (name !== "start") eventless=false;
+              if (name !== "start") heardEvent();
               if (name === "end") leftover=null;
             };
             const mine=leftover={player, close() {
@@ -231,7 +256,7 @@ function speak(word, rate, timing, drain) {
           player.onboundary=()=>{
             if (!current() || timing.sound != null) return;
             timing.sound=performance.now();
-            eventless=false;
+            heardEvent();
             staleSpeaking=false;
             observedSpeaking=true;
             markStarted(true);
@@ -241,12 +266,12 @@ function speak(word, rate, timing, drain) {
             if (!current()) return;
             timing.started ??= performance.now();
             staleSpeaking=false;
-            observedSpeaking ||= speechSynthesis.speaking;
+            observedSpeaking ||= realm.speechSynthesis.speaking;
             markStarted(true);
           };
           const sample=()=>{
             if (!current()) return;
-            const {speaking, pending, paused} = speechSynthesis;
+            const {speaking, pending, paused} = realm.speechSynthesis;
             const flag=(speaking ? "朗讀中" : "閒置") + (pending ? "＋排隊" : "") + (paused ? "＋暫停" : "");
             if (timing.flags.at(-1)?.flag !== flag && timing.flags.length < 6)
               timing.flags.push({flag, at:performance.now()});
@@ -275,12 +300,12 @@ function speak(word, rate, timing, drain) {
             }
           };
           monitor=setInterval(sample,50);
-          speechSynthesis.speak(player);
+          realm.speechSynthesis.speak(player);
           // A short utterance can complete before the first timer is serviced.
-          if (!finished && speechSynthesis.speaking) sample();
+          if (!finished && realm.speechSynthesis.speaking) sample();
           return;
         }
-        speechSynthesis.speak(player);
+        realm.speechSynthesis.speak(player);
       } catch (error) {fail(error?.name==="NotAllowedError" ? "not-allowed" : error?.name);}
     }
     begin();
@@ -293,10 +318,10 @@ export function endPromptRetries() {
 function refreshSpeech() {
   if (document.hidden) return;
   try {
-    const synth=globalThis.speechSynthesis;
+    const synth=realm.speechSynthesis;
     synth?.getVoices();
-    // A call may have ended while the app was away. Expect events again.
-    eventless=false;
+    // Whatever blocked the events may be gone. Expect them again.
+    heardEvent();
     if (active && synth?.paused) synth.resume();
   } catch {}
 }
@@ -306,8 +331,10 @@ globalThis.addEventListener?.("pageshow", refreshSpeech);
 
 // drain: the next screen will not speak by itself, so a word whose end can only
 // be estimated may be left running instead of being cancelled.
-export function startSpeech(text, force=false, drain=false) {
+// tap: called synchronously from the user's answer.
+export function startSpeech(text, force=false, drain=false, tap=false) {
   stopSpeech();
+  if (tap && (force || autoEnabled)) replaceRealm();
   const current = generation;
   const speaking = Boolean((force || autoEnabled) && text);
   const timing = {requested: performance.now(), reason: "muted"};
