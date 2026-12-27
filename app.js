@@ -3,7 +3,7 @@ import {openStudy, closeStudy} from "./study.js";
 import {attachMainTabSwipe} from "./tab-swipe.js";
 import {production, defaultSheet} from "./environment.js";
 import {deviceStore, registerDevice, syncService} from "./device-sync.js";
-import {play, startSpeech, finishSpeech, stopSpeech, endPromptRetries} from "./pronunciation.js";
+import {play, replaySpeech, startSpeech, finishSpeech, stopSpeech, endPromptRetries} from "./pronunciation.js";
 import {studyCard, readSheets, readSenseExamples, parseStoredSenseExamples, verifySource, headers, prepareSheets, authorize, prepareIdentity, senseSource, writeSyncStorageAtomically} from "./sheets.js";
 import {questionSource, quizInProgress, quizPlan, resumeQuiz, missedQuestion, scoreId, reviewEngine, senseReviewEngine, senseView, selectReview, filterReview, recommendReview, REVIEW} from "./review.js";
 import {selectSenses, recommendSenses} from "./sense-review.js";
@@ -2084,11 +2084,10 @@ async function answerQuestion(currentRound, index, position) {
   nextButton.focus({ preventScroll: true });
 }
 
-// Only a question that waits for the user can be replayed. A new handle replaces
-// the previous one, so replaying never moves on to the next question.
+// Only a question that waits for the user can be replayed.
 function replayQuestion() {
   if (!round || !(round.answer === "wrong" || (round.answer === null && round.reverse))) return;
-  void finishSpeech(startSpeech(round.questions[round.index].english, true, true), null);
+  void replaySpeech(round.questions[round.index].english);
 }
 
 function advanceQuestion() {

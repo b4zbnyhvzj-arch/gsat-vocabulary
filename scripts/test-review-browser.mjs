@@ -1658,6 +1658,13 @@ async function exerciseReplay() {
     check(!replay.hidden && !replay.disabled,label+" offers replay");
   };
 
+  const visible=shown=>{
+    const doc=frame.contentDocument;
+    for(const [k,v] of [["hidden",!shown],["visibilityState",shown?"visible":"hidden"]])
+      Object.defineProperty(doc,k,{configurable:true,get:()=>v});
+    doc.dispatchEvent(new win.Event("visibilitychange"));
+  };
+
   // Chinese to English: hidden until the answer is on screen.
   await start("zh");
   check(replay.hidden && !said.length,"zh-en must not give the answer away");
@@ -1685,6 +1692,10 @@ async function exerciseReplay() {
   option(true).click();
   await wait(()=>$(".quiz-option.is-correct"),"correct shown");
   check(replay.hidden && next.hidden && count()===2,"correct offers no replay");
+  // Speech after a correct answer decides when to go on, also in the background.
+  visible(false); await pause(150);
+  check(current && count()===2,"background cut the answer speech");
+  visible(true);
   const end=performance.now(); finish();
   await wait(()=>count()===3,"correct goes on");
   const elapsed=Math.round(performance.now()-end);
@@ -1710,6 +1721,14 @@ async function exerciseReplay() {
   let n=said.length;
   replay.click(); replay.click();
   check(said.length===n+2 && said.at(-1)===word,"en-zh replays");
+  // The background stops a replay at once, and coming back does not restart it.
+  visible(false);
+  check(!current && !voice.speaking,"replay kept talking in the background");
+  await pause(300); visible(true); await pause(300);
+  check(!current && said.length===n+2 && count()===1 && !$("#speech-status").textContent,"replay came back by itself");
+  replay.click();
+  check(current && said.length===n+3,"replay works after coming back");
+  n++;
   option(true).click();
   check(replay.disabled,"en-zh replay closed by the answer");
   await wait(()=>$(".quiz-option.is-correct"),"en-zh correct");
@@ -1721,6 +1740,8 @@ async function exerciseReplay() {
   word=english(); n=said.length;
   option(false).click(); await wrongShown("en-zh wrong");
   replay.click(); check(said.length===n+1 && said.at(-1)===word,"en-zh wrong replays");
+  visible(false); check(!current,"replay after a wrong answer kept talking"); visible(true);
+  check(count()===2 && !next.hidden,"background moved on");
   replay.click(); await leave();
   await pause(600); check(!current && $("#quiz-screen").hidden,"replay outlived the quiz");
 
