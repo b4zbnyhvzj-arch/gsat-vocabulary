@@ -1680,32 +1680,41 @@ function renderQuizTimings() {
   const details = document.querySelector("#quiz-timings");
   if (production || !details || !quizTimings.length) return;
   details.hidden = false;
-  details.querySelector("ol").replaceChildren(...quizTimings.map(text => {
+  details.querySelector("ol").replaceChildren(...quizTimings.map(describe => {
     const li = document.createElement("li");
-    li.textContent = text;
+    // Notices can still arrive after the screen changed, so describe on display.
+    li.textContent = describe();
     return li;
   }));
 }
 
 // Call right after advancing. The row is added once the new screen is painted.
 function recordQuizTiming(index, timing, saved) {
-  const labels = {end:"正常結束", idle:"偵測到停止", pending:"佇列未清", timeout:"沒收到結束通知，逾時換題",
+  const labels = {end:"正常結束", idle:"偵測到停止", pending:"佇列未清", timeout:"沒收到結束通知，逾時換題", silent:"沒偵測到聲音，提早換題",
     error:"播放失敗", muted:"靜音", prompt:"英選中"};
   const screen = round ? "新題" : "結算";
   const ms = value => value == null ? "—" : Math.round(value - timing.requested);
   requestAnimationFrame(() => setTimeout(() => {
     const painted = performance.now();
-    const parts = [`第 ${index+1} 題`, labels[timing.reason], `儲存 ${ms(saved)}`];
-    if (timing.end != null) {
-      parts.push(`發聲 ${ms(timing.sound)}`);
-      parts.push(timing.reason === "muted" ? `中途靜音 ${ms(timing.end)}`
-        : `結束通知 ${timing.reason === "end" ? ms(timing.end) : "未收到"}`);
-    }
-    parts.push(`${screen}畫面 ${ms(painted)}`);
-    if (timing.sound != null) parts.push(`發聲到${screen} ${Math.round(painted - timing.sound)}`);
-    if (timing.attempts > 1) parts.push("曾重試");
-    if (timing.voice) parts.push(timing.voice);
-    quizTimings.unshift(parts.join(" · "));
+    quizTimings.unshift(() => {
+      const parts = [`第 ${index+1} 題`, labels[timing.reason], `儲存 ${ms(saved)}`];
+      if (timing.end != null) {
+        parts.push(`開始通知 ${ms(timing.started)}`, `發聲 ${ms(timing.sound)}`);
+        parts.push(timing.reason === "muted" ? `中途靜音 ${ms(timing.end)}`
+          : `結束通知 ${timing.reason === "end" ? ms(timing.end) : "未收到"}`);
+      }
+      parts.push(`${screen}畫面 ${ms(painted)}`);
+      if (timing.sound != null) parts.push(`發聲到${screen} ${Math.round(painted - timing.sound)}`);
+      if (timing.attempts > 1) parts.push("曾重試");
+      if (timing.flags?.length) parts.push("狀態 " + timing.flags.map(f => `${f.flag} ${ms(f.at)}`).join(" → "));
+      if (timing.voices != null) parts.push(`語音 ${timing.voices} 種`);
+      if (timing.voice) parts.push(timing.voice);
+      if (timing.late) {
+        const {start, sound, end} = timing.late;
+        parts.push(start ?? sound ?? end ? `換題後 開始 ${ms(start)}／發聲 ${ms(sound)}／結束 ${ms(end)}` : "換題後也沒有通知");
+      }
+      return parts.join(" · ");
+    });
     quizTimings.length = Math.min(10, quizTimings.length);
     if (!document.querySelector("#settings-screen").hidden) renderQuizTimings();
   }));
@@ -1717,7 +1726,9 @@ async function answerQuestion(currentRound, index, position) {
   const spelling = question.skill === "spelling";
   if (spelling && typeof position !== "string") return;
   if (currentRound.reverse) endPromptRetries();
-  const speech = currentRound.reverse ? null : startSpeech(question.english);
+  const following = round.questions[index + 1]?.skill;
+  const speech = currentRound.reverse ? null : startSpeech(question.english, false,
+    Boolean(following) && following !== "en-zh" && following !== "context-sense");
   const buttons = optionList.children;
   const controls = optionList.querySelectorAll("button,input");
   const clicked = performance.now();
@@ -1817,7 +1828,7 @@ async function answerQuestion(currentRound, index, position) {
     const saved = performance.now();
     void finishSpeech(speech, isCorrect ? () => {
       if (round !== currentRound || round.index !== index) return;
-      advanceQuestion();
+      advanceQuestion(true);
       if (!production) recordQuizTiming(index, speech.timing, saved);
     } : null);
   }
@@ -1898,8 +1909,8 @@ async function answerQuestion(currentRound, index, position) {
   nextButton.focus({ preventScroll: true });
 }
 
-function advanceQuestion() {
-  stopSpeech();
+function advanceQuestion(keepLeftover) {
+  stopSpeech(keepLeftover);
   window.clearTimeout(round.timer);
   round.timer = null;
   round.index++;

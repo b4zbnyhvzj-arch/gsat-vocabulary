@@ -545,3 +545,159 @@ test("a boundary without a start event still finishes within two polls", async t
   assert.equal(count, 1);
   assert.equal(handle.timing.attempts, 1);
 });
+
+// iPhone report: speaking stays true, no boundary and no end, empty voice list.
+async function silentSetup(t, {start}) {
+  const env = await setup(t);
+  const {synth} = env;
+  let cancels = 0;
+  synth.getVoices = () => [];
+  synth.cancel = () => { cancels++; synth.speaking = false; };
+  synth.speak = u => { synth.player = u; synth.speaking = true; if (start) u.onstart(); };
+  const ask = (word, drain = true) => {
+    const handle = env.startSpeech(word, false, drain);
+    const state = {handle, count:0};
+    state.done = env.finishSpeech(handle, () => { state.count++; env.stopSpeech(true); });
+    return state;
+  };
+  return {...env, ask, cancels: () => cancels};
+}
+
+for (const start of [false, true]) {
+  test(`silent engine (start event: ${start}) advances early, then faster once confirmed`, async t => {
+    const {ask, tick, cancels, status} = await silentSetup(t, {start});
+    const first = ask("undergraduate");
+    await tick(1199);
+    assert.equal(first.count, 0);
+    await tick(1);
+    await first.done;
+    assert.equal(first.count, 1);
+    assert.equal(first.handle.timing.reason, "silent");
+    assert.equal(cancels(), 0, "a guess must never cancel the utterance");
+    assert.equal(status.textContent, "");
+    // Still nothing for a whole normal wait: the silence is confirmed.
+    await tick(2550);
+    const second = ask("undergraduate");
+    assert.equal(cancels(), 1, "the leftover makes way for the next word");
+    await tick(599);
+    assert.equal(second.count, 0);
+    await tick(1);
+    await second.done;
+    assert.equal(second.count, 1);
+  });
+}
+
+test("an unconfirmed silence never shortens the next wait", async t => {
+  const {ask, tick} = await silentSetup(t, {start:true});
+  const first = ask("apple");
+  await tick(1200);
+  await first.done;
+  await tick(500);
+  const second = ask("apple");
+  await tick(1199);
+  assert.equal(second.count, 0);
+  await tick(1);
+  await second.done;
+  assert.equal(second.count, 1);
+});
+
+test("late sound restores the full wait and is not cut", async t => {
+  const {ask, tick, synth, cancels} = await silentSetup(t, {start:false});
+  const first = ask("apple");
+  await tick(1200);
+  await first.done;
+  await tick(1800);
+  const second = ask("apple");
+  await tick(600);
+  await second.done;
+  // The call ended: the engine wakes up after the screen moved on.
+  synth.player.onstart();
+  synth.player.onboundary();
+  await tick(700);
+  synth.speaking = false;
+  synth.player.onend();
+  assert.equal(cancels(), 1);
+  assert.ok(second.handle.timing.late.end);
+  const third = ask("teacher");
+  await tick(900);
+  assert.equal(third.count, 0);
+  synth.player.onboundary();
+  await tick(1200);
+  assert.equal(third.count, 0, "audible speech keeps the normal limit");
+  synth.player.onend();
+  await third.done;
+  assert.equal(third.count, 1);
+});
+
+test("an engine without boundaries keeps the normal wait after one natural end", async t => {
+  const {ask, tick, synth} = await silentSetup(t, {start:true});
+  const first = ask("apple");
+  await tick(700);
+  synth.player.onend();
+  await first.done;
+  const second = ask("undergraduate");
+  await tick(2549);
+  assert.equal(second.count, 0);
+  synth.player.onend();
+  await second.done;
+  assert.equal(second.count, 1);
+});
+
+test("before a question that speaks by itself only a proven dead engine is skipped", async t => {
+  for (const start of [true, false]) {
+    const {ask, tick, stopSpeech} = await silentSetup(t, {start});
+    stopSpeech();
+    const first = ask("apple", false);
+    await tick(1799);
+    assert.equal(first.count, 0);
+    await tick(1);
+    await first.done;
+    const second = ask("apple", false);
+    await tick(600);
+    assert.equal(second.count, start ? 0 : 1);
+    await tick(1200);
+    await second.done;
+    assert.equal(second.count, 1);
+    t.mock.timers.reset();
+  }
+});
+
+test("leaving, muting or returning to the app clears the leftover and the shortcut", async t => {
+  const {ask, tick, stopSpeech, cancels, listeners} = await silentSetup(t, {start:false});
+  let item = ask("apple");
+  await tick(1200);
+  await item.done;
+  stopSpeech();
+  assert.equal(cancels(), 1);
+  item = ask("apple");
+  await tick(1200);
+  await item.done;
+  document.querySelector("#auto-speech").onclick();
+  assert.equal(cancels(), 2);
+  document.querySelector("#auto-speech").onclick();
+  item = ask("apple");
+  await tick(1200);
+  await item.done;
+  await tick(1800);
+  listeners.visibilitychange();
+  item = ask("apple");
+  await tick(600);
+  assert.equal(item.count, 0);
+  await tick(600);
+  await item.done;
+  assert.equal(item.count, 1);
+});
+
+test("a system-wide silence never rotates into novelty voices", async t => {
+  const {ask, tick, synth} = await silentSetup(t, {start:true});
+  synth.getVoices = () => [samantha, apple("Albert"), apple("Fred")];
+  const used = [];
+  for (let i = 0; i < 6; i++) {
+    const item = ask("apple");
+    used.push(synth.player.voice.name);
+    await tick(1200);
+    await item.done;
+    await tick(1800);
+  }
+  assert.ok(!used.includes("Albert"), used.join());
+});

@@ -17,13 +17,19 @@ if (auto) {
       localStorage.setItem("gsat:auto", String(autoEnabled));
     } catch {}
     // Mute the current utterance without invalidating an in-flight answer.
-    if (!autoEnabled) active?.abort("muted");
+    if (!autoEnabled) {
+      active?.abort("muted");
+      leftover?.close();
+    }
   };
 }
 
-export function stopSpeech() {
+// keepLeftover lets a word that showed no sign of sound run on after the quiz
+// has moved to a question that does not speak by itself.
+export function stopSpeech(keepLeftover=false) {
   generation++;
   active?.abort();
+  if (keepLeftover !== true) leftover?.close();
   status.textContent="";
 }
 
@@ -83,10 +89,22 @@ const longLimit = word => Math.max(1800, word.length * 150 + 600);
 export const speechLimit = (word, voice) =>
   isSamantha(voice) && /^[a-z]+$/.test(word) ? 800 + word.length * 70 : longLimit(word);
 
-function speak(word, rate, timing) {
+// WebKit keeps speaking true until an utterance ends or is cancelled, even when
+// no sound is made, so polling it cannot reveal silence. A word boundary comes
+// with the sound itself (within 0.9 s of the request on a cold engine).
+const SILENT_WAIT = 1200;
+const KNOWN_SILENT_WAIT = 600;
+// Set once a whole normal wait passed in silence: "no-start" when the engine
+// never began the utterance, "no-sound" when it began but reported no word.
+let silence = null;
+// Some engines never report boundaries. Their silence proves nothing.
+let noBoundaries = false;
+let leftover = null;
+
+function speak(word, rate, timing, drain) {
   return new Promise(resolve=>{
     let monitor, retryTimer, started=false, finished=false, retried=false;
-    let retriesAllowed=true, attempt=0;
+    let retriesAllowed=true, attempt=0, startedAt=null;
     const requested=Date.now();
     let idleDeadline=requested+1200;
     const cancel=()=>{ try { globalThis.speechSynthesis?.cancel(); } catch {} };
@@ -101,7 +119,11 @@ function speak(word, rate, timing) {
         timing.end = performance.now();
         timing.reason = reason;
       }
-      if (ok !== true) cancel();
+      if (ok === true && reason !== "timeout") {
+        silence=null;
+        if (timing?.sound == null && startedAt != null && Date.now()-startedAt >= 300) noBoundaries=true;
+      }
+      if (ok !== true && !(ok === "silent" && drain)) cancel();
       resolve(ok);
     };
     let timer=setTimeout(()=>done(false),rate ? Math.max(10000, word.length * 180 / rate) : 7500);
@@ -134,6 +156,7 @@ function speak(word, rate, timing) {
         clearInterval(monitor);
         clearTimeout(timer);
         started=false;
+        startedAt=null;
         cancel();
         timer=setTimeout(()=>done(false), Math.max(0,7500-(Date.now()-requested)));
         retryTimer=setTimeout(()=>{
@@ -152,7 +175,8 @@ function speak(word, rate, timing) {
         player.lang=voice?.lang || "en-US";
         player.rate=rate ?? 1;
         if (voice) player.voice=voice;
-        if (timing) Object.assign(timing, {voice:voice?.name, attempts:retried ? 2 : 1, sound:null});
+        if (timing) Object.assign(timing, {voice:voice?.name, voices:voices.length,
+          attempts:retried ? 2 : 1, started:null, sound:null, flags:[]});
         player.onend=()=>{ if (current()) done(true); };
         player.onerror=e=>fail(e?.error);
         if (!rate) {
@@ -163,14 +187,60 @@ function speak(word, rate, timing) {
           let staleSpeaking=Boolean(speechSynthesis.speaking);
           let queuedTicks=0;
           // A stuck speaking flag must not block the next question.
-          const limit=ms=>{
+          const confirmSilence=()=>{ silence=timing.started == null ? "no-start" : "no-sound"; };
+          const limit=(ms, early=false)=>{
             clearTimeout(timer);
             timer=setTimeout(()=>{
               if (!current()) return;
-              if (voice?.localService) (timing.sound == null ? failedVoices : stalledVoices).add(voiceId(voice));
+              if (voice?.localService) {
+                if (timing.sound != null) stalledVoices.add(voiceId(voice));
+                // Another voice did not help either, so no voice is to blame.
+                else if (silence) failedVoices.clear();
+                else failedVoices.add(voiceId(voice));
+              }
+              if (early) {
+                if (drain) keepListening();
+                return done("silent", "silent");
+              }
+              if (timing.sound == null) confirmSilence();
               done(true, "timeout");
               cancel();
             }, ms);
+          };
+          // Never cut a word on a guess: let it run and learn from late events.
+          const keepListening=()=>{
+            const late=timing.late={};
+            const confirm=setTimeout(confirmSilence, longLimit(word));
+            const heard=name=>()=>{
+              if (leftover !== mine) return;
+              late[name] ??= performance.now();
+              clearTimeout(confirm);
+              silence=null;
+              if (name === "start") startedAt ??= Date.now();
+              if (name === "sound") noBoundaries=false;
+              if (name === "end") {
+                if (late.sound == null && startedAt != null && Date.now()-startedAt >= 300) noBoundaries=true;
+                leftover=null;
+              }
+            };
+            const mine=leftover={player, close() {
+              leftover=null;
+              clearTimeout(confirm);
+              cancel();
+            }};
+            player.onstart=heard("start");
+            player.onboundary=heard("sound");
+            player.onend=heard("end");
+            player.onerror=()=>{
+              if (leftover !== mine) return;
+              leftover=null;
+              clearTimeout(confirm);
+            };
+          };
+          const waitForSound=()=>{
+            if (!noBoundaries && (drain || silence === "no-start"))
+              limit(silence ? KNOWN_SILENT_WAIT : SILENT_WAIT, true);
+            else limit(longLimit(word));
           };
           const markStarted=(native=false)=>{
             if (!current() || nativeStarted || (started && !native)) return;
@@ -178,11 +248,13 @@ function speak(word, rate, timing) {
             started=true;
             timing.start=performance.now();
             // onstart can precede the sound by a second on a cold engine.
-            if (timing.sound == null) limit(longLimit(word));
+            if (timing.sound == null) waitForSound();
           };
           player.onboundary=()=>{
             if (!current() || timing.sound != null) return;
             timing.sound=performance.now();
+            silence=null;
+            noBoundaries=false;
             staleSpeaking=false;
             observedSpeaking=true;
             markStarted(true);
@@ -190,6 +262,9 @@ function speak(word, rate, timing) {
           };
           player.onstart=()=>{
             if (!current()) return;
+            timing.started ??= performance.now();
+            startedAt ??= Date.now();
+            if (silence === "no-start") silence=null;
             staleSpeaking=false;
             observedSpeaking ||= speechSynthesis.speaking;
             markStarted(true);
@@ -197,6 +272,9 @@ function speak(word, rate, timing) {
           const sample=()=>{
             if (!current()) return;
             const {speaking, pending, paused} = speechSynthesis;
+            const flag=(speaking ? "朗讀中" : "閒置") + (pending ? "＋排隊" : "") + (paused ? "＋暫停" : "");
+            if (timing.flags.at(-1)?.flag !== flag && timing.flags.length < 6)
+              timing.flags.push({flag, at:performance.now()});
             if (!speaking) staleSpeaking=false;
             if (speaking && !staleSpeaking) {
               observedSpeaking=true;
@@ -242,6 +320,8 @@ function refreshSpeech() {
   try {
     const synth=globalThis.speechSynthesis;
     synth?.getVoices();
+    // A call may have ended while the app was away. Give sound a full chance again.
+    silence=null;
     if (active && synth?.paused) synth.resume();
   } catch {}
 }
@@ -249,12 +329,14 @@ refreshSpeech();
 document.addEventListener?.("visibilitychange", refreshSpeech);
 globalThis.addEventListener?.("pageshow", refreshSpeech);
 
-export function startSpeech(text, force=false) {
+// drain: the next screen will not speak by itself, so a word that shows no sign
+// of sound may be left running instead of being cancelled.
+export function startSpeech(text, force=false, drain=false) {
   stopSpeech();
   const current = generation;
   const speaking = Boolean((force || autoEnabled) && text);
   const timing = {requested: performance.now(), reason: "muted"};
-  const promise = speaking ? speak(text, undefined, timing) : Promise.resolve(true);
+  const promise = speaking ? speak(text, undefined, timing, drain) : Promise.resolve(true);
   return { text, current, speaking, promise, timing };
 }
 
