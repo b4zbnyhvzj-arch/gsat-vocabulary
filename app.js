@@ -1,5 +1,6 @@
 import {masteryRatio, schoolDay, DAY} from "./mastery.js";
 import {openStudy, closeStudy} from "./study.js";
+import {attachMainTabSwipe} from "./tab-swipe.js";
 import {production, defaultSheet} from "./environment.js";
 import {deviceStore, registerDevice, syncService} from "./device-sync.js";
 import {play, startSpeech, finishSpeech, stopSpeech, endPromptRetries} from "./pronunciation.js";
@@ -235,6 +236,7 @@ const SCREEN_DEPTH = new Map([
 ]);
 const NAV_CLASSES = ["nav-enter-forward", "nav-enter-back", "nav-enter-tab"];
 let currentScreen = null;
+let pendingTabNavClass = null;
 
 function showScreen(screen) {
   const screens = [
@@ -251,12 +253,15 @@ function showScreen(screen) {
   }
   currentScreen = screen;
 
+  const overrideNav = pendingTabNavClass;
+  pendingTabNavClass = null;
   if (previous && previous !== screen) {
     const prevDepth = SCREEN_DEPTH.get(previous) ?? 0;
     const nextDepth = SCREEN_DEPTH.get(screen) ?? 0;
-    const navClass = nextDepth > prevDepth ? "nav-enter-forward"
+    const navClass = overrideNav
+      ?? (nextDepth > prevDepth ? "nav-enter-forward"
       : nextDepth < prevDepth ? "nav-enter-back"
-      : "nav-enter-tab";
+      : "nav-enter-tab");
     screen.classList.add(navClass);
     screen.addEventListener("animationend", () => screen.classList.remove(navClass), { once: true });
   }
@@ -334,6 +339,23 @@ document.addEventListener("touchend", event => {
 }, { passive: true });
 
 document.addEventListener("touchcancel", () => { swipeBack = null; }, { passive: true });
+
+// Horizontal swipe between top-level tabs: 單元 ↔ 錯題本 ↔ 設定 (no wrap-around)
+attachMainTabSwipe({
+  tabs: [
+    { screen: home, show: () => showHome(), isDisabled: () => unitsTab.disabled },
+    { screen: reviewScreen, show: () => showReview(), isDisabled: () => reviewTab.disabled },
+    { screen: settingsScreen, show: () => showSettings(), isDisabled: () => settingsTab.disabled },
+  ],
+  getCurrentScreen: () => currentScreen,
+  canSwipe: () => document.querySelector("#storage-recovery")?.hidden !== false && !round,
+  onSwitch: (tab, direction) => {
+    clearPressed();
+    pendingTabNavClass = direction > 0 ? "nav-enter-forward" : "nav-enter-back";
+    tab.show();
+    pendingTabNavClass = null;
+  },
+});
 
 // Learning progress summary from existing quizResults & mistakes (read-only)
 function computeUnitStats(history) {

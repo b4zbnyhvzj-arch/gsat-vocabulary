@@ -268,7 +268,7 @@ async function exercise() {
   let stale=false;
   try { await engine.resume(); } catch { stale=true; }
   check(stale,"stale tab permitted");
-  await wait(async()=> (await caches.keys()).some(k=>k.includes("v0.19.8")),"sw install");
+  await wait(async()=> (await caches.keys()).some(k=>k.includes("v0.19.9")),"sw install");
   for(const path of ["review","review-session","mastery","confusion","learning-record","review-scheduler","sense-model","sense-migration","sense-mastery-config","sense-mastery","adaptive-config","adaptive-quiz","sense-review"])
     await wait(async()=>!!await caches.match("/"+path+".js"),"offline "+path);
   await navigator.serviceWorker.ready;
@@ -800,9 +800,69 @@ async function exercise() {
       if (origSynthDesc) Object.defineProperty(frame.contentWindow, "speechSynthesis", origSynthDesc);
       else delete frame.contentWindow.speechSynthesis;
     }
+    // Main tab horizontal swipe E2E (單元 ↔ 錯題本 ↔ 設定, no wrap, guards)
+    {
+      const touchSwipe = (target, x1, y1, x2, y2) => {
+        const startEv = new Event("touchstart", {bubbles: true, cancelable: true});
+        Object.defineProperty(startEv, "touches", {value: [{clientX: x1, clientY: y1}]});
+        target.dispatchEvent(startEv);
+        const endEv = new Event("touchend", {bubbles: true, cancelable: true});
+        Object.defineProperty(endEv, "changedTouches", {value: [{clientX: x2, clientY: y2}]});
+        target.dispatchEvent(endEv);
+      };
+      const w = frame.contentWindow.innerWidth;
+      const rightStart = Math.min(w - 40, Math.round(w * 0.78));
+      const leftEnd = Math.max(40, rightStart - 110);
+      const leftStart = Math.max(40, Math.round(w * 0.22));
+      const rightEnd = Math.min(w - 40, leftStart + 110);
+      // Edge swipes (left & right) on home do not switch
+      touchSwipe($("#home"), 10, 200, 140, 200);
+      touchSwipe($("#home"), w - 10, 200, w - 140, 200);
+      check(!$("#home").hidden, "edge swipe does not leave home");
+      // Swipe right on home does not wrap around
+      touchSwipe($("#home"), leftStart, 200, rightEnd, 200);
+      check(!$("#home").hidden && $("#units-tab").classList.contains("tab-active"), "home right swipe does not wrap");
+      // Vertical scroll does not switch
+      touchSwipe($("#home"), rightStart, 200, rightStart - 65, 290);
+      check(!$("#home").hidden, "vertical swipe does not switch tabs");
+      // Swipe left: home -> review
+      touchSwipe($("#home"), rightStart, 200, leftEnd, 205);
+      await wait(() => !$("#review-screen").hidden, "swipe left switches home to review");
+      check($("#review-tab").classList.contains("tab-active") && $("#review-tab").getAttribute("aria-current") === "page", "review tab active after swipe");
+      // Swipe starting on segmented control inside review does not switch
+      const seg = $("#review-history-bar");
+      touchSwipe(seg, rightStart, 200, leftEnd, 200);
+      check(!$("#review-screen").hidden, "swipe on segmented control does not switch tabs");
+      // Swipe left: review -> settings
+      touchSwipe($("#review-screen"), rightStart, 200, leftEnd, 200);
+      await wait(() => !$("#settings-screen").hidden, "swipe left switches review to settings");
+      check($("#settings-tab").classList.contains("tab-active") && $("#settings-tab").getAttribute("aria-current") === "page", "settings tab active after swipe");
+      // Swipe left on settings does not wrap around
+      touchSwipe($("#settings-screen"), rightStart, 200, leftEnd, 200);
+      check(!$("#settings-screen").hidden, "settings left swipe does not wrap");
+      // Swipe right: settings -> review -> home
+      touchSwipe($("#settings-screen"), leftStart, 200, rightEnd, 200);
+      await wait(() => !$("#review-screen").hidden, "swipe right switches settings to review");
+      touchSwipe($("#review-screen"), leftStart, 200, rightEnd, 200);
+      await wait(() => !$("#home").hidden, "swipe right switches review to home");
+      check($("#units-tab").classList.contains("tab-active") && $("#units-tab").getAttribute("aria-current") === "page", "units tab active after swipe back");
+    }
     // Re-open unit detail for subsequent 320px quiz test
     click(".unit-row");
     await wait(() => !$("#unit-detail").hidden, "re-opened unit detail after study home");
+    // Left swipe on sub-screen (#unit-detail) must not trigger main tab swipe
+    {
+      const w = frame.contentWindow.innerWidth;
+      const rightStart = Math.min(w - 40, Math.round(w * 0.78));
+      const leftEnd = Math.max(40, rightStart - 110);
+      const startEv = new Event("touchstart", {bubbles: true, cancelable: true});
+      Object.defineProperty(startEv, "touches", {value: [{clientX: rightStart, clientY: 200}]});
+      $("#unit-detail").dispatchEvent(startEv);
+      const endEv = new Event("touchend", {bubbles: true, cancelable: true});
+      Object.defineProperty(endEv, "changedTouches", {value: [{clientX: leftEnd, clientY: 200}]});
+      $("#unit-detail").dispatchEvent(endEv);
+      check(!$("#unit-detail").hidden && $("#review-screen").hidden, "left swipe on unit detail does not trigger main tab swipe");
+    }
   }
   // Narrow 320px en-zh test: compact height & letter-text centerline alignment before answer, zero jump on wrong answer
   const prevWidth = frame.style.width;
