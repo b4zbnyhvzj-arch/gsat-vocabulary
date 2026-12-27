@@ -3038,7 +3038,9 @@ function studyFromList(wordId) {
   const word = wordsById.get(wordId);
   if (!word) return;
   return studyMistakes(activeBank.words.filter(w => w.unitId === word.unitId), unitNames.get(word.unitId), undefined, {
-    cursorId: "review:word",
+    // Unit IDs are never saved with outer spaces (bank.js isId), so the space keeps this
+    // place apart from every unit's, and it is still part of a private backup.
+    cursorId: " review:word",
     startId: wordId,
     onExit: () => {
       showReview({ preserveScroll: true });

@@ -1455,8 +1455,10 @@ async function exerciseReviewRefresh() {
     throw Error("refresh: "+label+" "+["#review-quiz-error","#storage-recovery-status"].map(q=>$(q)?.textContent).join("/"));
   };
   const letters=i=>String.fromCharCode(97+Math.floor(i/26),97+i%26);
-  const bank={schemaVersion:1,units:[{id:"u",name:"Unit",textbook:"B"},{id:"v",name:"Other",textbook:"B"}],
-    words:Array.from({length:110},(_,i)=>({id:"w"+i,unitId:i<105?"u":"v",english:"word"+letters(i),partOfSpeech:"n.",
+  // A valid unit ID that looks like the app's own name for a saved place.
+  const unitId="review:word";
+  const bank={schemaVersion:1,units:[{id:unitId,name:"Unit",textbook:"B"},{id:"v",name:"Other",textbook:"B"}],
+    words:Array.from({length:110},(_,i)=>({id:"w"+i,unitId:i<105?unitId:"v",english:"word"+letters(i),partOfSpeech:"n.",
       chineseMeanings:["義"+i],source:{material:"sample",page:null},verificationStatus:"unverified"})),
     quizSettings:{wordSettings:{},excludedPairs:[]}};
   const bankKey="gsat-vocabulary:bank:v1", studyKey="gsat-vocabulary:v1";
@@ -1650,7 +1652,9 @@ async function exerciseReviewRefresh() {
   if(rows().length<100) $("#review-more").click();
   const wordButton=i=>rowOf(i).querySelector(".review-word-btn");
   const opened=label=>wait(()=>!$("#study-screen").hidden,label);
-  await data.saveCursor(null,"u",{id:"w3",hidden:false,auto:false});
+  const places=()=>Object.keys(localStorage).filter(k=>k.startsWith("gsat-vocabulary:reading:v1:")).map(k=>k.slice(27));
+  const placesBefore=places();
+  await data.saveCursor(null,unitId,{id:"w3",hidden:false,auto:false});
   const history=$("#review-history").value;
   for(const [how,i,tap] of [["word",70,()=>wordButton(70)],["Chinese",12,()=>rowOf(12).querySelector(".review-sense-info")]]) {
     const row=rowOf(i); row.scrollIntoView({block:"center"});
@@ -1669,7 +1673,27 @@ async function exerciseReviewRefresh() {
     check(win.scrollY===y && Math.abs(row.getBoundingClientRect().top-at)<=1 && row.querySelector("details").open &&
       $("#review-history").value===history && frame.contentDocument.activeElement===wordButton(i),how+" stays there after the check");
   }
-  check((await data.readCursor("u")).id==="w3","the unit keeps its own place");
+  check((await data.readCursor(unitId)).id==="w3","the unit keeps its own place");
+  {
+    // The list's place is saved under a name that no bank can use for a unit.
+    const {validateBank}=await import("/bank.js");
+    const own=places().filter(id=>id!==unitId && !placesBefore.includes(id));
+    check(own.length===1,"the list has its own place "+JSON.stringify(own));
+    const renamed=id=>({...bank,units:[{...bank.units[0],id},bank.units[1]],words:bank.words.map(w=>w.unitId===unitId?{...w,unitId:id}:w)});
+    validateBank(renamed("other"));
+    let refused=false; try { validateBank(renamed(own[0])); } catch { refused=true; }
+    check(refused,"a unit could share the list's place");
+    // 開始學習 still opens where the unit was left, after the list opened its first word.
+    wordButton(0).click(); await opened("first word opens");
+    check($("#study-counter").textContent==="1 / 105","first word");
+    $("#study-close").click(); await idle("back from the first word");
+    $("#units-tab").click(); $(".unit-row").click();
+    await wait(()=>!$("#unit-detail").hidden,"unit page"); $("#start-study").click(); await opened("unit study opens");
+    check($("#study-word").textContent===bank.words[3].english && $("#study-counter").textContent==="4 / 105",
+      "開始學習 lost its place "+$("#study-counter").textContent);
+    $("#study-close").click(); await enter("after the unit's cards");
+    if(rows().length<100) $("#review-more").click();
+  }
   // The rest of the row still does its own thing.
   rowOf(12).querySelector("summary").click(); rowOf(12).querySelector("li.review-ability-row").click();
   await new Promise(r=>setTimeout(r,150));
