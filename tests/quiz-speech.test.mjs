@@ -644,3 +644,60 @@ test("a voice is not blamed for events that a fresh frame restores", async t => 
   frames[0].contentWindow.speechSynthesis.player.onend();
   await second.done;
 });
+
+for (const refusal of ["not-allowed", "ignored", "not-allowed later"]) {
+  test(`a fresh frame that may not speak hands the word back to the page (${refusal})`, async t => {
+    const {ask, tick, main, frames, spoken, status} = await stolenSetup(t);
+    const first = ask("apple");
+    await tick(1800);
+    await first.done;
+    const create = document.createElement;
+    let refuse = refusal !== "not-allowed later";
+    document.createElement = () => {
+      const frame = create(), synth = frame.contentWindow.speechSynthesis, speak = synth.speak;
+      synth.speak = u => {
+        if (!refuse) return speak.call(synth, u);
+        spoken.push(["refused", u.text]);
+        if (refusal !== "ignored") u.onerror({error:"not-allowed"});
+      };
+      return frame;
+    };
+    if (!refuse) {
+      const accepted = ask("desk");
+      frames[0].contentWindow.speechSynthesis.player.onend();
+      await accepted.done;
+      refuse = true;
+    }
+    const second = ask("box");
+    for (let ms = 0; ms < 800; ms += 50) await tick(50);
+    assert.deepEqual(spoken.slice(-2), [["refused","box"],["main","box"]]);
+    assert.equal(frames[0].removed, true);
+    assert.equal(second.count, 0, "the replayed word keeps its normal wait");
+    await tick(1800);
+    await second.done;
+    assert.equal(second.count, 1);
+    assert.equal(status.textContent, "");
+    // The next words, prompts included, stay on the page. No loop of new frames.
+    for (const tap of [true, false]) {
+      const next = ask("pen", tap);
+      assert.deepEqual(spoken.at(-1), ["main","pen"]);
+      const cancelled = main.cancels;
+      await tick(1799);
+      assert.equal(next.count, 0);
+      assert.equal(main.cancels, cancelled);
+      await tick(1);
+      await next.done;
+    }
+    assert.equal(frames.length, 1);
+  });
+}
+
+test("a refusal on the page itself is still not replayed", async t => {
+  const {ask, main, spoken, tick} = await stolenSetup(t);
+  main.speak = u => { spoken.push(["main", u.text]); u.onerror({error:"not-allowed"}); };
+  const item = ask("apple");
+  await tick(1500);
+  await item.done;
+  assert.equal(spoken.length, 1);
+  assert.equal(item.handle.timing.error, "not-allowed");
+});

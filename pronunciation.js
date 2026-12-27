@@ -117,6 +117,16 @@ function replaceRealm() {
   } catch { frame?.remove?.(); }
 }
 
+// The page has already been allowed to speak. Go back to it when the new frame
+// is refused, or stays silent, which is how iOS ignores a word without a gesture.
+function leaveRealm() {
+  try { realm.speechSynthesis.cancel(); } catch {}
+  realm=globalThis;
+  realmFrame.remove();
+  realmFrame=null;
+  realmTried=true;
+}
+
 function speak(word, rate, timing) {
   return new Promise(resolve=>{
     let monitor, retryTimer, started=false, finished=false, retried=false;
@@ -156,8 +166,10 @@ function speak(word, rate, timing) {
       function fail(error) {
         if (!current()) return;
         if (timing) timing.error=error;
+        const refused=realmFrame && !nativeStarted && ["not-allowed","no-start","queue-stalled"].includes(error);
+        if (refused) leaveRealm();
         // A policy denial needs another gesture. Never replay audible speech.
-        if (rate || retried || !retriesAllowed || nativeStarted || error==="not-allowed" ||
+        if (rate || retried || !retriesAllowed || nativeStarted || (error==="not-allowed" && !refused) ||
             error==="invalid-argument" || error==="text-too-long" || document.hidden) return done(false);
         if (error==="no-start" && Date.now()>=idleDeadline) return done(false);
         retried=true;
