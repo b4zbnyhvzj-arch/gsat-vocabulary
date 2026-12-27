@@ -1600,6 +1600,7 @@ function showQuestion() {
     endReviewBtn.disabled = false;
   }
 
+  const translationReservations = [];
   const buttons = (question.options ?? []).map((option, position) => {
     const button = document.createElement("button");
     button.type = "button";
@@ -1619,6 +1620,7 @@ function showQuestion() {
       slot.setAttribute("aria-hidden", "true");
       slot.textContent = "\u00a0";
       text.append(slot);
+      translationReservations.push({ slot, text: reserveTranslation });
     }
     const spacer = document.createElement("span");
     spacer.className = "quiz-option-state-slot";
@@ -1655,6 +1657,13 @@ function showQuestion() {
     spellingInput = input;
   }
   optionList.replaceChildren(...buttons);
+  // Measure exact wrapped height of each post-answer translation at the rendered width, then clear text before paint.
+  for (const { slot, text } of translationReservations) {
+    slot.textContent = text;
+    const h = Math.ceil(slot.getBoundingClientRect().height);
+    slot.textContent = "";
+    if (h > 0) slot.style.minHeight = `${h}px`;
+  }
   currentRound.started = performance.now();
   window.scrollTo(0, 0);
   if (spellingInput) spellingInput.focus({ preventScroll: true });

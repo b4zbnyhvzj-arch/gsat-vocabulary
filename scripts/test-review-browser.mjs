@@ -642,11 +642,17 @@ async function exercise() {
   click("#quiz-options button");
   await wait(() => !$("#result-screen").hidden && $("#result-title").textContent === "拼字測驗完成", "permanent spelling quiz finished");
   check($("#correct-total").textContent === "1 / 2" && $("#wrong-total").textContent === "1", "permanent spelling quiz summary counts");
-  // Sense examples UI (handoff 1-5): study card, collapsed manage-words example, quiz wrong feedback only (hidden before answer), reviewed:false badge
+  // Sense examples UI (handoff 1-5): study card, collapsed manage-words example, quiz wrong feedback shown & cleared on next, reviewed:false badge
   const bankWithEx = JSON.parse(localStorage["gsat-vocabulary:bank:v1"]);
   bankWithEx.words.push({
     id: "w5", unitId: "u", english: "scheme", partOfSpeech: "n.",
     chineseMeanings: ["方案、配置；n. 陰謀"],
+    source: {material: "sample", page: null}, verificationStatus: "unverified",
+  });
+  // Also add a long-headword word to test 320px multi-line en-zh wrong-answer zero-jump
+  bankWithEx.words.push({
+    id: "w6", unitId: "u", english: "counterrevolutionary internationalization", partOfSpeech: "n.",
+    chineseMeanings: ["超長測試字詞"],
     source: {material: "sample", page: null}, verificationStatus: "unverified",
   });
   localStorage["gsat-vocabulary:bank:v1"] = JSON.stringify(bankWithEx);
@@ -672,13 +678,71 @@ async function exercise() {
   check($("#study-senses").textContent.includes("例句未核對"), "study card shows unreviewed badge");
   click("#study-close");
   await wait(() => !$("#unit-detail").hidden, "closed study card");
+  // Narrow 320px en-zh test: long English translation wraps to 2+ lines without leaking before answer or jumping on wrong answer
+  const prevWidth = frame.style.width;
+  frame.style.width = "320px";
+  const enRadio320 = frame.contentDocument.querySelector('input[name="unit-direction"][value="en"]');
+  enRadio320.checked = true;
+  enRadio320.dispatchEvent(new Event("change", {bubbles: true}));
+  change("#unit-limit", "all");
+  click("#start-quiz");
+  await wait(() => !$("#quiz-screen").hidden && frame.contentDocument.querySelectorAll(".quiz-option").length === 4, "320px en-zh quiz started");
+  await wait(() => !$("#quiz-screen").classList.contains("nav-enter-forward") && !$("#quiz-screen").classList.contains("nav-enter-back"), "320px quiz settled");
+  let testedLongEnZh = false;
+  for (let step = 0; step < 7 && !testedLongEnZh; step++) {
+    const opts = [...frame.contentDocument.querySelectorAll(".quiz-option")];
+    const hasLong = opts.some(b => b.textContent.includes("超長測試字詞"));
+    if (hasLong) {
+      check(!opts.some(b => b.textContent.includes("counterrevolutionary")), "320px en-zh does not leak long English before answer");
+      const before320 = opts.map(b => b.getBoundingClientRect());
+      const prompt320 = $("#question-meaning").textContent;
+      const wrong320 = opts.findIndex(b => bankWithEx.words.some(w => w.english !== prompt320 && w.chineseMeanings.some(m => b.textContent.includes(m))));
+      opts[wrong320 >= 0 ? wrong320 : 0].click();
+      await wait(() => !$("#next-question").hidden, "320px en-zh wrong answer shown");
+      const after320 = opts.map(b => b.getBoundingClientRect());
+      check(before320.every((r, i) => Math.abs(r.left - after320[i].left) <= 2 && Math.abs(r.top - after320[i].top) <= 2 && Math.abs(r.width - after320[i].width) <= 2 && Math.abs(r.height - after320[i].height) <= 2), "320px en-zh long translation causes zero option jump");
+      testedLongEnZh = true;
+      break;
+    }
+    const prompt320 = $("#question-meaning").textContent;
+    const ok320 = opts.findIndex(b => bankWithEx.words.some(w => w.english === prompt320 && w.chineseMeanings.some(m => b.textContent.includes(m))));
+    opts[ok320 >= 0 ? ok320 : 0].click();
+    await wait(() => !$("#next-question").hidden || $("#question-count").textContent.startsWith((step + 2) + " /") || !$("#result-screen").hidden, "advance 320px en-zh");
+    if (!$("#next-question").hidden) click("#next-question");
+  }
+  check(testedLongEnZh, "320px long en-zh option jump test executed");
+  frame.style.width = prevWidth;
+  click("#leave-quiz");
+  await wait(() => !$("#unit-detail").hidden, "returned from 320px en-zh quiz");
+  // Sense example in quiz wrong feedback: hidden before answer -> shown after wrong on scheme -> cleared on next question
   const spRadio2 = frame.contentDocument.querySelector('input[name="unit-direction"][value="spelling"]');
   spRadio2.checked = true;
   spRadio2.dispatchEvent(new Event("change", {bubbles: true}));
   change("#unit-limit", "all");
   click("#start-quiz");
   await wait(() => !$("#quiz-screen").hidden && $("#quiz-options input"), "spelling started for sense example feedback check");
-  check($("#quiz-sense-example").hidden, "sense example hidden before answer");
+  let verifiedSchemeExample = false;
+  for (let step = 0; step < 10 && !verifiedSchemeExample; step++) {
+    check($("#quiz-sense-example").hidden, "sense example hidden before answer");
+    const promptText = $("#question-meaning").textContent;
+    if (promptText.includes("方案、配置") || promptText.includes("陰謀")) {
+      $("#quiz-options input").value = "wrongscheme";
+      click("#quiz-options button");
+      await wait(() => !$("#next-question").hidden && !$("#quiz-sense-example").hidden, "sense example shown after wrong answer on scheme");
+      check($("#quiz-sense-example").textContent.includes("scheme") && $("#quiz-sense-example").textContent.includes("例句未核對"), "sense example shows sentence and unreviewed tag");
+      click("#next-question");
+      await wait(() => !$("#result-screen").hidden || $("#quiz-sense-example").hidden, "sense example cleared on next question");
+      if ($("#result-screen").hidden) check($("#quiz-sense-example").hidden && $("#quiz-sense-example").textContent === "", "sense example empty on next question");
+      verifiedSchemeExample = true;
+      break;
+    }
+    $("#quiz-options input").value = "wrongskip";
+    click("#quiz-options button");
+    await wait(() => !$("#next-question").hidden, "skip non-scheme spelling question");
+    click("#next-question");
+    await wait(() => !$("#result-screen").hidden || $("#question-count").textContent.startsWith((step + 2) + " /"), "next spelling question");
+  }
+  check(verifiedSchemeExample, "verified scheme sense example shown on wrong and cleared on next");
   {
     // Sense examples from Sheets: approvals load before the first migration, the
     // sync write is all or nothing, and an older tab cannot restore an approval.

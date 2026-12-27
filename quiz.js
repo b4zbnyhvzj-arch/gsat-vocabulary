@@ -163,8 +163,13 @@ function spellingSenses(word, setting) {
     seen.add(key);
     out.push({partOfSpeech: p, meaning: m});
   };
+  const mappedMeanings = new Set();
   if (Array.isArray(word.senses) && word.senses.length) {
-    for (const s of word.senses) push(s.partOfSpeech, s.meaning);
+    for (const s of word.senses) {
+      push(s.partOfSpeech, s.meaning);
+      const m = String(s.meaning ?? "").trim();
+      if (m) mappedMeanings.add(m);
+    }
   }
   const basePos = entry.partOfSpeech ?? (entry.parts.length === 1 ? entry.parts[0] : "");
   const fallbackParts = basePos ? [basePos] : entry.parts;
@@ -176,6 +181,8 @@ function spellingSenses(word, setting) {
       if (match) {
         currentPos = match[1];
         push(currentPos, match[2]);
+      } else if (mappedMeanings.has(seg)) {
+        continue;
       } else if (currentPos) {
         push(currentPos, seg);
       } else {
@@ -220,6 +227,10 @@ export function createSpellingQuiz(words, unitIds, { quizSettings, random = Math
       continue;
     }
     for (const {partOfSpeech, meaning} of senses) {
+      if (word.pendingVerbForms || posKey(partOfSpeech) === "phr.") {
+        skipped++;
+        continue;
+      }
       const keys = meaningKeys(meaning);
       const unique = Boolean(keys.length &&
         keys.every(k => (index.get(posKey(partOfSpeech) + ":" + k)?.size ?? 0) === 1));

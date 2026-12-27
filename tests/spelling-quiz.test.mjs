@@ -2,6 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {createSpellingQuiz} from "../quiz.js";
 import {readEvent} from "../learning-record.js";
+import {createSenseFactory} from "../adaptive-quiz.js";
+import {makeFixture} from "./sense-fixtures.mjs";
 
 const makeWord = (id, unitId, english, partOfSpeech, chineseMeanings) => ({
   id,
@@ -77,4 +79,22 @@ test("createSpellingQuiz disambiguation indexes unmapped chineseMeanings even wh
   assert.equal(mixedAB.questions.length, 1);
   assert.equal(mixedAB.questions[0].wordId, "w-bicycle");
   assert.equal(mixedAB.questions[0].meaning, "自行車");
+});
+
+test("createSpellingQuiz without catalog matches createSenseFactory with catalog on multi-POS fixture", () => {
+  const {bank, ctx: {catalog}} = makeFixture();
+  const withoutCatalog = createSpellingQuiz(bank.words, ["u"], {quizSettings: bank.quizSettings, random: () => 0.1});
+  const factory = createSenseFactory({bank, catalog});
+  const withCatalog = [];
+  for (const cw of catalog.words) {
+    for (const s of cw.senses) {
+      const q = factory.build(s.senseId, "spelling", () => 0.1);
+      if (q) withCatalog.push(q);
+    }
+  }
+  assert.equal(withoutCatalog.questions.length, withCatalog.length);
+  const addrNoCat = withoutCatalog.questions.filter(q => q.wordId === "address").map(q => `${q.partOfSpeech} ${q.meaning}`).sort();
+  const addrWithCat = withCatalog.filter(q => q.wordId === "address").map(q => `${q.partOfSpeech} ${q.meaning}`).sort();
+  assert.deepEqual(addrNoCat, addrWithCat);
+  assert.equal(addrNoCat.length, 3);
 });
