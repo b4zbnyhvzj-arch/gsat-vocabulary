@@ -1657,6 +1657,19 @@ body.is-selecting .unit-row .row-chevron { display: none; }
   color: var(--label-secondary);
 }
 
+.quiz-actions { display: flex; gap: 0.625rem; }
+.quiz-actions .btn { flex: 1 1 0; }
+.quiz-actions svg {
+  width: 1.125rem;
+  height: 1.125rem;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  flex: none;
+}
+
 /* iPhone SE sizes: make room for 不確定 so 下一題 stays on screen. The device
    height does not change when the browser toolbar collapses, so nothing jumps. */
 @media (max-device-height: 700px) {

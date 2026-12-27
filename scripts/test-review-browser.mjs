@@ -268,7 +268,7 @@ async function exercise() {
   let stale=false;
   try { await engine.resume(); } catch { stale=true; }
   check(stale,"stale tab permitted");
-  await wait(async()=> (await caches.keys()).some(k=>k.includes("v0.19.11")),"sw install");
+  await wait(async()=> (await caches.keys()).some(k=>k.includes("v0.19.12")),"sw install");
   for(const path of ["review","review-session","mastery","confusion","learning-record","review-scheduler","sense-model","sense-migration","sense-mastery-config","sense-mastery","adaptive-config","adaptive-quiz","sense-review"])
     await wait(async()=>!!await caches.match("/"+path+".js"),"offline "+path);
   await navigator.serviceWorker.ready;
@@ -1606,8 +1606,174 @@ async function exerciseReviewRefresh() {
   return "ok";
 }
 
+// Hearing a question again: offered only when it cannot give the answer away, and
+// never able to move the quiz on or leave its sound behind.
+async function exerciseReplay() {
+  const check=(v,label)=>{if(!v)throw Error("replay: "+label)};
+  const frame=document.createElement("iframe");
+  frame.width=320; frame.height=667;
+  document.body.append(frame);
+  const $=q=>frame.contentDocument.querySelector(q), $$=q=>[...frame.contentDocument.querySelectorAll(q)];
+  const pause=ms=>new Promise(r=>setTimeout(r,ms));
+  const wait=async (fn,label)=>{
+    for(let i=0;i<250;i++){ if(await fn())return; await pause(20); }
+    throw Error("replay: "+label+" "+$("#answer-error")?.textContent);
+  };
+  const words=["apple","cat","desk","box","pen","lamp"].map((english,i)=>({id:"w"+i,unitId:"u",english,partOfSpeech:"n.",
+    chineseMeanings:["義"+i],source:{material:"sample",page:null},verificationStatus:"unverified"}));
+  localStorage["gsat-vocabulary:bank:v1"]=JSON.stringify({schemaVersion:1,units:[{id:"u",name:"Unit",textbook:"B"}],words,
+    quizSettings:{wordSettings:{},excludedPairs:[]}});
+  localStorage["gsat:auto"]="true";
+  await new Promise(resolve=>{frame.onload=resolve;frame.src="/";});
+  await wait(()=>$(".unit-row"),"startup");
+  const win=frame.contentWindow;
+  win.confirm=()=>true;
+  // Plays until told to end, like a real engine that is still talking.
+  const said=[];
+  let current=null;
+  const voice={getVoices:()=>[],speaking:false,pending:false,paused:false,
+    speak(u){ check(!current,"two words at once"); current=u; said.push(u.text); this.speaking=true; u.onstart?.(); },
+    cancel(){ const u=current; current=null; this.speaking=false; u?.onerror?.({error:"canceled"}); }};
+  const finish=()=>{ const u=current; current=null; voice.speaking=false; u?.onend?.(); };
+  Object.defineProperty(win,"speechSynthesis",{configurable:true,value:voice});
+  const replay=$("#replay-question"), next=$("#next-question");
+  const count=()=>Number($("#question-count").textContent.split(" /")[0]);
+  const english=()=>words.find(w=>w.chineseMeanings[0]===$("#question-meaning").textContent || w.english===$("#question-meaning").textContent).english;
+  const option=right=>{
+    const word=words.find(w=>w.english===english());
+    return $$(".quiz-option").find(b=>{ const t=b.querySelector(".quiz-option-text").textContent;
+      return right===(t.includes(word.english)||t.includes(word.chineseMeanings[0])); });
+  };
+  const start=async dir=>{
+    if($("#unit-detail").hidden) $(".unit-row").click();
+    await wait(()=>!$("#unit-detail").hidden,"unit "+dir);
+    const radio=$('input[name="unit-direction"][value="'+dir+'"]');
+    radio.checked=true; radio.dispatchEvent(new win.Event("change",{bubbles:true}));
+    $("#start-quiz").click();
+    await wait(()=>!$("#quiz-screen").hidden,"start "+dir);
+  };
+  const leave=async()=>{ $("#leave-quiz").click(); await wait(()=>$("#quiz-screen").hidden,"left"); check(!current,"sound after leaving"); };
+  const wrongShown=async label=>{
+    await wait(()=>!next.hidden,label);
+    check(!replay.hidden && !replay.disabled,label+" offers replay");
+  };
+
+  // Chinese to English: hidden until the answer is on screen.
+  await start("zh");
+  check(replay.hidden && !said.length,"zh-en must not give the answer away");
+  replay.click();
+  check(!said.length,"a hidden button stays silent");
+  let word=english();
+  const before=$$(".quiz-option").map(b=>b.getBoundingClientRect().top);
+  option(false).click();
+  check(said.join()===word && replay.hidden,"answer speech starts in the tap, no replay while saving");
+  await wrongShown("zh-en wrong");
+  check($$(".quiz-option").every((b,i)=>Math.abs(b.getBoundingClientRect().top-before[i])<=1),"options moved");
+  const a=replay.getBoundingClientRect(), b=next.getBoundingClientRect();
+  check(a.height>=44 && a.width>=100 && a.top===b.top && a.right<b.left && b.right<=320 && b.bottom<=win.innerHeight,"button layout "+JSON.stringify([a,b,win.innerHeight]));
+  for(const n of [2,3,4]){ replay.click(); check(said.length===n && said.at(-1)===word,"replay starts inside each tap "+n); }
+  finish(); await pause(500);
+  check(count()===1 && !next.hidden,"finished replay stays on the question");
+  replay.click(); check(said.length===5,"replay after it ended");
+  // Next while a replay is talking: silent, one step, and its late events do nothing.
+  const late=current;
+  next.click();
+  check(count()===2 && !current && !voice.speaking && replay.hidden,"next stops the replay");
+  late.onend?.(); await pause(600);
+  check(count()===2 && said.length===5,"late end moved on or spoke");
+  // Correct: no replay, and the next question follows the speech as before.
+  option(true).click();
+  await wait(()=>$(".quiz-option.is-correct"),"correct shown");
+  check(replay.hidden && next.hidden && count()===2,"correct offers no replay");
+  const end=performance.now(); finish();
+  await wait(()=>count()===3,"correct goes on");
+  const elapsed=Math.round(performance.now()-end);
+  check(elapsed<150,"correct waited "+elapsed);
+  // Not sure: same as wrong. Works with automatic speech off, too.
+  $("#auto-speech").click();
+  const quiet=said.length; word=english();
+  $("#unsure-answer").click(); await wrongShown("unsure");
+  check(said.length===quiet,"automatic speech is off");
+  replay.click(); check(said.length===quiet+1 && said.at(-1)===word,"replay ignores the automatic setting");
+  // Keyboard: the focused button keeps its own keys, 下一題 keeps the shortcut.
+  replay.focus();
+  const key=(target,name)=>{ const e=new win.KeyboardEvent("keydown",{key:name,bubbles:true,cancelable:true}); target.dispatchEvent(e); return e.defaultPrevented; };
+  check(!key(replay,"Enter") && !key(replay," ") && count()===3,"keys on replay moved on");
+  check(key(next,"Enter") && count()===4 && !current,"Enter goes on once");
+  $("#auto-speech").click();
+  await leave();
+
+  // English to Chinese: the word is already read out, so it can be heard again at once.
+  await start("en");
+  word=english();
+  check(!replay.hidden && said.at(-1)===word,"en-zh offers replay before answering");
+  let n=said.length;
+  replay.click(); replay.click();
+  check(said.length===n+2 && said.at(-1)===word,"en-zh replays");
+  option(true).click();
+  check(replay.disabled,"en-zh replay closed by the answer");
+  await wait(()=>$(".quiz-option.is-correct"),"en-zh correct");
+  const saved=performance.now();
+  await wait(()=>count()===2,"en-zh goes on while the replay talks");
+  const reverse=Math.round(performance.now()-saved);
+  check(reverse<550 && said.at(-1)===english() && said.length===n+3 && !replay.disabled,"en-zh advance "+reverse);
+  await pause(600); check(count()===2,"en-zh skipped a question");
+  word=english(); n=said.length;
+  option(false).click(); await wrongShown("en-zh wrong");
+  replay.click(); check(said.length===n+1 && said.at(-1)===word,"en-zh wrong replays");
+  replay.click(); await leave();
+  await pause(600); check(!current && $("#quiz-screen").hidden,"replay outlived the quiz");
+
+  // Spelling hides the word until it is answered.
+  await start("spelling");
+  n=said.length; word=english();
+  check(replay.hidden,"spelling must not give the answer away");
+  $("#quiz-options input").value="nope"; $("#quiz-options button").click();
+  await wrongShown("spelling wrong");
+  replay.click(); check(said.length===n+2 && said.at(-1)===word,"spelling replays");
+  next.click(); check(replay.hidden && !current,"spelling next");
+  await leave();
+
+  // Smart quizzes and reviews mix types. The rule follows each question.
+  const {createLearningData}=await import("/learning-data.js");
+  const {senseReviewEngine}=await import("/review.js");
+  const sense=senseReviewEngine(createLearningData(localStorage,navigator.locks),null);
+  const spoken=()=>/英選中|語境|例句/.test($("#quiz-mode").textContent);
+  const seen=new Set();
+  const walk=async (label,steps)=>{
+    for(let i=0;i<steps && !$("#quiz-screen").hidden;i++){
+      const at=count(), open=spoken();
+      seen.add(label+":"+open);
+      check(replay.hidden===!open,label+" before answering "+$("#quiz-mode").textContent);
+      if($("#quiz-options input")){ $("#quiz-options input").value="nope"; $("#quiz-options button").click(); }
+      else $("#unsure-answer").click();
+      await wrongShown(label+" answered");
+      const k=said.length; replay.click();
+      check(said.length===k+1 && words.some(w=>w.english===said.at(-1)),label+" replays");
+      next.click();
+      check($("#quiz-screen").hidden || count()===at+1,label+" one step");
+    }
+  };
+  await start("adaptive"); await walk("smart",4); if(!$("#quiz-screen").hidden) await leave(); else check(!current,"sound on the result page");
+  $("#settings-tab").click(); $("#units-tab").click();
+  await wait(()=>!$("#home").hidden && !$("#home-review-action").hidden && !$("#home-review-action").disabled,"daily ready");
+  $("#home-review-action").click(); await wait(()=>!$("#quiz-screen").hidden,"daily review");
+  const session=await sense.activeSession();
+  check(session?.mode==="daily","daily session");
+  // Daily asks Chinese to English first, with retests in between.
+  for(let i=0;i<60 && !seen.has("daily:true");i++) await walk("daily",1);
+  $("#end-review-quiz").click(); await wait(()=>$("#quiz-screen").hidden,"daily ended");
+  await wait(async()=>!(await sense.activeSession()),"daily closed");
+  $("#review-tab").click();
+  await wait(()=>!$("#review-screen").hidden && !$("#review-screen").hasAttribute("aria-busy") && !$("#start-review-quiz").disabled,"review ready");
+  $("#start-review-quiz").click(); await wait(()=>!$("#quiz-screen").hidden,"mistake review");
+  await walk("mistakes",2);
+  check(["daily:true","daily:false"].every(k=>seen.has(k)),"both kinds covered "+[...seen]);
+  return elapsed+","+reverse;
+}
+
 const app=new URL("../", import.meta.url);
-// Each scenario gets its own origin, profile and browser, so both can run at once.
+// Each scenario gets its own origin, profile and browser, so they can overlap.
 async function run(scenario) {
   const profile=mkdtempSync(join(tmpdir(),"gsat-browser-"));
   const done=Promise.withResolvers();
@@ -1667,10 +1833,13 @@ async function run(scenario) {
   }
 }
 
-const [main, refresh]=await Promise.allSettled([run(exercise),run(exerciseReviewRefresh)]);
+// At most two browsers at once: the first scenario is sensitive to a busy machine.
+const second=run(exerciseReviewRefresh);
+const [main, refresh, replay]=await Promise.allSettled([run(exercise),second,second.catch(()=>{}).then(()=>run(exerciseReplay))]);
 if(main.status==="fulfilled") {
   console.log("Chrome simulated speech to next question (end, stale pending) ms:", main.value);
   console.log("PASS Chrome upgrade, mastery filters, cross-tab refresh, review, reload, spelling, recovery, concurrency, restore, SW offline weak mode");
 }
 if(refresh.status==="fulfilled") console.log("PASS Chrome review refresh: 100 rows in place, focus, scroll, other tab, stale buttons, new day, bank, filters, read failure");
-for(const result of [main,refresh]) if(result.status==="rejected") { console.error("FAIL",result.reason); process.exitCode=1; }
+if(replay.status==="fulfilled") console.log("PASS Chrome replay: every quiz type, no early answer, repeat, one step, no leftover sound; next question after speech, after en-zh ms:", replay.value);
+for(const result of [main,refresh,replay]) if(result.status==="rejected") { console.error("FAIL",result.reason); process.exitCode=1; }
