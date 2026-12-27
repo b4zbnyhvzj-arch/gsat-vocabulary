@@ -1481,6 +1481,77 @@ async function exerciseReviewRefresh() {
   await new Promise(r=>setTimeout(r,300));
   check(!$("#settings-screen").hidden && $("#study-screen").hidden && $("#quiz-screen").hidden,"tap dropped after leaving");
 
+  // Leaving and coming straight back is a new visit. The tap from before must not fire,
+  // whether it was still waiting for the check or already opening its screen.
+  const swipe=(from,to)=>{
+    const target=frame.contentDocument.querySelector("#app > section:not([hidden]), main > section:not([hidden])") ?? $("#review-title");
+    const send=(type,list,x)=>{
+      const event=new win.Event(type,{bubbles:true,cancelable:true});
+      Object.defineProperty(event,list,{value:[{clientX:x,clientY:200}]});
+      target.dispatchEvent(event);
+    };
+    send("touchstart","touches",from); send("touchend","changedTouches",to);
+  };
+  const trips={
+    tabs:()=>{ away(); $("#review-tab").click(); },
+    swipes:()=>{ swipe(300,120); check(!$("#settings-screen").hidden,"swiped to settings"); swipe(100,280); },
+  };
+  // Runs `leave` just after the checked tap reaches the button's own handler.
+  const afterCheck=(button,leave)=>button.addEventListener("click",()=>win.setTimeout(leave,0),{once:true});
+  const buttons={
+    compare:()=>rowOf(30).querySelector(".review-contrast-btn"),
+    pair:()=>$("#review-confusions-list .review-mark-btn"),
+    sense:()=>rowOf(30).querySelector(".review-sense-btn"),
+    start:()=>$("#start-review-quiz"),
+  };
+  await enter("before quick returns");
+  for(const [trip,go] of Object.entries(trips)) for(const [name,find] of Object.entries(buttons)) for(const late of [false,true]) {
+    const label="quick return "+[trip,name,late?"opening":"waiting"].join(" ");
+    const button=find();
+    check(button && !button.disabled,label+" has a button");
+    let left=!late;
+    if(late) afterCheck(button,()=>{ left=true; go(); });
+    button.click();
+    if(!late) go();
+    await wait(()=>left,label+" left");
+    check(!$("#review-screen").hidden,label+" is back");
+    await new Promise(r=>setTimeout(r,250));
+    await idle(label);
+    check($("#study-screen").hidden && $("#quiz-screen").hidden,label+" opened an old tap");
+    // A session that was already being saved is offered instead of opened.
+    if(await sense.activeSession()) {
+      await wait(()=>!$("#review-resume").hidden,label+" offers the saved session");
+      $("#review-abandon").click();
+      await wait(()=>$("#review-resume-wrap").hidden,label+" session ended");
+      await idle(label+" ended");
+    }
+  }
+  // "Again" on the result page waits for the same check.
+  const again=async()=>{
+    rowOf(30).querySelector(".review-sense-btn").click();
+    await wait(()=>!$("#quiz-screen").hidden,"round for the result page");
+    while($("#result-screen").hidden){
+      const s=await sense.activeSession(), q=s.questions[s.index];
+      if(q.skill==="spelling"){ $("#quiz-options input").value=q.english; $("#quiz-options button").click(); }
+      else $$(".quiz-option")[q.options.findIndex(o=>o.isCorrect)].click();
+      await wait(async()=>!$("#result-screen").hidden || (await sense.activeSession())?.index>s.index &&
+        $("#question-count").textContent.startsWith((s.index+2)+" /"),"round advances");
+    }
+    $("#retry-quiz").click();
+    check(!$("#review-screen").hidden && $("#quiz-screen").hidden,"again waits in review");
+  };
+  await again(); trips.tabs();
+  await new Promise(r=>setTimeout(r,250)); await idle("again left");
+  check($("#quiz-screen").hidden && !(await sense.activeSession()),"again opened after leaving");
+  await again();
+  await wait(()=>!$("#quiz-screen").hidden,"again still opens");
+  $("#leave-quiz").click(); await wait(()=>!$("#review-resume").hidden,"again paused"); await idle("again paused");
+  $("#review-abandon").click(); await wait(()=>$("#review-resume-wrap").hidden,"again ended"); await idle("again ended");
+  // Without leaving, the same buttons still work.
+  buttons.compare().click();
+  await wait(()=>!$("#study-screen").hidden,"compare still opens");
+  $("#study-close").click(); await idle("back from compare"); away();
+
   // An unfinished review ended elsewhere: the old resume button must not start.
   await enter("before session");
   await sense.start(bank,{mode:"smart",limit:2});

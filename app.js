@@ -140,6 +140,7 @@ let reviewLoaded = false;
 // Last full set of review data, from home or the review tab. It only fills the
 // screen right away. Nothing may act on it until renderReview has checked it.
 let reviewBundle = null;
+let reviewVisit = 0; // grows on leaving the review tab, so a waiting tap cannot fire on a later visit
 let reviewEpoch = 0; // grows whenever this tab changes learning data
 let senseSyncDue = false; // answers saved without a sense, not yet matched to one
 let reviewVerified = null; // change token of the data on screen, null while unchecked
@@ -252,6 +253,7 @@ function showScreen(screen) {
   ];
   clearPressed();
   if (screen !== studyScreen) closeStudy();
+  if (screen !== reviewScreen) reviewVisit++;
 
   const previous = currentScreen;
   for (const view of screens) {
@@ -2926,8 +2928,18 @@ for (const radio of document.querySelectorAll('[name="review-direction"]')) {
 }
 syncReviewModeUI();
 
+// True when the tab was left since `visit`, even if it is open again. A session may
+// have been created meanwhile, so an open tab reads again and offers to resume it.
+function leftReview(visit) {
+  if (visit === reviewVisit && !round) return false;
+  if (!reviewScreen.hidden && !round) void renderReview();
+  return true;
+}
+
 async function studyMistakes(words, title = "錯題學習", senseIds = undefined) {
+  const visit = reviewVisit;
   const snap = await senseEngine().snapshot().catch(() => null);
+  if (leftReview(visit)) return;
   return openStudy({words: words.map(w => studyCard(w, studyRows.get(w.id))), title,
     cursorId: "review:" + title, aliases, settings: activeBank.quizSettings.wordSettings,
     storage: learning(), revision, loadData,
@@ -3157,12 +3169,12 @@ reviewScreen.addEventListener("click", event => {
 }, true);
 
 async function clickWithFreshReview(button) {
-  const click = ++reviewClick, sessionId = reviewReport?.sessionId;
+  const click = ++reviewClick, visit = reviewVisit, sessionId = reviewReport?.sessionId;
   const verified = reviewVerified;
   const token = verified && await reviewToken();
-  if (click !== reviewClick || reviewScreen.hidden) return;
+  if (click !== reviewClick || visit !== reviewVisit) return;
   if (verified !== reviewVerified || !sameToken(token, verified)) await renderReview();
-  if (click !== reviewClick || reviewScreen.hidden || round || openingReview || !reviewReport) return;
+  if (click !== reviewClick || visit !== reviewVisit || round || openingReview || !reviewReport) return;
   // A replaced row or another session is not what was tapped.
   const sameSession = button !== resumeButton && button !== abandonButton || reviewReport.sessionId === sessionId;
   if (!reviewVerified || !button.isConnected || button.disabled || !button.getClientRects().length || !sameSession) {
@@ -3205,10 +3217,11 @@ function openReviewSession(saved, titleOverride = null, { fromHome = false } = {
 async function startSenseSingleReview(senseId, label) {
   if (round || openingReview) return;
   openingReview = true;
+  const visit = reviewVisit;
   try {
     await ensureSenseMigration(activeBank);
     const saved = await senseEngine().start(activeBank, { mode: "smart", senseIds: [senseId], source: { studyRows } });
-    if (reviewScreen.hidden || round) return;
+    if (leftReview(visit)) return;
     if (saved?.status !== "active") throw Error("此詞義目前沒有可練習題目。");
     openReviewSession(saved, `單義複習 · ${label}`);
   } catch (error) {
@@ -3226,8 +3239,11 @@ async function startReviewQuiz(resume = false) {
   if (homeReviewAction) homeReviewAction.disabled = true;
   if (homeReviewAbandon) homeReviewAbandon.disabled = true;
   try {
-    if (reviewScreen.hidden) await showReview();
+    const ready = reviewScreen.hidden && showReview();
     if (reviewScreen.hidden) return;
+    const visit = reviewVisit;
+    await ready;
+    if (leftReview(visit)) return;
     let saved;
     if (resume) {
       saved = await resolveActiveSession();
@@ -3241,7 +3257,7 @@ async function startReviewQuiz(resume = false) {
         saved = await engine().start(activeBank, options);
       }
     }
-    if (reviewScreen.hidden || round) return;
+    if (leftReview(visit)) return;
     if (saved?.status === "study") return await studyMistakes(saved.words, "錯題學習", saved.senseIds);
     if (saved?.status !== "active") throw Error(saved?.skipped?.[0]?.reason ?? "沒有可複習的題目。");
     openReviewSession(saved);
@@ -3445,6 +3461,7 @@ document.querySelector("#review-legacy-start")?.addEventListener("click", async 
     .map(b => b.wordId))];
   if (!legacyWordIds.length) return;
   openingReview = true;
+  const visit = reviewVisit;
   try {
     const saved = await engine().start(activeBank, {
       mode: "smart",
@@ -3452,7 +3469,7 @@ document.querySelector("#review-legacy-start")?.addEventListener("click", async 
       limit: Math.min(200, legacyWordIds.length),
       fallback: reverseMode ? "en-zh" : "zh-en",
     });
-    if (reviewScreen.hidden || round) return;
+    if (leftReview(visit)) return;
     if (saved?.status !== "active") throw Error(saved?.skipped?.[0]?.reason ?? "目前沒有可練習的舊版未歸義錯題。");
     openReviewSession(saved, "舊版未歸義錯題");
   } catch (error) {
