@@ -144,30 +144,47 @@ function senseSpellingCheck(bank, catalog, unchanged, kinds) {
   return (q, sense) => canSpell(known.get(q.wordId), sense);
 }
 
+// Would the current bank still ask exactly this sense question? The catalog can be
+// older than the bank, because an unfinished review holds back the migration.
+export function senseQuestionCheck(bank, catalog, kinds) {
+  const words = new Map(bank.words.map(w => [w.id, w]));
+  const senses = new Map((catalog?.words ?? []).flatMap(w => w.senses.map(s => [s.senseId, s])));
+  const built = catalog?.bankToken && catalog.bankToken !== JSON.stringify(bank)
+    ? new Map(JSON.parse(catalog.bankToken).words.map(w => [w.id, w])) : words;
+  const cells = w => JSON.stringify([w?.partOfSpeech, w?.chineseMeanings, w?.senses]);
+  const unchanged = w => cells(built.get(w.id)) === cells(w);
+  const oneAnswer = createOptionCheck(bank.words);
+  let canSpell;
+  return q => {
+    const word = words.get(q.wordId), sense = senses.get(q.senseId);
+    return Boolean(word && word.unitId === q.unitId && word.english === q.english &&
+      sense && sense.pos === q.partOfSpeech && sense.meaningZh === q.meaning && unchanged(word) &&
+      (q.skill === "spelling" ? (canSpell ??= senseSpellingCheck(bank, catalog, unchanged, kinds))(q, sense) : oneAnswer(q)) &&
+      (q.skill !== "context-sense" || sense.examples.some(e => e.exampleId === q.exampleId &&
+        e.quizAllowed && e.sentence === q.prompt)));
+  };
+}
+
+export const BANK_CHANGED = "題庫已更新，這題已略過。";
+// Leaves out the unanswered questions the bank no longer asks. Answers stay as they are.
+export function dropChanged(session, fits) {
+  const rest = session.questions.slice(session.index), dropped = rest.filter(q => !fits(q));
+  if (!dropped.length) return {session, dropped};
+  const questions = session.questions.slice(0, session.index).concat(rest.filter(q => !dropped.includes(q)));
+  return {dropped, session: {...session, questions,
+    initial: session.initial - dropped.filter(q => q.attempt === 0).length,
+    skipped: [...session.skipped, ...dropped.map(q => ({wordId: q.wordId, senseId: q.senseId, reason: BANK_CHANGED}))],
+    status: session.index === questions.length ? "completed" : "active"}};
+}
+
 // Would the current bank still ask exactly this? Meanings match as a whole,
 // like the question builders, never as part of a longer one.
 function quizChecker(plan, remaining, bank, catalog, kinds) {
+  if (plan.senseMode) return senseQuestionCheck(bank, catalog, kinds);
   const words = new Map(bank.words.map(w => [w.id, w]));
   const senseKeyOf = q => JSON.stringify([q.wordId, q.partOfSpeech, q.meaning]);
   let matches;
-  if (plan.senseMode) {
-    const senses = new Map((catalog?.words ?? []).flatMap(w => w.senses.map(s => [s.senseId, s])));
-    // An unfinished review holds back the migration, so the catalog can be older than the bank.
-    const built = catalog?.bankToken && catalog.bankToken !== JSON.stringify(bank)
-      ? new Map(JSON.parse(catalog.bankToken).words.map(w => [w.id, w])) : words;
-    const cells = w => JSON.stringify([w?.partOfSpeech, w?.chineseMeanings, w?.senses]);
-    const unchanged = w => cells(built.get(w.id)) === cells(w);
-    const oneAnswer = createOptionCheck(bank.words);
-    const canSpell = remaining.some(q => q.skill === "spelling") && catalog &&
-      senseSpellingCheck(bank, catalog, unchanged, kinds);
-    matches = (q, word) => {
-      const sense = senses.get(q.senseId);
-      return sense && sense.pos === q.partOfSpeech && sense.meaningZh === q.meaning &&
-        unchanged(word) && (q.skill === "spelling" ? canSpell(q, sense) : oneAnswer(q)) &&
-        (q.skill !== "context-sense" || sense.examples.some(e => e.exampleId === q.exampleId &&
-          e.quizAllowed && e.sentence === q.prompt));
-    };
-  } else if (plan.spellingMode) {
+  if (plan.spellingMode) {
     const units = [...new Set(remaining.map(q => q.unitId))];
     const askable = new Set(createSpellingQuiz(bank.words, units, {kinds}).questions.map(senseKeyOf));
     matches = q => askable.has(senseKeyOf(q));

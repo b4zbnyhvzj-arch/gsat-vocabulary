@@ -293,7 +293,7 @@ async function exercise() {
   let stale=false;
   try { await engine.resume(); } catch { stale=true; }
   check(stale,"stale tab permitted");
-  await wait(async()=> (await caches.keys()).some(k=>k.includes("v0.19.20")),"sw install");
+  await wait(async()=> (await caches.keys()).some(k=>k.includes("v0.19.21")),"sw install");
   for(const path of ["review","review-session","mastery","confusion","learning-record","review-scheduler","sense-model","sense-migration","sense-mastery-config","sense-mastery","adaptive-config","adaptive-quiz","sense-review"])
     await wait(async()=>!!await caches.match("/"+path+".js"),"offline "+path);
   await navigator.serviceWorker.ready;
@@ -1679,6 +1679,62 @@ async function exercise() {
       check((await reviews.activeSession())?.id===now && (await historyRows()).length===count,"stale review button ended another review");
       click("#home-review-abandon");
       await wait(async()=>!await reviews.activeSession(),"named review ended");
+      // A Sheets update while a review is unfinished: unrelated edits change nothing,
+      // a changed word is left out with a message, and the rest is still recorded.
+      const bankKey="gsat-vocabulary:bank:v1", original=localStorage[bankKey], edited=JSON.parse(original);
+      const size=async()=>(await historyRows()).length;
+      const pick=(q,right)=>{
+        if(q.skill==="spelling"){ $("#quiz-options input").value=right?q.english:"nope"; click("#quiz-options button"); }
+        else frame.contentDocument.querySelectorAll(".quiz-option")[q.options.findIndex(o=>o.isCorrect===right)].click();
+      };
+      await begin(); let review=await reviews.activeSession();
+      check(review.questions.length>=4,"enough review questions");
+      edited.units[0].name="改過的單元"; localStorage[bankKey]=JSON.stringify(edited);
+      await load(); await wait(()=>!$("#home-review-abandon").hidden,"review still offered after a rename");
+      let total=await size();
+      click("#home-review-action"); await wait(()=>!$("#quiz-screen").hidden,"review continues after a rename");
+      check($("#quiz-skipped").hidden && $("#quiz-coverage").textContent==="改過的單元","nothing left out by a rename");
+      pick(review.questions[0],false); await wait(()=>!$("#next-question").hidden,"answer after a rename");
+      check($("#answer-error").hidden && await size()===total+1,"answer after a rename is recorded");
+      click("#next-question");
+      review=await reviews.activeSession(); const changedQuestion=review.questions[1];
+      edited.words.find(w=>w.id===changedQuestion.wordId).chineseMeanings=["換了意思"];
+      localStorage[bankKey]=JSON.stringify(edited);
+      const mastered=localStorage[studyKey];
+      pick(changedQuestion,true); await wait(()=>!$("#quiz-skipped").hidden,"changed question explained");
+      check(await size()===total+1 && localStorage[studyKey]===mastered && $("#answer-error").hidden &&
+        $("#quiz-skipped").textContent.includes("題庫已更新") && $("#quiz-title").textContent.includes("略過"),"changed question not recorded");
+      review=await reviews.activeSession();
+      check(review.answers.length===1 && review.questions.every(q=>q.id!==changedQuestion.id),"changed question left out");
+      pick(review.questions[1],false); await wait(()=>!$("#next-question").hidden,"answer after a skip");
+      check($("#answer-error").hidden && await size()===total+2,"the rest is recorded");
+      // Reopened with everything changed, it can only be ended, and says why.
+      for(const w of edited.words) w.chineseMeanings=["全新"+w.id];
+      localStorage[bankKey]=JSON.stringify(edited);
+      await load(); await wait(()=>!$("#home-review-abandon").hidden,"changed review can be ended");
+      check($("#home-review-title").textContent.includes("題庫已更新") && $("#home-review-action").hidden,"changed review explained");
+      click("#home-review-abandon"); await wait(async()=>!await reviews.activeSession(),"changed review ended");
+      // All gone while on screen, before any answer.
+      localStorage[bankKey]=original; await load();
+      await wait(async()=>(await reviews.snapshot()).catalog.bankToken===original,"catalog follows the bank");
+      await begin(); await load(); await wait(()=>!$("#home-review-abandon").hidden,"last review offered");
+      review=await reviews.activeSession(); total=await size();
+      click("#home-review-action"); await wait(()=>!$("#quiz-screen").hidden,"last review open");
+      localStorage[bankKey]=JSON.stringify(edited); pick(review.questions[0],true);
+      await wait(()=>!$("#home").hidden && !$("#home-review-error").hidden && $("#home-review-error").getClientRects().length,"emptied review returns home");
+      check($("#home-review-error").textContent.includes("已結束") && await size()===total && !await reviews.activeSession(),"emptied review records nothing");
+      localStorage[bankKey]=original;
+      // A smart quiz on screen leaves the changed question out the same way and can be continued.
+      await load(); await openUnit(); await start("adaptive",3);
+      const [first,second]=(await saved()).plan.questions, partly=JSON.parse(original);
+      partly.words.find(w=>w.id===first.wordId).chineseMeanings=["換了意思"];
+      localStorage[bankKey]=JSON.stringify(partly); total=await size();
+      pick(first,true); await wait(()=>!$("#quiz-skipped").hidden,"changed quiz question explained");
+      check($("#question-count").textContent==="1 / 2" && await size()===total,"changed quiz question not recorded");
+      pick(second,false); await wait(()=>!$("#next-question").hidden,"quiz goes on");
+      check($("#answer-error").hidden && await size()===total+1,"the rest of the quiz is recorded");
+      await wait(async()=>{const s=await saved(); return s.plan.questions.length===2 && s.answers.length===1;},"shorter quiz can be continued");
+      localStorage[bankKey]=original;
     }
   }
   return timings.join(",");

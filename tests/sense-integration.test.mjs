@@ -23,7 +23,7 @@ function createMockSenseData({bank, source} = addressFixture()) {
   const meta = [];
   const rows = [];
   let studyRaw = null;
-  const bankRaw = JSON.stringify(bank);
+  let bankRaw = JSON.stringify(bank);
   let sequence = 0;
   let epoch = 0;
 
@@ -80,6 +80,9 @@ function createMockSenseData({bank, source} = addressFixture()) {
         },
         commit: async ({event, snapshot, alias, upload, schedule, sense}) => {
           assert.ok(sense && sense.guard.sequence === sequence);
+          // The same rule as guarded() in attempts.js.
+          if (meta.find(m => m.id[2] === "head")?.value.bankToken !== (sense.guard.previousBankToken ?? sense.guard.bankToken))
+            throw Error("作答紀錄未保存");
           const order = ++sequence;
           const schedKey = senseSkillKey(event.evidence.senseId, event.skill);
           const state = schedule(sense.prior ?? null, event);
@@ -113,7 +116,7 @@ function createMockSenseData({bank, source} = addressFixture()) {
       return action(tx);
     },
   };
-  return {data, bank, source, rows, scope, meta};
+  return {data, bank, source, rows, scope, meta, setBank: next => { bankRaw = JSON.stringify(next); }};
 }
 
 test("senseReviewEngine closed loop: migration, non-strict adaptive quiz, mistake aggregation, daily, confirm, rollback and backup", async () => {
@@ -599,4 +602,98 @@ test("a saved quiz rebuilds its score from the answers and follows an unchanged 
   // Changes to questions already answered do not matter.
   if (questions[0].wordId !== wordId) assert.ok(resumeQuiz({plan, answers}, without(w => w.filter(x => x.id !== questions[0].wordId)), catalog));
   assert.equal(quizInProgress({plan, answers: [...answers, answers[0]]}), false);
+});
+
+// A review of several senses that were answered wrong, then a changed bank.
+async function reviewInProgress({answered = 1} = {}) {
+  const mock = createMockSenseData(makeFixture());
+  const {data, bank, source, rows, meta} = mock;
+  await data.withSense(null, tx => migrateSenses(tx, bank, source));
+  const engine = senseReviewEngine(data, null);
+  const plan = await engine.plan(bank, {unitIds: ["u"], limit: 5, random: () => 0.3});
+  for (const q of plan.questions)
+    await engine.quiz(q, q.skill === "spelling" ? "zzz" : q.options.findIndex(o => !o.isCorrect), {sessionId: "seed", mode: "自適應"}, {id: "seed", unitId: "u", totalQuestions: 0, correctCount: 0});
+  let session = await engine.start(bank, {mode: "smart", random: () => 0.3, retries: 0});
+  assert.ok(session.questions.length >= 3);
+  const right = q => q.skill === "spelling" ? q.english : q.options.findIndex(o => o.isCorrect);
+  for (let i = 0; i < answered; i++) session = await engine.submit(session.questions[session.index].id, right(session.questions[session.index]));
+  return {...mock, engine, session, right, stored: () => meta.find(r => r.id[2] === "session").value,
+    edit: (wordId, change) => ({...bank, words: bank.words.map(w => w.id === wordId ? {...w, ...change(w)} : w)})};
+}
+
+test("an unfinished sense review goes on after unrelated bank changes", async () => {
+  const {data, bank, source, rows, engine, session, right, setBank} = await reviewInProgress();
+  const changed = {...bank, units: bank.units.map(u => ({...u, name: u.name + "新"})),
+    words: [...bank.words, {id: "added", unitId: "u", english: "zebra", partOfSpeech: "n.", chineseMeanings: ["斑馬"], source: {material: "m", page: null}, verificationStatus: "unverified"}]};
+  setBank(changed);
+  let next = await engine.resume();
+  assert.deepEqual(next.questions.map(q => q.id), session.questions.map(q => q.id));
+  assert.equal(next.skipped.length, 0);
+  const before = structuredClone(rows);
+  while (next.status === "active") next = await engine.submit(next.questions[next.index].id, right(next.questions[next.index]));
+  assert.deepEqual(rows.slice(0, before.length), before, "earlier answers are untouched");
+  assert.equal(rows.length - before.length, session.questions.length - 1);
+  assert.ok(rows.slice(before.length).every(r => r.event.isCorrect));
+  assert.equal((await engine.finish(next.id)).firstAccuracy, 1);
+  // The held migration still runs afterwards and keeps every answer bound.
+  assert.equal((await data.withSense(null, tx => migrateSenses(tx, changed, source))).changed, true);
+  assert.equal((await data.withSense(null, tx => tx.read())).bindings.filter(b => rows.some(r => r.id === b.eventId)).length, rows.length);
+});
+
+test("a changed question is left out of a sense review and the rest goes on", async () => {
+  const {rows, engine, session, right, setBank, edit, stored} = await reviewInProgress();
+  const target = session.questions[1], count = rows.length;
+  const gone = session.questions.slice(1).filter(q => q.wordId === target.wordId).length;
+  const states = (await engine.snapshot()).states;
+  setBank(edit(target.wordId, () => ({chineseMeanings: ["完全不同"], senses: undefined})));
+  // On screen when the bank changed: nothing is recorded for it.
+  let next = await engine.submit(target.id, right(target));
+  assert.equal(next.answers.length, 1);
+  assert.equal(rows.length, count);
+  assert.deepEqual((await engine.snapshot()).states.get(target.senseId), states.get(target.senseId));
+  assert.equal(next.questions.length, session.questions.length - gone);
+  assert.equal(next.initial, session.initial - gone);
+  assert.deepEqual(next.skipped.map(s => s.senseId), session.questions.slice(1).filter(q => q.wordId === target.wordId).map(q => q.senseId));
+  assert.deepEqual(stored(), next);
+  assert.deepEqual(await engine.resume(), next);
+  while (next.status === "active") next = await engine.submit(next.questions[next.index].id, right(next.questions[next.index]));
+  assert.equal(rows.length, count + next.questions.length - 1);
+  assert.ok(await engine.finish(next.id));
+});
+
+test("reopening a review leaves changed questions out without writing", async () => {
+  const {rows, engine, session, setBank, edit, stored, bank, right} = await reviewInProgress({answered: 0});
+  const [first] = session.questions, count = rows.length;
+  setBank(edit(first.wordId, () => ({chineseMeanings: ["完全不同"], senses: undefined})));
+  const opened = await engine.resume();
+  assert.ok(opened.questions.every(q => q.wordId !== first.wordId));
+  assert.deepEqual(stored(), session);
+  const next = await engine.submit(opened.questions[0].id, right(opened.questions[0]));
+  assert.equal(next.answers.length, 1);
+  assert.equal(rows.length, count + 1);
+  setBank(bank);
+  assert.equal((await engine.resume()).answers.length, 1);
+});
+
+test("a review whose questions all changed can only be ended, and records nothing", async () => {
+  const {rows, engine, session, setBank, bank, stored, right} = await reviewInProgress({answered: 0});
+  const count = rows.length;
+  setBank({...bank, words: bank.words.map(w => ({...w, chineseMeanings: ["新" + w.id], senses: undefined}))});
+  assert.deepEqual(await engine.resume(), {id: session.id, status: "incompatible", bankChanged: true});
+  assert.equal(await engine.submit(session.questions[0].id, right(session.questions[0])), null);
+  assert.equal(stored(), null);
+  assert.equal(rows.length, count);
+});
+
+test("a sense quiz during an unfinished review is recorded unless its question changed", async () => {
+  const {rows, engine, setBank, bank, edit, right} = await reviewInProgress();
+  const renamed = {...bank, units: bank.units.map(u => ({...u, name: "改名"}))};
+  setBank(renamed);
+  const {questions} = await engine.plan(renamed, {unitIds: ["u"], limit: 3, random: () => 0.6});
+  const count = rows.length, [a, b] = questions;
+  const score = {id: "q", unitId: "u", totalQuestions: 0, correctCount: 0};
+  assert.equal((await engine.quiz(a, right(a), {sessionId: "q", mode: "自適應"}, score)).event.isCorrect, true);
+  setBank(edit(b.wordId, () => ({chineseMeanings: ["完全不同"], senses: undefined})));
+  await assert.rejects(engine.quiz(b, right(b), {sessionId: "q", mode: "自適應"}, score), {code: "bank-changed"});
+  assert.equal(rows.length, count + 1);
 });

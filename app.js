@@ -5,7 +5,7 @@ import {production, defaultSheet} from "./environment.js";
 import {deviceStore, registerDevice, syncService} from "./device-sync.js";
 import {play, replaySpeech, startSpeech, finishSpeech, stopSpeech, endPromptRetries, speechLog} from "./pronunciation.js";
 import {studyCard, completeStudyColumns, keepUnreadStudy, readSheets, readSenseExamples, parseStoredSenseExamples, verifySource, headers, prepareSheets, authorize, prepareIdentity, senseSource, writeSyncStorageAtomically} from "./sheets.js";
-import {questionSource, quizInProgress, quizPlan, resumeQuiz, missedQuestion, scoreId, reviewStillFits, reviewEngine, senseReviewEngine, senseView, selectReview, filterReview, recommendReview, REVIEW} from "./review.js";
+import {questionSource, quizInProgress, quizPlan, resumeQuiz, missedQuestion, scoreId, reviewStillFits, BANK_CHANGED, reviewEngine, senseReviewEngine, senseView, selectReview, filterReview, recommendReview, REVIEW} from "./review.js";
 import {selectSenses, recommendSenses} from "./sense-review.js";
 import {migrateSenses, rollbackSenseMigration, restoreSenseBackup} from "./sense-migration.js";
 import {quizSenseExamples, resolveEvent, senseExamplesFor} from "./sense-model.js";
@@ -429,6 +429,7 @@ const homeReviewAction = document.querySelector("#home-review-action");
 const homeReviewAbandon = document.querySelector("#home-review-abandon");
 const homeReviewError = document.querySelector("#home-review-error");
 
+const BANK_CHANGED_REVIEW = "題庫已更新，剩下的題目都不能接續。請先結束這次複習，已作答紀錄會保留";
 let reminderState = {ready: false};
 let reminderDirty = true;
 let reminderRollover;
@@ -465,7 +466,7 @@ function renderHomeReviewCard() {
     homeReviewCard.hidden = true;
     return;
   }
-  const {roundCount, wordCount, isSense, activeSession, stats, incompatible, readError} = reminderState;
+  const {roundCount, wordCount, isSense, activeSession, stats, incompatible, bankChanged, readError} = reminderState;
   homeReviewCard.hidden = !activeSession && !incompatible && !roundCount && !readError;
   if (readError && !activeSession) {
     homeReviewCard.className = "home-review-card is-clear";
@@ -482,7 +483,7 @@ function renderHomeReviewCard() {
   const mode = REVIEW_MODES[activeSession?.mode]?.label ?? "錯題智慧複習";
   homeReviewCard.className = "home-review-card " + (activeSession ? "is-active" : roundCount ? "is-ready" : "is-clear");
   homeReviewLabel.textContent = activeSession ? "繼續練習" : "今日建議複習";
-  homeReviewTitle.textContent = incompatible ? "請先結束舊版混合複習，已作答紀錄會保留" : activeSession
+  homeReviewTitle.textContent = bankChanged ? BANK_CHANGED_REVIEW : incompatible ? "請先結束舊版混合複習，已作答紀錄會保留" : activeSession
     ? `${mode} · 第 ${activeSession.index + 1} / ${activeSession.questions.length} 題`
     : roundCount
       ? isSense
@@ -619,6 +620,7 @@ function applyReviewReminder(report, saved, senseReport = null) {
   reminderState = {
     ready: true, ...baseRec, picks, roundCount, wordCount, isSense, readError, empty: roundCount === 0,
     incompatible: saved?.status === "incompatible",
+    bankChanged: Boolean(saved?.bankChanged),
     activeSession: saved?.status === "active" ? saved : null,
     sessionId: saved?.id ?? null,
   };
@@ -663,10 +665,10 @@ async function resolveActiveSession() {
   } catch (error) {
     reportSenseReadError("檢查活躍輪次", error);
   }
-  if (active?.version === 2) return senseEngine().resume();
+  if (active?.version === 2) return senseEngine().resume({kinds: sheetKinds});
   if (active?.version === 1) return resumeLegacyReview();
   const [v2Res, v1Res] = await Promise.allSettled([
-    senseEngine().resume(),
+    senseEngine().resume({kinds: sheetKinds}),
     resumeLegacyReview(),
   ]);
   if (v2Res.status === "rejected") reportSenseReadError("讀取詞義續答", v2Res.reason);
@@ -1379,7 +1381,7 @@ async function startMix(ids, limit = null) {
 // Ordinary quizzes: the same continue / end choices as an unfinished review.
 const quizResumes = [...document.querySelectorAll(".quiz-resume")];
 let quizResumeSeq = 0, startingQuiz = false, replacedQuiz = null;
-const quizUnsaved = document.querySelector("#quiz-unsaved");
+const quizUnsaved = document.querySelector("#quiz-unsaved"), quizSkipped = document.querySelector("#quiz-skipped");
 
 function quizResumeText({plan, answers}) {
   const scope = plan.mixed ? `${plan.mixed.length} 單元` : unitNames.get(plan.unitId) ?? "已移除的單元";
@@ -1766,6 +1768,11 @@ function showQuestion() {
   currentRound.reverse = question.skill === "en-zh" || isContext;
   progressBar.max = questions.length;
   document.querySelector("#answer-error").hidden = true;
+  quizSkipped.hidden = !currentRound.newSkips;
+  if (currentRound.newSkips) {
+    quizSkipped.textContent = `題庫已更新，有 ${currentRound.newSkips} 題的內容變了，已略過。略過的題目沒有記錄作答，也不影響掌握度。`;
+    currentRound.newSkips = 0;
+  }
   const otherSensesEl = document.querySelector("#quiz-other-senses");
   if (otherSensesEl) {
     otherSensesEl.hidden = true;
@@ -1778,6 +1785,8 @@ function showQuestion() {
   }
   const modeLabel = document.querySelector("#quiz-mode");
   if (currentRound.isReview) {
+    document.querySelector("#quiz-title").textContent =
+      currentRound.title + (currentRound.skipped.length ? ` · 略過 ${currentRound.skipped.length} 題` : "");
     document.querySelector("#quiz-coverage").textContent = unitNames.get(question.unitId) ?? question.unitId;
     modeLabel.hidden = false;
     modeLabel.classList.toggle("is-retest", Boolean(question.attempt));
@@ -1984,6 +1993,69 @@ function recordQuizTiming(index, timing, saved) {
   }));
 }
 
+function loadSummary(finished, activeEngine) {
+  finished.finishPromise = activeEngine.finish(finished.id).then(summary => {
+    finished.summary = summary;
+    return summary;
+  }).catch(err => {
+    console.warn("載入結算摘要失敗：", err);
+    return null;
+  });
+}
+
+const bankSkips = skipped => skipped?.filter(s => s.reason === BANK_CHANGED).length ?? 0;
+
+// Later questions may be gone too. The next question on screen says so.
+function adoptReview(target, {questions, skipped, initial}) {
+  target.newSkips = (target.newSkips ?? 0) + bankSkips(skipped) - bankSkips(target.skipped);
+  Object.assign(target, {questions, skipped, initial});
+}
+
+// The bank changed this question while it was on screen, so the answer was not
+// recorded. `next` is the stored review without it, or null when nothing is left.
+function skipChanged(currentRound, next) {
+  stopSpeech();
+  invalidateReviewReminder();
+  if (round !== currentRound) return;
+  const {index, isReview, fromHome, mixed} = round;
+  if (isReview) {
+    if (next) adoptReview(round, next);
+    else round.questions = [];
+  } else {
+    round.newSkips = 1;
+    round.questions = round.questions.filter((_, i) => i !== index);
+    round.plan = {...round.plan, questions: round.questions};
+    if (quizUnsaved.hidden) void engine().saveQuiz(round.plan, round.id)
+      .catch(error => console.warn("無法保存測驗進度：", error));
+  }
+  round.answer = null;
+  if (index < round.questions.length) {
+    showQuestion();
+    return;
+  }
+  const completed = round;
+  if (index) {
+    if (isReview) loadSummary(completed, completed.senseMode ? senseEngine() : engine());
+    discardRound();
+    return showResults(completed);
+  }
+  discardRound();
+  if (isReview && !fromHome) {
+    void showReview()?.then(() => { if (!reviewScreen.hidden) reviewFailure(Error(ALL_CHANGED)); });
+    return;
+  }
+  if (isReview || mixed) showHome();
+  else showUnitDetail();
+  const target = isReview ? homeReviewError : mixed ? mixError : quizError;
+  // Drawing the review card clears its message.
+  void (isReview ? refreshReviewReminder({force: true}) : Promise.resolve()).then(() => {
+    if (isReview) homeReviewCard.hidden = false;
+    target.textContent = ALL_CHANGED;
+    target.hidden = false;
+  });
+}
+const ALL_CHANGED = "題庫已更新，這一輪的題目都變了，已結束。沒有記錄作答，請重新開始。";
+
 async function answerQuestion(currentRound, index, position) {
   if (round !== currentRound || round.index !== index || round.answer !== null) return;
   const question = round.questions[index];
@@ -2004,18 +2076,13 @@ async function answerQuestion(currentRound, index, position) {
     if (round.isReview) {
       const activeEngine = round.senseMode ? senseEngine() : engine();
       const next = await activeEngine.submit(question.id, position,
-        {elapsedMs, alias: aliases.get(question.wordId), keepSpelling: production});
-      currentRound.questions = next.questions;
+        {elapsedMs, alias: aliases.get(question.wordId), keepSpelling: production, kinds: sheetKinds});
+      if (!next || next.answers.length === index) return skipChanged(currentRound, next);
+      adoptReview(currentRound, next);
       event = next.answers.at(-1);
       if (next.status === "completed") {
         // Start finish() in parallel with speech/feedback so the final question never stalls.
-        currentRound.finishPromise = activeEngine.finish(next.id).then(summary => {
-          currentRound.summary = summary;
-          return summary;
-        }).catch(err => {
-          console.warn("載入結算摘要失敗：", err);
-          return null;
-        });
+        loadSummary(currentRound, activeEngine);
       }
     } else {
       const unitId = question.unitId;
@@ -2025,6 +2092,7 @@ async function answerQuestion(currentRound, index, position) {
       const result = await activeEngine.quiz(question, position, {
         sessionId: round.id, elapsedMs, alias: aliases.get(question.wordId),
         upload: production && question.skill !== "context-sense",
+        kinds: sheetKinds,
         keep: {plan: round.plan, held: round.held === true},
         mode: round.adaptive
           ? "自適應"
@@ -2040,6 +2108,7 @@ async function answerQuestion(currentRound, index, position) {
   } catch (error) {
     stopSpeech();
     if (round !== currentRound) return;
+    if (error.code === "bank-changed") return skipChanged(currentRound);
     const warning = document.querySelector("#answer-error");
     warning.hidden = false;
     warning.textContent = "無法確認作答進度，請重新開啟核對。" + error.message;
@@ -2249,7 +2318,8 @@ function showResults(completed) {
       unmasteredCount = [...bySense.values()].filter(lv => lv < 3).length;
     }
     document.querySelector("#result-unit").textContent =
-      `首次作答 · 重測 ${summary.retests} 次 · 尚未掌握 ${unmasteredCount} 個`;
+      `首次作答 · 重測 ${summary.retests} 次 · 尚未掌握 ${unmasteredCount} 個` +
+      (bankSkips(completed.skipped) ? ` · 題庫更新略過 ${bankSkips(completed.skipped)} 題` : "");
     if (summary.targets?.length) {
       const scheduleRows = summary.targets.map(target => {
         const li = document.createElement("li");
@@ -2905,7 +2975,7 @@ function syncReviewModeUI() {
 function syncReviewAction() {
   const saved = reviewReport?.active, incompatible = Boolean(reviewReport?.incompatible);
   const mode = saved ? saved.mode : control("mode").value;
-  control("action-title").textContent = incompatible ? "未結束的舊版複習"
+  control("action-title").textContent = reviewReport?.bankChanged ? "題庫已更新的複習" : incompatible ? "未結束的舊版複習"
     : REVIEW_MODES[mode]?.label ?? REVIEW_MODES.smart.label;
   const meta = control("resume-meta");
   meta.hidden = !saved && !incompatible;
@@ -3023,7 +3093,7 @@ function updateReviewStart() {
     reviewQuizCount.textContent = picks.length
       ? `${numberFormat.format(picks.length)} 個曾答錯的${useSense ? "詞義" : "單字"}`
       : "目前沒有符合條件且可出題的錯題";
-    if (reviewReport.incompatible) reviewFailure(Error("請從「⋯」提前結束舊版混合複習，已作答紀錄會保留。"));
+    if (reviewReport.incompatible) reviewFailure(Error(reviewReport.bankChanged ? BANK_CHANGED_REVIEW + "。" : "請從「⋯」提前結束舊版混合複習，已作答紀錄會保留。"));
   } catch (error) {
     reviewReport.canStart = false;
     reviewFailure(error);
@@ -3210,6 +3280,7 @@ function showReviewBundle(bundle) {
     topPair,
     sessionId: saved?.id ?? null,
     incompatible: saved?.status === "incompatible",
+    bankChanged: Boolean(saved?.bankChanged),
     active: saved?.status === "active" ? saved : null,
     senseReport,
     senseCards: new Map((senseReport?.cards ?? []).map(c => [c.wordId, c])),
@@ -3374,8 +3445,8 @@ function openReviewSession(saved, titleOverride = null, { fromHome = false } = {
     }))};
   const baseTitle = titleOverride ?? REVIEW_MODES[saved.mode]?.label ?? "錯題智慧複習";
   quizUnsaved.hidden = true;
-  document.querySelector("#quiz-title").textContent =
-    baseTitle + (saved.skipped.length ? ` · 略過 ${saved.skipped.length} 題` : "");
+  round.title = baseTitle;
+  round.newSkips = bankSkips(saved.skipped);
   showScreen(quizScreen);
   showQuestion();
 }

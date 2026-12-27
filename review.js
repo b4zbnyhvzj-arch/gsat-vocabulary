@@ -1,6 +1,6 @@
 import {buildSession, current, quizInProgress, nextSession, summary,
-  startSenseSession, currentSense, nextSenseSession, senseSummary} from "./review-session.js";
-export {questionSource, quizInProgress, quizPlan, resumeQuiz, missedQuestion, scoreId, reviewStillFits} from "./review-session.js";
+  startSenseSession, currentSense, nextSenseSession, senseSummary, senseQuestionCheck, dropChanged, BANK_CHANGED} from "./review-session.js";
+export {questionSource, quizInProgress, quizPlan, resumeQuiz, missedQuestion, scoreId, reviewStillFits, BANK_CHANGED} from "./review-session.js";
 import {recordAnswer, randomId, skillKey, senseKey, senseSkillKey, independentRecall} from "./learning-record.js";
 import {masteryIndex, mastery, overall, masteryRatio, schoolDay, DAY, MASTERY} from "./mastery.js";
 import {schedule} from "./review-scheduler.js";
@@ -420,6 +420,20 @@ export function senseReviewEngine(data, revision, policy = schedule) {
     return cached;
   }
 
+  // The bank can move on while an unfinished review holds back the migration. Null
+  // when it has not. Otherwise tells which questions it still asks the same way.
+  let changedBank = null;
+  async function bankCheck(tx, head, kinds) {
+    const {bankToken} = tx.guard;
+    if (!head?.enabled || !head.bankToken || head.bankToken === bankToken || bankToken === "null") return null;
+    const key = JSON.stringify([bankToken, head.generation, head.epoch]);
+    if (changedBank?.key !== key || changedBank.kinds !== kinds)
+      changedBank = {key, kinds, fits: senseQuestionCheck(JSON.parse(bankToken), await get(tx,"generation",head.generation), kinds)};
+    return changedBank.fits;
+  }
+  // Lets the commit accept the older catalog for a question that passed the check.
+  const commitGuard = (tx, head, fits) => fits ? {...tx.guard, previousBankToken: head.bankToken} : tx.guard;
+
   function makeContext(bank, evidence, states, now, extra = {}) {
     return {
       bank,
@@ -522,9 +536,10 @@ export function senseReviewEngine(data, revision, policy = schedule) {
       return session;
     }),
 
-    resume: () => data.withSense(null, async tx => {
+    // Questions the bank has changed since are left out. Nothing is written here.
+    resume: ({kinds} = {}) => data.withSense(null, async tx => {
       checkRevision(tx);
-      const session = await get(tx, "session");
+      let session = await get(tx, "session");
       if (!session) return null;
       if (session.status === "completed") return session;
       const head = await get(tx, "head");
@@ -541,15 +556,30 @@ export function senseReviewEngine(data, revision, policy = schedule) {
       if (session.questions.slice(session.index).some(q => !activeIds.has(q.senseId))) {
         return {id: session.id, status: "incompatible"};
       }
-      return session;
+      const fits = await bankCheck(tx, head, kinds);
+      if (fits) ({session} = dropChanged(session, fits));
+      return session.status === "active" ? session : {id: session.id, status: "incompatible", bankChanged: true};
     }),
 
+    // Without a new answer in the returned session, the question was left out
+    // because the bank has changed it. Null when nothing at all is left.
     submit: (token, response, options = {}) => data.withSense(null, async tx => {
       checkRevision(tx);
       const head = await get(tx, "head");
-      const session = await get(tx, "session");
+      let session = await get(tx, "session");
       if (!head?.enabled || !session || session.generation !== head.generation) {
         throw Error("請先結束舊版詞義複習。");
+      }
+      const fits = session.status === "active" ? await bankCheck(tx, head, options.kinds) : null;
+      if (fits) {
+        const rest = dropChanged(session, fits);
+        if (rest.dropped.some(q => q.id === token)) {
+          const left = rest.session.questions.length ? rest.session : null;
+          await tx.put([metaRow(tx.guard.revision, "session", "current", left)]);
+          invalidate();
+          return left;
+        }
+        session = rest.session;
       }
       const q = currentSense(session, token);
       const wrongId = session.wrongIds?.[q.senseId];
@@ -575,7 +605,7 @@ export function senseReviewEngine(data, revision, policy = schedule) {
         alias: options.alias,
         upload: Boolean(options.keepSpelling) && event.skill === "spelling",
         schedule: policy,
-        sense: {guard: tx.guard, session: next, prior},
+        sense: {guard: commitGuard(tx, head, fits), session: next, prior},
       });
       invalidate();
       return next;
@@ -585,6 +615,8 @@ export function senseReviewEngine(data, revision, policy = schedule) {
       const event = recordAnswer(q, response, context);
       return data.withSense(null, async tx => {
         checkRevision(tx);
+        const head = await get(tx, "head"), fits = await bankCheck(tx, head, context.kinds);
+        if (fits && !fits(q)) throw Object.assign(Error(BANK_CHANGED), {code: "bank-changed"});
         const prior = await get(tx, "schedule", senseSkillKey(q.senseId, q.skill)) ?? null;
         const snapshot = {
           ...progress,
@@ -598,7 +630,7 @@ export function senseReviewEngine(data, revision, policy = schedule) {
           alias: context.alias,
           upload: Boolean(context.upload) && event.skill !== "context-sense",
           schedule: policy,
-          sense: {guard: tx.guard, prior},
+          sense: {guard: commitGuard(tx, head, fits), prior},
         });
         invalidate();
         return {event, snapshot, kept: await keepQuiz(tx, context.keep)};
