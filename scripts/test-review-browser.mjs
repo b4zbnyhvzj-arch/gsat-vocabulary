@@ -1189,6 +1189,23 @@ async function exercise() {
     check(await heldCount()===50-first.length,"rows left out of the batch are still waiting");
     const second=await heldEvents(); await markSent(second);
     check(first.length+second.length===50 && await heldCount()===0,"the rest of the long backfill follows");
+    // Ordinary answers are cut the same way, or they would block the backfill too.
+    const choices=await openV1();
+    await new Promise((resolve,reject)=>{
+      const tx=choices.transaction("events","readwrite");
+      for(let i=0;i<50;i++) tx.objectStore("events").add({id:"2long"+i,pending:1,
+        row:["d"+i.toString(16).padStart(31,"0"),...legacy.slice(1,7),JSON.stringify([answer,"b","c","d"]),1,answer,1,answer,true,false,"w0"]});
+      tx.oncomplete=resolve;tx.onabort=reject;
+    });
+    choices.close();
+    const waiting=await pendingCount(), uploaded=[];
+    for(let rows;(rows=await pending()).length;){
+      const length=JSON.stringify({key:"a".repeat(64),op:"append",events:rows.map(r=>r.row)}).length;
+      check(length<=1500000,"long answer batch is over the request limit: "+rows.length+" rows, "+length);
+      uploaded.push(...rows.map(r=>r.id)); await markSent(rows);
+      check(await pendingCount()===waiting-uploaded.length,"only the rows in the batch are marked");
+    }
+    check(waiting>=50 && uploaded.length===waiting && new Set(uploaded).size===waiting && await pendingCount()===0,"long answers all leave the queue once");
   }
   {
     // 不確定 sits apart from the four options, never moves them, and ends as a miss.

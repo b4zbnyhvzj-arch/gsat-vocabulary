@@ -36,7 +36,7 @@ export async function pending() {
   // Queued by a version that did not separate them yet.
   const held = rows.filter(r=>!acceptedByService(r.row));
   if (held.length) await transaction(s=>{for (const r of held) s.put({...r,pending:HELD});});
-  return rows.filter(r=>acceptedByService(r.row)).slice(0,50);
+  return requestBatch(rows.filter(r=>acceptedByService(r.row)));
 }
 // Only call the result sendable after the service has said it accepts them.
 export const heldEvents = async () => requestBatch(
