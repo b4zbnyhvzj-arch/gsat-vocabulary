@@ -3945,6 +3945,7 @@ async function start() {
     applyBank(snapshot.bank ?? await loadDefaultBank());
     loadStatus.hidden = true;
     home.hidden = false;
+    currentScreen = home;
     void renderQuizResume();
     reviewTab.disabled = false;
     settingsTab.disabled = false;

@@ -75,7 +75,7 @@ test("DEV version lookup survives an abandoned request and caches only completed
 });
 
 import {execFileSync} from "node:child_process";
-import {mkdtempSync, mkdirSync, writeFileSync, rmSync, copyFileSync} from "node:fs";
+import {mkdtempSync, mkdirSync, writeFileSync, rmSync, copyFileSync, existsSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 
@@ -98,8 +98,28 @@ test("Sites blank build preserves the committed environment and packages without
   writeFileSync(file,original);
   build("build","--blank-source");
   assert.deepEqual(readFileSync(join(cwd,"dist/environment.js")),original);
+  // Every local JS module imported from dist/app.js (recursively) and every sw.js asset must exist in dist/
+  const seen = new Set(["app.js"]);
+  const queue = ["app.js"];
+  while (queue.length) {
+    const file = queue.shift();
+    const full = join(cwd, "dist", file);
+    assert.ok(existsSync(full), `missing built module: ${file}`);
+    const code = readFileSync(full, "utf8");
+    for (const m of code.matchAll(/(?:from|import)\s*["']\.\/([^"']+\.js)["']/g)) {
+      if (!seen.has(m[1])) { seen.add(m[1]); queue.push(m[1]); }
+    }
+  }
+  assert.ok(seen.has("tab-swipe.js"), "app.js imports tab-swipe.js");
+  const swText = readFileSync(join(cwd, "dist/sw.js"), "utf8");
+  const swAssetsBlock = swText.match(/const assets = \[([\s\S]*?)\]\.map/)?.[1] ?? "";
+  for (const m of swAssetsBlock.matchAll(/"\.\/([^"]+)"/g)) {
+    assert.ok(existsSync(join(cwd, "dist", m[1])), `missing built sw asset: ${m[1]}`);
+  }
   mkdirSync(join(cwd,"site/.openai"),{recursive:true});
   writeFileSync(join(cwd,"site/.openai/hosting.json"),JSON.stringify({project_id:"appgprj_6b2d3f19ca788191abd450cb40c53bec"}));
   run(process.execPath,"scripts/dev-site/package.mjs","site");
-  assert.ok(readFileSync(join(cwd,"site/dist/server/index.js"),"utf8").includes('"sense-review.js"'));
+  const bundledWorker = readFileSync(join(cwd,"site/dist/server/index.js"),"utf8");
+  assert.ok(bundledWorker.includes('"sense-review.js"'));
+  assert.ok(bundledWorker.includes('"tab-swipe.js"'));
 });

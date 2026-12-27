@@ -800,7 +800,9 @@ async function exercise() {
       if (origSynthDesc) Object.defineProperty(frame.contentWindow, "speechSynthesis", origSynthDesc);
       else delete frame.contentWindow.speechSynthesis;
     }
-    // Main tab horizontal swipe E2E (單元 ↔ 錯題本 ↔ 設定, no wrap, guards)
+    // Main tab horizontal swipe E2E: cold reload on #home (no tab clicked yet) -> swipe works immediately
+    await load();
+    await wait(() => !$("#home").hidden && !$("#review-tab").disabled, "cold reload ready on home for tab swipe");
     {
       const touchSwipe = (target, x1, y1, x2, y2) => {
         const startEv = new Event("touchstart", {bubbles: true, cancelable: true});
