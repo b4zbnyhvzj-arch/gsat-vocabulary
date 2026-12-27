@@ -743,7 +743,33 @@ async function exercise() {
       frame.contentWindow.dispatchEvent(new Event("pointerup", {bubbles: true}));
       scrubber.dispatchEvent(new Event("change", {bubbles: true}));
       check(spoken.length === 1, "trailing pointerup and change after touchend do not double-speak");
-      // 3. Keyboard / non-pointer change still speaks once
+      // 3. Tap same position without moving (pointerdown -> pointerup, and touchstart -> touchend): 0 speech
+      spoken.length = 0;
+      scrubber.dispatchEvent(new Event("pointerdown", {bubbles: true}));
+      frame.contentWindow.dispatchEvent(new Event("pointerup", {bubbles: true}));
+      check(spoken.length === 0, "pointer tap on same position does not speak");
+      scrubber.dispatchEvent(new Event("touchstart", {bubbles: true}));
+      frame.contentWindow.dispatchEvent(new Event("touchend", {bubbles: true}));
+      check(spoken.length === 0, "touch tap on same position does not speak");
+      // 4. Cancelled drag followed by trailing change: 0 speech
+      spoken.length = 0;
+      scrubber.dispatchEvent(new Event("pointerdown", {bubbles: true}));
+      scrubber.value = "3";
+      scrubber.dispatchEvent(new Event("input", {bubbles: true}));
+      frame.contentWindow.dispatchEvent(new Event("pointercancel", {bubbles: true}));
+      scrubber.dispatchEvent(new Event("change", {bubbles: true}));
+      check(spoken.length === 0, "cancelled drag with trailing change does not speak");
+      // 5. change fires BEFORE pointerup: deferred to pointerup and speaks once total
+      spoken.length = 0;
+      scrubber.dispatchEvent(new Event("pointerdown", {bubbles: true}));
+      scrubber.value = "1";
+      scrubber.dispatchEvent(new Event("input", {bubbles: true}));
+      const firstWord = $("#study-word").textContent;
+      scrubber.dispatchEvent(new Event("change", {bubbles: true}));
+      check(spoken.length === 0, "change before pointerup defers speech to release");
+      frame.contentWindow.dispatchEvent(new Event("pointerup", {bubbles: true}));
+      check(spoken.length === 1 && spoken[0] === firstWord, "pointerup after early change speaks once");
+      // 6. Keyboard / non-pointer change still speaks once
       spoken.length = 0;
       scrubber.value = String(totalCards);
       scrubber.dispatchEvent(new Event("input", {bubbles: true}));

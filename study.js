@@ -752,9 +752,56 @@ export async function openStudy({words, title, cursorId, aliases, settings, stor
     if (!Number.isFinite(raw)) return index;
     return Math.max(0, Math.min(cards.length - 1, Math.round(raw) - 1));
   };
-  let pointerScrubbing = false;
-  let spokeOnRelease = false;
-  const finishScrubGesture = () => {
+  let scrubSession = null;
+  const commitScrub = () => {
+    const next = readScrubberIndex();
+    const moved = next !== (scrubSession ? scrubSession.startIndex : index);
+    if (next !== index) {
+      index = next;
+      render({speakIfAuto: false, persist: false});
+    }
+    if (!moved) return;
+    save();
+    if (autoSpeech) speak(cards[index].english, el("speak"));
+  };
+  const onScrubStart = () => {
+    if (scrubber.disabled) return;
+    if (scrubSession && !scrubSession.committed && !scrubSession.cancelled) return;
+    scrubSession = {startIndex: index, cancelled: false, committed: false};
+  };
+  const onScrubInput = () => {
+    if (scrubSession && (scrubSession.committed || scrubSession.cancelled)) scrubSession = null;
+    const next = readScrubberIndex();
+    if (next === index) return;
+    index = next;
+    render({speakIfAuto: false, persist: false});
+  };
+  const onScrubRelease = () => {
+    if (!scrubSession || scrubSession.committed || scrubSession.cancelled) return;
+    scrubSession.committed = true;
+    commitScrub();
+  };
+  const onScrubCancel = () => {
+    if (!scrubSession || scrubSession.committed) return;
+    scrubSession.cancelled = true;
+  };
+  const onScrubChange = () => {
+    if (scrubSession) {
+      if (scrubSession.cancelled || scrubSession.committed) {
+        if (readScrubberIndex() === index) {
+          scrubSession = null;
+          return;
+        }
+        scrubSession = null;
+      } else {
+        const next = readScrubberIndex();
+        if (next !== index) {
+          index = next;
+          render({speakIfAuto: false, persist: false});
+        }
+        return;
+      }
+    }
     const next = readScrubberIndex();
     if (next !== index) {
       index = next;
@@ -763,37 +810,6 @@ export async function openStudy({words, title, cursorId, aliases, settings, stor
     }
     save();
     if (autoSpeech) speak(cards[index].english, el("speak"));
-  };
-  const onScrubStart = () => {
-    if (scrubber.disabled) return;
-    pointerScrubbing = true;
-    spokeOnRelease = false;
-  };
-  const onScrubInput = () => {
-    spokeOnRelease = false;
-    const next = readScrubberIndex();
-    if (next === index) return;
-    index = next;
-    render({speakIfAuto: false, persist: false});
-  };
-  const onScrubRelease = () => {
-    if (!pointerScrubbing) return;
-    pointerScrubbing = false;
-    spokeOnRelease = true;
-    finishScrubGesture();
-  };
-  const onScrubCancel = () => {
-    pointerScrubbing = false;
-    spokeOnRelease = false;
-  };
-  const onScrubChange = () => {
-    const next = readScrubberIndex();
-    if (spokeOnRelease && next === index) {
-      spokeOnRelease = false;
-      return;
-    }
-    spokeOnRelease = false;
-    finishScrubGesture();
   };
   scrubber.addEventListener("pointerdown", onScrubStart);
   scrubber.addEventListener("touchstart", onScrubStart, {passive: true});
