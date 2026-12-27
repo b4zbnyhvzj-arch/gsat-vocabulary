@@ -11,7 +11,7 @@ import {migrateSenses, rollbackSenseMigration, restoreSenseBackup} from "./sense
 import {quizSenseExamples, resolveEvent, senseExamplesFor} from "./sense-model.js";
 import {contrast} from "./confusion.js";
 import {randomId as newRoundId, UNSURE, UNSURE_TEXT} from "./learning-record.js";
-import {pendingCount, heldCount, pending as pendingEvents, markSent, historyRows} from "./attempts.js";
+import {pendingCount, heldCount, heldEvents, pending as pendingEvents, markSent, historyRows} from "./attempts.js";
 import {isBaseOnlyVerb} from "./verb-lexicon.js";
 import {ADVANCED_QUESTION_TYPE, createAdvancedQuiz, createMixedQuiz, createQuiz, createSpellingQuiz, drawQuestions} from "./quiz.js";
 import {createSenseFactory} from "./adaptive-quiz.js";
@@ -5180,9 +5180,20 @@ async function showQueue() {
   try {
     const [waiting, held] = await Promise.all([pendingCount(), heldCount()]);
     label.textContent = (production ? "待上傳作答 " : "本機待傳紀錄（DEV 不上傳）") + waiting + " 筆" +
-      (held ? `。另有 ${held} 筆拼字或不確定的作答先存在本機，暫不上傳，不影響同步。` : "");
+      (held ? `。另有 ${held} 筆拼字或不確定的作答先存在本機${production ? "，同步服務支援後會自動補傳" : ""}。` : "");
   }
   catch { label.textContent = "無法讀取逐題紀錄，請確認瀏覽器儲存空間。"; }
+}
+
+// Spelling and unsure answers wait until the service says it accepts them. An
+// older service answers "check" without this field. Ask again later, not every time.
+let blanksAccepted = false, nextBlankCheck = 0;
+async function serviceAcceptsBlanks(key) {
+  if (blanksAccepted || Date.now() < nextBlankCheck) return blanksAccepted;
+  nextBlankCheck = Date.now() + 600000;
+  try { blanksAccepted = (await syncService(key, "check"))?.answers >= 2; }
+  catch (error) { if (error.revoked) throw error; }
+  return blanksAccepted;
 }
 
 async function flushEvents() {
@@ -5193,9 +5204,19 @@ async function flushEvents() {
   sending = true;
   try {
     while (token === key && !disconnect.disabled) {
-      const batch = await pendingEvents();
-      if (!batch.length || token !== key) break;
-      await syncService(token, "append", batch.map(e => e.row));
+      let batch = await pendingEvents();
+      const waiting = !batch.length;
+      if (waiting) {
+        batch = await heldEvents();
+        if (!batch.length || !await serviceAcceptsBlanks(key)) break;
+      }
+      if (token !== key || disconnect.disabled) break;
+      try { await syncService(key, "append", batch.map(e => e.row)); }
+      catch (error) {
+        // The service may have gone back to an older version: ask before the retry.
+        if (waiting) { blanksAccepted = false; nextBlankCheck = 0; }
+        throw error;
+      }
       await learning().writeStudy(revision, () => markSent(batch));
     }
   } catch (e) {

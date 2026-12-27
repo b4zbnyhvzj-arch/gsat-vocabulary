@@ -60,7 +60,7 @@ async function exercise() {
   const beforeUpgrade=localStorage[studyKey];
   const {createLearningData,makeLearningBackup}=await import("/learning-data.js");
   const {reviewEngine,senseReviewEngine}=await import("/review.js");
-  const {historyRows,marker,pendingCount,readSenseMeta,pending,heldCount,markSent}=await import("/attempts.js");
+  const {historyRows,marker,pendingCount,readSenseMeta,pending,heldEvents,heldCount,markSent}=await import("/attempts.js");
   const data=createLearningData(localStorage,navigator.locks);
   const engine=reviewEngine(data,null);
   const sense=senseReviewEngine(data,null);
@@ -276,7 +276,7 @@ async function exercise() {
   let stale=false;
   try { await engine.resume(); } catch { stale=true; }
   check(stale,"stale tab permitted");
-  await wait(async()=> (await caches.keys()).some(k=>k.includes("v0.19.14")),"sw install");
+  await wait(async()=> (await caches.keys()).some(k=>k.includes("v0.19.15")),"sw install");
   for(const path of ["review","review-session","mastery","confusion","learning-record","review-scheduler","sense-model","sense-migration","sense-mastery-config","sense-mastery","adaptive-config","adaptive-quiz","sense-review"])
     await wait(async()=>!!await caches.match("/"+path+".js"),"offline "+path);
   await navigator.serviceWorker.ready;
@@ -1159,7 +1159,7 @@ async function exercise() {
     await new Promise((resolve,reject)=>{
       const tx=store.transaction("events","readwrite");
       for(let i=0;i<60;i++) tx.objectStore("events").add({id:"0stuck"+i,pending:1,
-        row:["0stuck"+i,...legacy.slice(1,3),"拼字",...legacy.slice(4,8),null,"aple",null,"apple",false,false,"w0"]});
+        row:[i.toString(16).padStart(32,"0"),...legacy.slice(1,3),"拼字",...legacy.slice(4,8),null,"aple",null,"apple",false,false,"w0"]});
       tx.objectStore("events").add({id:"zchoice",pending:1,row:["zchoice",...legacy.slice(1)]});
       tx.oncomplete=resolve;tx.onabort=reject;
     });
@@ -1170,9 +1170,9 @@ async function exercise() {
     check(await heldCount()===61 && await pendingCount()===ready+1,"stuck spelling is kept, not dropped");
     await markSent(batch);
     check(!(await pending()).length && await heldCount()===61,"queue drains without the spelling rows");
-    // A later version that may send spelling gets every row exactly once.
+    // Once the service accepts them, every row is offered exactly once.
     const sent=[];
-    for(let rows;(rows=await pending(true)).length;){sent.push(...rows.map(r=>r.id));await markSent(rows);}
+    for(let rows;(rows=await heldEvents()).length;){sent.push(...rows.map(r=>r.id));await markSent(rows);}
     check(sent.length===61 && new Set(sent).size===61 && await heldCount()===0,"later upload is complete and unique");
   }
   {
@@ -1280,17 +1280,16 @@ async function exercise() {
     };
     const heldId=await send("up1",()=>UNSURE), sentId=await send("up2",q=>q.options.findIndex(o=>o.isCorrect));
     check(await heldCount()===held+1 && await pendingCount()===ready+1,"unsure is held, the next answer is ready");
-    // An unsure row must stay out even if something queued it, or spelling upload is enabled.
+    // An unsure row must stay out of a ready batch even if something queued it.
     await new Promise((resolve,reject)=>{
       const tx=store.transaction("events","readwrite"), events=tx.objectStore("events"), r=events.get(heldId);
       r.onsuccess=()=>events.put({...r.result,pending:1});
       tx.oncomplete=resolve;tx.onabort=reject;
     });
     store.close();
-    for(const spelling of [false,true]){
-      const batch=(await pending(spelling)).map(r=>r.id);
-      check(batch.includes(sentId) && !batch.includes(heldId),"unsure row can block the queue");
-    }
+    const readyIds=(await pending()).map(r=>r.id), waitingIds=(await heldEvents()).map(r=>r.id);
+    check(readyIds.includes(sentId) && !readyIds.includes(heldId),"unsure row can block the queue");
+    check(waitingIds.includes(heldId) && !waitingIds.includes(sentId),"unsure row is offered for later");
     check(await heldCount()===held+1,"unsure row is kept, not dropped");
     frame.style.width=oldWidth;
   }

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {UNSURE, UNSURE_TEXT, recordAnswer, readEvent, exportRow, acceptedByService} from "../learning-record.js";
+import {UNSURE, UNSURE_TEXT, recordAnswer, readEvent, exportRow, acceptedByService, acceptedWithBlanks} from "../learning-record.js";
 import {masteryIndex, mastery, DAY} from "../mastery.js";
 import {schedule} from "../review-scheduler.js";
 import {confusions} from "../confusion.js";
@@ -44,11 +44,12 @@ test("typing the word unsure in a spelling question stays an ordinary answer", (
   assert.equal(e.unsure, undefined);
 });
 
-test("the exported row names no option and the sync service never receives it", () => {
+test("the exported row names no option, so only the newer sync service receives it", () => {
   const row = exportRow(answer(question(), UNSURE), "alias");
   assert.equal(row.length, 15);
   assert.deepEqual([row[8], row[9], row[10], row[12]], [null, UNSURE_TEXT, 1, false]);
   assert.equal(acceptedByService(row), false);
+  assert.equal(acceptedWithBlanks(Object.assign([...row], {0:"b".repeat(32)})), true);
   assert.equal(acceptedByService(exportRow(answer(question(), 1))), true);
 });
 

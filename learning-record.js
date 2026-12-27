@@ -74,10 +74,21 @@ export function recordAnswer(question, response, {sessionId, mode, hinted = fals
 }
 
 // Preserve the existing 15-column export. Never infer an option ID from text.
-// The sync service only accepts answers with both option numbers, and refuses
-// the whole batch otherwise. Spelling has none and an unsure answer has no
-// selected one, so they stay on this device.
+// Every version of the sync service accepts answers with both option numbers.
 export const acceptedByService = row => row[8] !== null && row[10] !== null;
+// Spelling has no option numbers and an unsure answer has no selected one. Only
+// a newer service takes them, and one bad row refuses its whole batch, so this
+// repeats that service's complete rule for them.
+export function acceptedWithBlanks(row) {
+  const option = n => Number.isInteger(n) && n >= 1 && n <= 4;
+  if (!Array.isArray(row) || row.length !== 15 || row[8] !== null) return false;
+  const spelling = row[10] === null && row[7] === "[]" && text(row[9]) && text(row[11]);
+  const unsure = option(row[10]) && row[9] === UNSURE_TEXT && row[12] === false;
+  return (spelling || unsure) && row.every((x, i) => i === 8 || (i === 10 && spelling) ||
+      (["string", "number", "boolean"].includes(typeof x) && String(x).length < 20000)) &&
+    /^[a-f0-9]{32}$/.test(row[0]) && Number.isFinite(Date.parse(row[1])) &&
+    Number.isInteger(row[2]) && row[2] >= 0 && typeof row[12] === "boolean" && typeof row[13] === "boolean";
+}
 export function exportRow(e, alias) {
   return [e.id, e.at, e.elapsedMs, e.mode, e.unitId, alias ?? e.wordId, e.prompt,
     JSON.stringify(e.choices), e.position === null || e.unsure ? null : e.position + 1,

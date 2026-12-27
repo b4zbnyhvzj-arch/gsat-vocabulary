@@ -2,7 +2,7 @@ import {reconcileCatalog} from "../sense-model.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {createSpellingQuiz} from "../quiz.js";
-import {readEvent, recordAnswer, exportRow, acceptedByService} from "../learning-record.js";
+import {readEvent, recordAnswer, exportRow, acceptedByService, acceptedWithBlanks} from "../learning-record.js";
 import {createSenseFactory} from "../adaptive-quiz.js";
 import {makeFixture} from "./sense-fixtures.mjs";
 
@@ -202,7 +202,21 @@ test("only answers with option numbers match the sync service's row rule", () =>
         const row = exportRow(recordAnswer(question, response, {sessionId:"s", mode}));
         assert.equal(acceptedByService(row), service(row), mode+" "+skill);
         assert.equal(acceptedByService(row), skill!=="spelling");
+        // The question ID above is not a real one, which the newer service checks.
+        assert.equal(acceptedWithBlanks(row), false);
+        row[0] = "a".repeat(32);
+        assert.equal(acceptedWithBlanks(row), skill==="spelling");
       }
     }
   }
+});
+
+test("waiting rows are only offered when the newer service would take each one", () => {
+  const row = ["a".repeat(32),"2026-12-26T01:02:03.000Z",900,"拼字","u","w","蘋果","[]",null,"aple",null,"apple",false,false,"w"];
+  const unsure = Object.assign([...row], {7:'["a","b","c","d"]', 9:"不確定", 10:2});
+  assert.ok(acceptedWithBlanks(row) && acceptedWithBlanks(unsure));
+  for (const [i, value] of [[0,"x"],[1,"x"],[2,-1],[2,null],[5,null],[7,'["a"]'],[8,1],[9," "],[9,null],[10,2],[11,null],[12,null],[13,null],[6,"x".repeat(20000)]])
+    assert.equal(acceptedWithBlanks(Object.assign([...row], {[i]:value})), false, "spelling " + i);
+  for (const [i, value] of [[9,"a"],[10,5],[10,null],[12,true]])
+    assert.equal(acceptedWithBlanks(Object.assign([...unsure], {[i]:value})), false, "unsure " + i);
 });
