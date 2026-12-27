@@ -2370,7 +2370,7 @@ async function readMistakes() {
   return snapshot;
 }
 
-async function refreshStudyCache() {
+async function refreshStudyCache({ render = true } = {}) {
   if (!activeBank) return;
   try {
     const snapshot = await learning().studySnapshot();
@@ -2379,7 +2379,7 @@ async function refreshStudyCache() {
       row.unitId = wordsById.get(row.wordId)?.unitId ?? row.unitId;
     }
     studyCache = snapshot.history;
-    if (!home.hidden) renderHome(activeBank.units, activeBank.words);
+    if (render && !home.hidden) renderHome(activeBank.units, activeBank.words);
   } catch {
     // Keep last valid cache if snapshot cannot be read right now.
   }
@@ -4476,15 +4476,54 @@ restoreApply.addEventListener("click", async () => {
 });
 
 let checkingRevision = false;
+let storageRefreshTimer = null;
+let storageRefreshBank = false;
+let storageRefreshStudy = false;
+
+async function flushCrossTabRefresh() {
+  storageRefreshTimer = null;
+  const checkBank = storageRefreshBank;
+  const checkStudy = storageRefreshStudy;
+  storageRefreshBank = storageRefreshStudy = false;
+  if (!activeBank || round || !studyScreen.hidden) return;
+  if (!reviewScreen.hidden && !openingReview) {
+    void renderReview();
+    return;
+  }
+  if (checkBank) {
+    try {
+      const latest = await learning().open();
+      requireRevision(latest.revision);
+      if (latest.bank && JSON.stringify(activeBank) !== JSON.stringify(latest.bank)) {
+        applyBank(latest.bank);
+      }
+    } catch {}
+  }
+  if (checkStudy) {
+    await refreshStudyCache({ render: false });
+  }
+  if (!round && studyScreen.hidden && activeBank) {
+    void refreshReviewReminder({ force: true });
+  }
+}
+
 window.addEventListener("storage", async event => {
   if (event.key === BANK_STORAGE_KEY || event.key === STORAGE_KEY) {
-    if (!reviewScreen.hidden && !openingReview) {
-      void renderReview();
-    } else if (activeBank && !round) {
-      senseSyncDue = true;
-      void refreshStudyCache();
-      invalidateReviewReminder();
-      void refreshReviewReminder({ force: true });
+    const sameContent = typeof event.newValue === "string" && typeof event.oldValue === "string"
+      && event.newValue.trim() === event.oldValue.trim();
+    if (!sameContent) {
+      if (!reviewScreen.hidden && !openingReview) {
+        void renderReview();
+      } else if (activeBank) {
+        senseSyncDue = true;
+        invalidateReviewReminder();
+        if (event.key === BANK_STORAGE_KEY) storageRefreshBank = true;
+        else storageRefreshStudy = true;
+        if (!round && studyScreen.hidden) {
+          clearTimeout(storageRefreshTimer);
+          storageRefreshTimer = setTimeout(() => void flushCrossTabRefresh(), 150);
+        }
+      }
     }
   }
   if (event.key !== RESTORE_REVISION && event.key !== RESTORE_JOURNAL) return;

@@ -1615,12 +1615,27 @@ async function exerciseReviewRefresh() {
   await idle("ended session checked"); await new Promise(r=>setTimeout(r,60));
   check($("#quiz-screen").hidden,"ended session did not resume");
 
-  // Regression (3): staying on Home while another tab adds the 101st mistake -> mid-drag preview already shows 101
+  // Regression (3): staying on Home while another tab fires burst/whitespace storage events + adds 101st mistake
+  // -> home unit rows are NOT rebuilt, focus stays on the unit row (never drops to BODY), and mid-drag preview shows 101
   $("#units-tab").click();
   await wait(() => !$("#home").hidden, "on home before 101st cross-tab miss");
+  const focusedUnitRow = $(".unit-row");
+  focusedUnitRow.focus({preventScroll: true});
+  check(frame.contentDocument.activeElement === focusedUnitRow, "unit row focused before cross-tab burst");
   const prevMistakeCount = Number($(".unit-mistake-tag")?.textContent.match(/\d+/)?.[0] ?? 0);
+  // Burst of whitespace-only storage events must be ignored without rebuilding DOM or dropping focus
+  const rawStudy = localStorage[studyKey];
+  for (let k = 0; k < 5; k++) {
+    win.dispatchEvent(new win.StorageEvent("storage", {key: studyKey, oldValue: rawStudy, newValue: rawStudy + "  "}));
+  }
   await miss(100);
+  // Simulate rapid burst of cross-tab storage writes
+  const updatedStudy = localStorage[studyKey];
+  for (let k = 0; k < 5; k++) {
+    win.dispatchEvent(new win.StorageEvent("storage", {key: studyKey, oldValue: rawStudy, newValue: updatedStudy}));
+  }
   await wait(() => Number($(".unit-mistake-tag")?.textContent.match(/\d+/)?.[0] ?? 0) === prevMistakeCount + 1, "home background refresh picked up 101st cross-tab miss");
+  check(focusedUnitRow.isConnected && frame.contentDocument.activeElement === focusedUnitRow, "cross-tab storage burst keeps unit row node and focus intact");
   {
     const homeEl = $("#home");
     const fire = (type, list, x) => {
