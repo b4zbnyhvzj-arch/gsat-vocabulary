@@ -264,7 +264,7 @@ async function exercise() {
   let stale=false;
   try { await engine.resume(); } catch { stale=true; }
   check(stale,"stale tab permitted");
-  await wait(async()=> (await caches.keys()).some(k=>k.includes("v0.19.5")),"sw install");
+  await wait(async()=> (await caches.keys()).some(k=>k.includes("v0.19.6")),"sw install");
   for(const path of ["review","review-session","mastery","confusion","learning-record","review-scheduler","sense-model","sense-migration","sense-mastery-config","sense-mastery","adaptive-config","adaptive-quiz","sense-review"])
     await wait(async()=>!!await caches.match("/"+path+".js"),"offline "+path);
   await navigator.serviceWorker.ready;
@@ -677,8 +677,71 @@ async function exercise() {
   await wait(() => $("#study-senses").textContent.includes("The new scheme helps students."), "study card renders sense example");
   check($("#study-senses").textContent.includes("例句未核對"), "study card shows unreviewed badge");
   check($("#study-examples-section").hidden, "study card hides 其他例句（未指定詞義） when sense examples exist");
-  click("#study-close");
-  await wait(() => !$("#unit-detail").hidden, "closed study card");
+  // Study scrubber & last-card actions E2E
+  {
+    const scrubber = $("#study-progress");
+    check(scrubber.tagName === "INPUT" && scrubber.type === "range", "study progress is range input");
+    check($("#quiz-progress-bar").tagName === "PROGRESS", "quiz progress bar remains progress element");
+    check(scrubber.getBoundingClientRect().height >= 44, "study scrubber touch height >= 44px");
+    check(frame.contentWindow.getComputedStyle(scrubber).touchAction === "none", "study scrubber disables browser touch scrolling");
+    const totalCards = Number(scrubber.max);
+    check(totalCards >= 3, "study scrubber has multiple cards");
+    // Ensure we start at card 1 and auto-speech is on
+    if (Number(scrubber.value) !== 1) {
+      scrubber.value = "1";
+      scrubber.dispatchEvent(new Event("change", {bubbles: true}));
+    }
+    check($("#study-end-actions").hidden, "end actions hidden on first card");
+    if ($("#study-auto").getAttribute("aria-pressed") !== "true") click("#study-auto");
+    const spoken = [];
+    const origSynthDesc = Object.getOwnPropertyDescriptor(frame.contentWindow, "speechSynthesis");
+    const mockSynth = {
+      speaking: false, pending: false, paused: false,
+      getVoices: () => [],
+      cancel() { this.speaking = false; },
+      speak(u) { spoken.push(u.text); this.speaking = true; setTimeout(() => { this.speaking = false; u.onend?.(); }, 5); },
+    };
+    Object.defineProperty(frame.contentWindow, "speechSynthesis", {configurable: true, value: mockSynth});
+    try {
+      // Drag across cards via input events: UI updates immediately, NO continuous speech
+      scrubber.value = "2";
+      scrubber.dispatchEvent(new Event("input", {bubbles: true}));
+      check($("#study-counter").textContent === `2 / ${totalCards}`, "scrubber input updates counter to 2");
+      check($("#study-end-actions").hidden, "end actions hidden on middle card");
+      scrubber.value = String(totalCards);
+      scrubber.dispatchEvent(new Event("input", {bubbles: true}));
+      check($("#study-counter").textContent === `${totalCards} / ${totalCards}`, "scrubber input updates counter to last");
+      check(!$("#study-end-actions").hidden, "end actions visible on last card");
+      check($("#study-restart").textContent.includes("回到第一個單字") && $("#study-home").textContent.includes("回首頁"), "end action buttons labeled");
+      check(spoken.length === 0, "dragging scrubber does not speak continuously");
+      // Release via change event: speaks current word once synchronously
+      const lastWord = $("#study-word").textContent;
+      scrubber.dispatchEvent(new Event("change", {bubbles: true}));
+      check(spoken.length === 1 && spoken[0] === lastWord, "scrubber release speaks target word once");
+      // Preserve hide-meaning state when restarting to first word
+      if ($("#study-hide-toggle").getAttribute("aria-pressed") !== "true") click("#study-hide-toggle");
+      spoken.length = 0;
+      click("#study-restart");
+      check($("#study-counter").textContent === `1 / ${totalCards}`, "restart jumps back to card 1");
+      check(scrubber.value === "1", "restart resets scrubber to 1");
+      check($("#study-end-actions").hidden, "restart hides end actions");
+      check($("#study-hide-toggle").getAttribute("aria-pressed") === "true", "restart preserves hide-meaning state");
+      check(spoken.length === 1 && spoken[0] === $("#study-word").textContent, "restart speaks first word once");
+      click("#study-hide-toggle");
+      // Jump to last card and click 回首頁
+      scrubber.value = String(totalCards);
+      scrubber.dispatchEvent(new Event("input", {bubbles: true}));
+      check(!$("#study-end-actions").hidden, "end actions shown again on last card");
+      click("#study-home");
+      await wait(() => !$("#home").hidden && $("#study-screen").hidden, "study home button returns to home");
+    } finally {
+      if (origSynthDesc) Object.defineProperty(frame.contentWindow, "speechSynthesis", origSynthDesc);
+      else delete frame.contentWindow.speechSynthesis;
+    }
+    // Re-open unit detail for subsequent 320px quiz test
+    click(".unit-row");
+    await wait(() => !$("#unit-detail").hidden, "re-opened unit detail after study home");
+  }
   // Narrow 320px en-zh test: compact height & letter-text centerline alignment before answer, zero jump on wrong answer
   const prevWidth = frame.style.width;
   frame.style.width = "320px";

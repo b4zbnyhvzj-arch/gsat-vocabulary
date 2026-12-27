@@ -298,7 +298,7 @@ export function closeStudy() {
   activeCleanup = null;
 }
 
-export async function openStudy({words, title, cursorId, aliases, settings, storage, revision, loadData, onEnter, onExit, catalog, states, senseIds}) {
+export async function openStudy({words, title, cursorId, aliases, settings, storage, revision, loadData, onEnter, onExit, onHome, catalog, states, senseIds}) {
   if (!words.length) return;
   closeStudy();
   const token = ++generation;
@@ -608,14 +608,23 @@ export async function openStudy({words, title, cursorId, aliases, settings, stor
     updateChineseVisibility();
   }
 
-  function render({speakIfAuto = true} = {}) {
+  function render({speakIfAuto = true, persist = true} = {}) {
     haltSpeech();
     revealed = false;
     const word = cards[index];
 
     el("counter").textContent = `${numberFormat.format(index + 1)} / ${numberFormat.format(cards.length)}`;
-    el("progress").max = cards.length;
-    el("progress").value = index + 1;
+    const scrubber = el("progress");
+    const maxIndex = Math.max(1, cards.length);
+    scrubber.min = "1";
+    scrubber.max = String(maxIndex);
+    scrubber.value = String(index + 1);
+    scrubber.disabled = cards.length <= 1;
+    scrubber.setAttribute("aria-valuetext", `第 ${numberFormat.format(index + 1)} 個，共 ${numberFormat.format(cards.length)} 個單字`);
+    const pct = cards.length > 1 ? (index / (cards.length - 1)) * 100 : 100;
+    scrubber.style.setProperty("--study-progress", `${pct}%`);
+    const endActions = el("end-actions");
+    if (endActions) endActions.hidden = index !== cards.length - 1;
 
     el("pos").textContent = word.partOfSpeech ?? "未標示";
     el("word").textContent = word.english;
@@ -726,7 +735,7 @@ export async function openStudy({words, title, cursorId, aliases, settings, stor
     }
 
     renderEnrichment();
-    save();
+    if (persist) save();
     if (speakIfAuto && autoSpeech) speak(word.english, el("speak"));
   }
 
@@ -735,6 +744,45 @@ export async function openStudy({words, title, cursorId, aliases, settings, stor
     if (next < 0 || next >= cards.length) return;
     index = next;
     render();
+  }
+
+  const scrubber = el("progress");
+  const readScrubberIndex = () => {
+    const raw = Number(scrubber.value);
+    if (!Number.isFinite(raw)) return index;
+    return Math.max(0, Math.min(cards.length - 1, Math.round(raw) - 1));
+  };
+  const onScrubInput = () => {
+    const next = readScrubberIndex();
+    if (next === index) return;
+    index = next;
+    render({speakIfAuto: false, persist: false});
+  };
+  const onScrubChange = () => {
+    const next = readScrubberIndex();
+    if (next !== index) {
+      index = next;
+      render({speakIfAuto: true, persist: true});
+      return;
+    }
+    save();
+    if (autoSpeech) speak(cards[index].english, el("speak"));
+  };
+  scrubber.addEventListener("input", onScrubInput);
+  scrubber.addEventListener("change", onScrubChange);
+
+  if (el("restart")) {
+    el("restart").onclick = () => {
+      index = 0;
+      window.scrollTo(0, 0);
+      render({speakIfAuto: true});
+    };
+  }
+  if (el("home")) {
+    el("home").onclick = () => {
+      closeStudy();
+      (onHome ?? onExit)?.();
+    };
   }
 
   el("speak").onclick = () => speak(cards[index].english, el("speak"));
@@ -813,6 +861,10 @@ export async function openStudy({words, title, cursorId, aliases, settings, stor
   document.addEventListener("keydown", onKeyDown);
   activeCleanup = () => {
     clearPlaying();
+    scrubber.removeEventListener("input", onScrubInput);
+    scrubber.removeEventListener("change", onScrubChange);
+    if (el("restart")) el("restart").onclick = null;
+    if (el("home")) el("home").onclick = null;
     document.removeEventListener("touchstart", onTouchStart);
     document.removeEventListener("touchend", onTouchEnd);
     document.removeEventListener("touchcancel", onTouchCancel);

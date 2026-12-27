@@ -824,6 +824,7 @@ studyButton.onclick = async () => {
     states: snap?.states ?? undefined,
     onEnter: () => showScreen(studyScreen),
     onExit: () => showUnitDetail(),
+    onHome: () => showHome(),
   });
 };
 
@@ -2692,7 +2693,7 @@ async function studyMistakes(words, title = "錯題學習", senseIds = undefined
     catalog: displayCatalogWithExamples(snap?.catalog),
     states: snap?.states ?? undefined,
     senseIds,
-    onEnter: () => showScreen(studyScreen), onExit: showReview});
+    onEnter: () => showScreen(studyScreen), onExit: showReview, onHome: showHome});
 }
 
 function renderReviewMetrics(stats) {
