@@ -127,6 +127,69 @@ test("v0.17.0 merged senses follow both rewordings and deletions, with lineage",
   assert.deepEqual(again.map.entries,next.map.entries);
 });
 
+// Answer every reworded sense, restore the old cells, and compare identities.
+function assertRestores(catalog,before,after,source,name) {
+  const events = [];
+  const answer = (current,english,pos,gloss) => {
+    const sense = senses(current,english).find(s=>s.pos===pos && s.meaningZh===gloss);
+    assert.ok(sense,name+" "+english+" "+gloss);
+    const id = "r"+events.length;
+    events.push({...recordAnswer({id,wordId:english,unitId:"u",meaning:gloss,english,skill:"spelling",
+      partOfSpeech:pos,attempt:0},events.length%2 ? english : "zzz",
+      {sessionId:id,mode:"基礎",now:Date.parse("2026-12-26T05:00:00Z")+events.length}),order:events.length+1});
+    return sense.senseId;
+  };
+  const replay = current => {
+    const bindings = events.map(e=>resolveEvent(e,current));
+    assert.ok(bindings.every(Boolean),name);
+    return {bindings,states:replaySenses({catalog:current,events,bindings,decisions:[]})};
+  };
+  const ids = SENSE_RENAMES.map(([english,,,pos,gloss])=>answer(catalog,english,pos,gloss));
+  const was = replay(catalog);
+  const restored = reconcileCatalog(before,source,catalog.map);
+  assert.equal(restored.conflicts.length,0,name);
+  assert.deepEqual(allIds(restored),allIds(catalog),name);
+  assert.deepEqual(restored.words.map(w=>w.senses.length),reconcileCatalog(before,source,null).words.map(w=>w.senses.length));
+  SENSE_RENAMES.forEach(([english,pos,gloss],i)=>
+    assert.equal(byLabel(restored,english).get(pos+gloss),ids[i],name+" "+english));
+  const now = replay(restored);
+  assert.deepEqual(now.bindings,was.bindings);
+  assert.deepEqual([...now.states].sort(),[...was.states].sort());
+  // Answers under the restored wording continue the same history, and so does
+  // applying the rewording again.
+  SENSE_RENAMES.forEach(([english,pos,gloss],i)=>assert.equal(answer(restored,english,pos,gloss),ids[i]));
+  const again = reconcileCatalog(after,source,restored.map);
+  assert.equal(again.conflicts.length,0,name);
+  assert.deepEqual(again.words,catalog.words);
+  const final = replay(again);
+  for (const id of ids) assert.equal(final.states.get(id).history.length,2,name);
+}
+
+test("restoring the old cells keeps IDs and answers on every upgrade path",()=>{
+  const {before,after,source} = banks();
+  const merged = mergedMap(before,source);
+  // An older release left every candidate of a merged sense pending.
+  const stuck = structuredClone(merged);
+  for (const e of stuck.entries) if (CELLS.some(([id])=>id===e.wordId)) {
+    e.state = "pending";
+    stuck.pending.push({wordId:e.wordId,candidate:{},possibleIds:[e.senseId],reason:"ambiguous-identity"});
+  }
+  // An older release met the new cells first and never saw the old wording.
+  const unaware = structuredClone(reconcileCatalog(after,source,null).map);
+  for (const e of unaware.entries) e.fingerprints.length = 1;
+  for (const [name,prior] of [["split",reconcileCatalog(before,source,null).map],["merged",merged],
+    ["stuck",stuck],["fresh",null],["unaware",unaware]])
+    assertRestores(reconcileCatalog(after,source,prior),before,after,source,name);
+});
+
+test("an old wording owned by another sense is never taken over",()=>{
+  const {before,after,source} = banks([["intend","v.","打算；預期；預定","打算；預定"]]);
+  const old = reconcileCatalog(before,source,null);
+  const next = reconcileCatalog(after,source,old.map);
+  assert.equal(byLabel(next,"intend").get("v.預定"),byLabel(old,"intend").get("v.預定"));
+  assert.deepEqual(reconcileCatalog(before,source,next.map).words,old.words);
+});
+
 test("deleting a gloss leaves the other senses alone and restoring it brings back its ID",()=>{
   const {before,after,source} = banks(DELETED);
   const old = reconcileCatalog(before,source,null);

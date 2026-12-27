@@ -288,7 +288,7 @@ export function reconcileCatalog(bank,source,prior,newId=randomId) {
     p.parents = parents;
     replaced.add(parents[0].senseId);
   }
-  for (const {word,view,c,fp,old,entry,invalid,link,sheet,a,only,parents} of plans) {
+  for (const {word,view,c,fp,former,old,entry,invalid,link,sheet,a,only,parents} of plans) {
     const wordId = word.id;
     const possible = old.filter(e=>!matched.has(e.senseId) && !replaced.has(e.senseId) && e.state!=="retired");
     if (invalid || claims.get("fp:"+fp)>1 || (sheet && claims.get("sheet:"+sheet)>1) ||
@@ -317,6 +317,8 @@ export function reconcileCatalog(bank,source,prior,newId=randomId) {
     }
     active.add(e.senseId);
     add(e.fingerprints,fp);
+    // Restoring the old Sheet must find this sense, unless another one owns that wording.
+    for (const print of former) if (!old.some(o=>o!==e && o.fingerprints.includes(print))) add(e.fingerprints,print);
     add(e.externalIds,c.externalId);
     e.importanceSource = c.importance === null ? null : a.source;
     const linked = examples(word,source,c,only,e.senseId);
