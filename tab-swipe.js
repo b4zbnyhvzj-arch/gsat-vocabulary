@@ -1,5 +1,5 @@
 export const TAB_SWIPE_IGNORE =
-  'input, textarea, select, option, [contenteditable="true"], [role="slider"], .segmented, .ios-switch, dialog, #tab-bar';
+  'input, textarea, select, option, [contenteditable="true"], [role="slider"], .segmented, .ios-switch, dialog, #tab-bar, #update-banner';
 
 export const TAB_SWIPE_DEFAULTS = Object.freeze({
   edgeGuardPx: 28,
@@ -123,7 +123,23 @@ export function attachMainTabSwipe({
       el.style.transform = "";
       el.style.transition = "";
       el.style.willChange = "";
+      el.style.clipPath = "";
     }
+  };
+
+  const measureBannerOverlay = screen => {
+    const scrollY = Number(win.scrollY) || 0;
+    const rect = typeof screen?.getBoundingClientRect === "function" ? screen.getBoundingClientRect() : null;
+    const contentTop = rect ? rect.top + scrollY : 0;
+    let bannerBottom = 0;
+    if (typeof doc.querySelectorAll === "function") {
+      for (const el of doc.querySelectorAll("#load-status, #storage-warning, #update-banner")) {
+        if (!el || el.hidden || typeof el.getBoundingClientRect !== "function") continue;
+        const r = el.getBoundingClientRect();
+        if (r.height > 0 && r.bottom > bannerBottom) bannerBottom = r.bottom;
+      }
+    }
+    return { contentTop, bannerBottom };
   };
 
   const hideNeighbor = state => {
@@ -185,17 +201,21 @@ export function attachMainTabSwipe({
     const el = nextTab.screen;
     if (!el) return null;
     const scrollY = Math.max(0, Number(getSavedScrollY(el)) || 0);
+    const neighborY = g.contentTop - scrollY;
     el.hidden = false;
     el.classList?.remove?.("nav-enter-forward", "nav-enter-back", "nav-enter-tab");
     el.classList?.add?.("tab-swipe-neighbor");
     if (el.style) {
       el.style.transition = "none";
       el.style.willChange = "transform";
+      const clipTop = g.bannerBottom > neighborY ? Math.ceil(g.bannerBottom - neighborY) : 0;
+      el.style.clipPath = clipTop > 0 ? `inset(${clipTop}px 0 0 0)` : "";
     }
     g.neighbor = el;
     g.neighborTab = nextTab;
     g.neighborDirection = direction;
     g.neighborScrollY = scrollY;
+    g.neighborY = neighborY;
     return el;
   };
 
@@ -207,7 +227,7 @@ export function attachMainTabSwipe({
     setScreenTransform(g.screen, offset, 0);
     if (neighbor) {
       const neighborX = direction > 0 ? g.width + offset : -g.width + offset;
-      setScreenTransform(neighbor, neighborX, -g.neighborScrollY);
+      setScreenTransform(neighbor, neighborX, g.neighborY);
     }
   };
 
@@ -270,6 +290,9 @@ export function attachMainTabSwipe({
       neighborTab: null,
       neighborDirection: 0,
       neighborScrollY: 0,
+      neighborY: 0,
+      contentTop: 0,
+      bannerBottom: 0,
       samples: [{ x: touch.clientX, t: now }],
     };
   };
@@ -298,6 +321,9 @@ export function attachMainTabSwipe({
         return;
       }
       gesture.locked = "x";
+      const layout = measureBannerOverlay(gesture.screen);
+      gesture.contentTop = layout.contentTop;
+      gesture.bannerBottom = layout.bannerBottom;
       doc.body?.classList?.add?.("is-tab-swiping");
       gesture.screen.classList?.remove?.("nav-enter-forward", "nav-enter-back", "nav-enter-tab");
       gesture.screen.classList?.add?.("tab-swipe-active");
@@ -387,7 +413,7 @@ export function attachMainTabSwipe({
     const targetActiveX = commit ? -direction * g.width : 0;
     const targetNeighborX = commit ? 0 : direction * g.width;
     setScreenTransform(g.screen, targetActiveX, 0);
-    if (g.neighbor) setScreenTransform(g.neighbor, targetNeighborX, -g.neighborScrollY);
+    if (g.neighbor) setScreenTransform(g.neighbor, targetNeighborX, g.neighborY);
 
     const onEnd = ev => {
       if (ev && ev.target !== g.screen) return;

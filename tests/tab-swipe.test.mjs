@@ -359,5 +359,45 @@ test("attachMainTabSwipe tracks finger interactively, shows neighbor, rubber-ban
   assert.equal(bodyClasses.has("is-tab-swiping"), false);
   assert.equal(previewed.at(-1), "home");
 
+  // 6. Visible update banner offsets neighbor below banner and clips scrolled neighbor cleanly
+  let savedReviewScroll = 0;
+  const banner = { hidden: false, getBoundingClientRect: () => ({ top: 12, bottom: 110, height: 98 }) };
+  home.getBoundingClientRect = () => ({ top: 122, bottom: 800, height: 678 });
+  doc.querySelectorAll = sel => (sel.includes("#update-banner") ? [banner] : []);
+  const detachBanner = attachMainTabSwipe({
+    tabs: [
+      { screen: home, id: "home", isDisabled: () => false },
+      { screen: review, id: "review", isDisabled: () => false },
+      { screen: settings, id: "settings", isDisabled: () => false },
+    ],
+    getCurrentScreen: () => current,
+    getSavedScrollY: el => (el === review ? savedReviewScroll : 0),
+    onSwitch: (tab) => { current.hidden = true; current = tab.screen; current.hidden = false; },
+    doc,
+    win,
+  });
+  // Unscrolled neighbor sits cleanly at contentTop = 122px with no clipPath
+  listeners.get("touchstart")({ touches: [{ clientX: 280, clientY: 200 }], target });
+  listeners.get("touchmove")({ touches: [{ clientX: 160, clientY: 200 }], cancelable: true, preventDefault() {} });
+  assert.equal(review.style.transform, "translate3d(270px, 122px, 0)");
+  assert.equal(review.style.clipPath, "");
+  listeners.get("touchcancel")();
+  assert.equal(review.style.transform, "");
+  assert.equal(review.style.clipPath, "");
+  // Scrolled neighbor (scrollY = 200) is clipped below bannerBottom = 110px
+  savedReviewScroll = 200;
+  listeners.get("touchstart")({ touches: [{ clientX: 280, clientY: 200 }], target });
+  listeners.get("touchmove")({ touches: [{ clientX: 160, clientY: 200 }], cancelable: true, preventDefault() {} });
+  assert.equal(review.style.transform, "translate3d(270px, -78px, 0)");
+  assert.equal(review.style.clipPath, "inset(188px 0 0 0)");
+  listeners.get("touchcancel")();
+  assert.equal(review.style.clipPath, "");
+  // Touch on #update-banner itself is ignored
+  const bannerTarget = { nodeType: 1, closest: sel => (sel.includes("#update-banner") ? banner : null), parentElement: home };
+  listeners.get("touchstart")({ touches: [{ clientX: 280, clientY: 60 }], target: bannerTarget });
+  listeners.get("touchmove")({ touches: [{ clientX: 140, clientY: 60 }], cancelable: true, preventDefault() {} });
+  assert.equal(home.style.transform, "");
+  detachBanner();
+
   detach();
 });

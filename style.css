@@ -182,18 +182,12 @@ body.is-tab-swiping {
   max-width: var(--shell-width);
   margin-inline: auto;
   padding:
-    calc(env(safe-area-inset-top, 0px) + 0.75rem)
+    0
     max(1rem, env(safe-area-inset-right, 0px))
     calc(var(--tab-bar-height) + env(safe-area-inset-bottom, 0px) + 2rem)
     max(1rem, env(safe-area-inset-left, 0px));
   pointer-events: none;
   will-change: transform;
-}
-
-@media (min-width: 900px) {
-  .tab-swipe-neighbor {
-    padding-top: calc(var(--tab-bar-height) + 1.25rem);
-  }
 }
 
 .visually-hidden {

@@ -276,7 +276,7 @@ async function exercise() {
   let stale=false;
   try { await engine.resume(); } catch { stale=true; }
   check(stale,"stale tab permitted");
-  await wait(async()=> (await caches.keys()).some(k=>k.includes("v0.19.16")),"sw install");
+  await wait(async()=> (await caches.keys()).some(k=>k.includes("v0.19.17")),"sw install");
   for(const path of ["review","review-session","mastery","confusion","learning-record","review-scheduler","sense-model","sense-migration","sense-mastery-config","sense-mastery","adaptive-config","adaptive-quiz","sense-review"])
     await wait(async()=>!!await caches.match("/"+path+".js"),"offline "+path);
   await navigator.serviceWorker.ready;
@@ -918,6 +918,87 @@ async function exercise() {
         $("#home").dispatchEvent(e1);
         frame.contentWindow.dispatchEvent(new Event("blur"));
         check(!$("#home").hidden && $("#review-screen").hidden && $("#units-tab").classList.contains("tab-active") && $("#home").style.transform === "", "blur mid-settle leaves only home visible with units tab active");
+      }
+      // Regression (update-banner + interactive swipe): no overlap mid-drag, after commit, after bounce-back, or mid-animation re-touch
+      {
+        const banner = $("#update-banner");
+        const prevBannerHidden = banner.hidden;
+        const prevFrameHeight = frame.style.height;
+        frame.style.height = "600px";
+        banner.hidden = false;
+        frame.contentWindow.scrollTo(0, 0);
+        await new Promise(r => requestAnimationFrame(r));
+        await new Promise(r => requestAnimationFrame(r));
+        try {
+          const bannerRect = () => banner.getBoundingClientRect();
+          const applyBtn = $("#update-apply");
+          const checkBannerClickable = label => {
+            const br = applyBtn.getBoundingClientRect();
+            const hit = frame.contentDocument.elementFromPoint(br.left + br.width / 2, br.top + br.height / 2);
+            check(hit === applyBtn || applyBtn.contains(hit), label + " update-apply button remains clickable");
+          };
+          // 1. Mid-drag home -> review: neighbor aligns with home below banner, zero overlap
+          const s1 = new Event("touchstart", {bubbles: true, cancelable: true});
+          Object.defineProperty(s1, "touches", {value: [{clientX: rightStart, clientY: 260}]});
+          $("#home").dispatchEvent(s1);
+          const m1 = new Event("touchmove", {bubbles: true, cancelable: true});
+          Object.defineProperty(m1, "touches", {value: [{clientX: rightStart - 110, clientY: 260}]});
+          $("#home").dispatchEvent(m1);
+          const hr = $("#home").getBoundingClientRect();
+          const rr = $("#review-screen").getBoundingClientRect();
+          const br1 = bannerRect();
+          check(rr.top >= br1.bottom - 1 && Math.abs(rr.top - hr.top) <= 2, "mid-drag neighbor aligns below update banner without overlap");
+          checkBannerClickable("mid-drag");
+          // Release to commit -> settles cleanly on review below banner with no leftover styles
+          const e1 = new Event("touchend", {bubbles: true, cancelable: true});
+          Object.defineProperty(e1, "changedTouches", {value: [{clientX: rightStart - 110, clientY: 260}]});
+          $("#home").dispatchEvent(e1);
+          await wait(() => $("#home").hidden && !$("#review-screen").hidden && !$("#review-screen").classList.contains("tab-swipe-neighbor"), "banner swipe committed to review");
+          check($("#review-screen").style.transform === "" && $("#review-screen").style.clipPath === "" && $("#review-screen").getBoundingClientRect().top >= bannerRect().bottom - 1, "post-commit review sits cleanly below update banner");
+          checkBannerClickable("post-commit");
+          // 2. Bounce-back cancel on review -> no leftover transform/clipPath/overlap
+          const s2 = new Event("touchstart", {bubbles: true, cancelable: true});
+          Object.defineProperty(s2, "touches", {value: [{clientX: rightStart, clientY: 260}]});
+          $("#review-screen").dispatchEvent(s2);
+          const m2 = new Event("touchmove", {bubbles: true, cancelable: true});
+          Object.defineProperty(m2, "touches", {value: [{clientX: rightStart - 24, clientY: 260}]});
+          $("#review-screen").dispatchEvent(m2);
+          const e2 = new Event("touchend", {bubbles: true, cancelable: true});
+          Object.defineProperty(e2, "changedTouches", {value: [{clientX: rightStart - 24, clientY: 260}]});
+          $("#review-screen").dispatchEvent(e2);
+          await wait(() => !$("#review-screen").hidden && $("#settings-screen").hidden && $("#review-screen").style.transform === "", "banner swipe bounce-back settled cleanly");
+          check($("#review-screen").getBoundingClientRect().top >= bannerRect().bottom - 1, "post-bounce review sits cleanly below update banner");
+          // 3. Mid-animation re-touch (review -> settings release, immediate touchstart -> drag back to review)
+          const s3 = new Event("touchstart", {bubbles: true, cancelable: true});
+          Object.defineProperty(s3, "touches", {value: [{clientX: rightStart, clientY: 260}]});
+          $("#review-screen").dispatchEvent(s3);
+          const m3 = new Event("touchmove", {bubbles: true, cancelable: true});
+          Object.defineProperty(m3, "touches", {value: [{clientX: rightStart - 110, clientY: 260}]});
+          $("#review-screen").dispatchEvent(m3);
+          const e3 = new Event("touchend", {bubbles: true, cancelable: true});
+          Object.defineProperty(e3, "changedTouches", {value: [{clientX: rightStart - 110, clientY: 260}]});
+          $("#review-screen").dispatchEvent(e3);
+          // Re-touch during settle animation -> immediately finalizes settings and starts dragging back to review
+          const s4 = new Event("touchstart", {bubbles: true, cancelable: true});
+          Object.defineProperty(s4, "touches", {value: [{clientX: leftStart, clientY: 260}]});
+          $("#settings-screen").dispatchEvent(s4);
+          check(!$("#settings-screen").hidden && $("#review-screen").hidden, "mid-animation re-touch finalized settings");
+          const m4 = new Event("touchmove", {bubbles: true, cancelable: true});
+          Object.defineProperty(m4, "touches", {value: [{clientX: leftStart + 110, clientY: 260}]});
+          $("#settings-screen").dispatchEvent(m4);
+          check($("#review-screen").getBoundingClientRect().top >= bannerRect().bottom - 1, "mid-animation re-drag neighbor aligns below banner");
+          const e4 = new Event("touchend", {bubbles: true, cancelable: true});
+          Object.defineProperty(e4, "changedTouches", {value: [{clientX: leftStart + 110, clientY: 260}]});
+          $("#settings-screen").dispatchEvent(e4);
+          await wait(() => !$("#review-screen").hidden && $("#settings-screen").hidden && !$("#review-screen").classList.contains("tab-swipe-neighbor"), "mid-animation re-drag settled on review");
+          check($("#review-screen").getBoundingClientRect().top >= bannerRect().bottom - 1, "post re-drag review sits below banner");
+          checkBannerClickable("post-redrag");
+          click("#units-tab");
+          await wait(() => !$("#home").hidden, "returned to home after banner swipe tests");
+        } finally {
+          banner.hidden = prevBannerHidden;
+          frame.style.height = prevFrameHeight;
+        }
       }
     }
     // Re-open unit detail for subsequent 320px quiz test
