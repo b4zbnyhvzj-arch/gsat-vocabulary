@@ -139,7 +139,8 @@ button[aria-busy="true"] {
   outline-offset: 2px;
 }
 
-[tabindex="-1"]:focus { outline: none; }
+[tabindex="-1"]:focus,
+[tabindex="-1"]:focus-visible { outline: none; }
 
 /* Directional GPU-composited screen transitions (zero delay, no blank frame) */
 @keyframes nav-enter-forward {
@@ -204,8 +205,8 @@ body.is-selecting .shell {
   overflow-wrap: anywhere;
 }
 
-.page-title:focus { outline: none; }
-.page-title:focus-visible { outline: 2px solid var(--accent); border-radius: 6px; }
+.page-title:focus,
+.page-title:focus-visible { outline: none; }
 
 .section-subtitle {
   margin-top: 0.25rem;

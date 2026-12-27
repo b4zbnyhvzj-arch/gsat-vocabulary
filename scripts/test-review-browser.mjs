@@ -268,7 +268,7 @@ async function exercise() {
   let stale=false;
   try { await engine.resume(); } catch { stale=true; }
   check(stale,"stale tab permitted");
-  await wait(async()=> (await caches.keys()).some(k=>k.includes("v0.19.9")),"sw install");
+  await wait(async()=> (await caches.keys()).some(k=>k.includes("v0.19.10")),"sw install");
   for(const path of ["review","review-session","mastery","confusion","learning-record","review-scheduler","sense-model","sense-migration","sense-mastery-config","sense-mastery","adaptive-config","adaptive-quiz","sense-review"])
     await wait(async()=>!!await caches.match("/"+path+".js"),"offline "+path);
   await navigator.serviceWorker.ready;
@@ -831,6 +831,7 @@ async function exercise() {
       touchSwipe($("#home"), rightStart, 200, leftEnd, 205);
       await wait(() => !$("#review-screen").hidden, "swipe left switches home to review");
       check($("#review-tab").classList.contains("tab-active") && $("#review-tab").getAttribute("aria-current") === "page", "review tab active after swipe");
+      check(frame.contentDocument.activeElement === $("#review-title") && frame.contentWindow.getComputedStyle($("#review-title")).outlineStyle === "none", "review heading keeps a11y focus without visible outline");
       // Swipe starting on segmented control inside review does not switch
       const seg = $("#review-history-bar");
       touchSwipe(seg, rightStart, 200, leftEnd, 200);
@@ -839,6 +840,14 @@ async function exercise() {
       touchSwipe($("#review-screen"), rightStart, 200, leftEnd, 200);
       await wait(() => !$("#settings-screen").hidden, "swipe left switches review to settings");
       check($("#settings-tab").classList.contains("tab-active") && $("#settings-tab").getAttribute("aria-current") === "page", "settings tab active after swipe");
+      check(frame.contentDocument.activeElement === $("#settings-title") && frame.contentWindow.getComputedStyle($("#settings-title")).outlineStyle === "none", "settings heading keeps a11y focus without visible outline");
+      // Tab click to review & settings also has no visible outline on headings
+      click("#review-tab");
+      await wait(() => !$("#review-screen").hidden, "tab click opens review");
+      check(frame.contentWindow.getComputedStyle($("#review-title")).outlineStyle === "none", "review heading has no outline on tab click");
+      click("#settings-tab");
+      await wait(() => !$("#settings-screen").hidden, "tab click opens settings");
+      check(frame.contentWindow.getComputedStyle($("#settings-title")).outlineStyle === "none", "settings heading has no outline on tab click");
       // Swipe left on settings does not wrap around
       touchSwipe($("#settings-screen"), rightStart, 200, leftEnd, 200);
       check(!$("#settings-screen").hidden, "settings left swipe does not wrap");
@@ -848,6 +857,8 @@ async function exercise() {
       touchSwipe($("#review-screen"), leftStart, 200, rightEnd, 200);
       await wait(() => !$("#home").hidden, "swipe right switches review to home");
       check($("#units-tab").classList.contains("tab-active") && $("#units-tab").getAttribute("aria-current") === "page", "units tab active after swipe back");
+      $("#home-summary").focus({preventScroll: true});
+      check(frame.contentDocument.activeElement === $("#home-summary") && frame.contentWindow.getComputedStyle($("#home-summary")).outlineStyle === "none", "home summary keeps a11y focus without visible outline");
     }
     // Re-open unit detail for subsequent 320px quiz test
     click(".unit-row");
