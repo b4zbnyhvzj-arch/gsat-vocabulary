@@ -146,3 +146,45 @@ test("spelling preflight honors the same Sheets phrase classification as the cat
   const prompts = assertSpellingParity(bank, ["u"], new Map([["address","片語"]]));
   assert.ok(!prompts.some(q => q.startsWith("address ")));
 });
+
+test("a Sheets edit awaiting identity resolution blocks the competing spelling across units", () => {
+  const car = makeWord("car","a","car","n.",["車子"]);
+  const auto = makeWord("auto","b","automobile","n.",["汽車"]);
+  const bank = {schemaVersion:1, units:["a","b"].map(id => ({id,name:id})), words:[car,auto],
+    quizSettings:{wordSettings:{},excludedPairs:[]}};
+  const source = {sourceKey:"sheet", complete:true};
+  const prior = reconcileCatalog(bank, source);
+  auto.chineseMeanings = ["車子"];
+  const catalog = reconcileCatalog(bank, source, prior.map);
+  assert.equal(catalog.conflicts[0].reason, "ambiguous-identity");
+  assert.deepEqual(catalog.words[1].senses, []);
+  const factory = createSenseFactory({bank,catalog});
+  const id = catalog.words[0].senses[0].senseId;
+  assert.equal(factory.probe(id, "spelling"), false);
+  assert.equal(factory.build(id, "spelling"), null);
+  assert.deepEqual(createSpellingQuiz(bank.words, ["a","b"]).questions, []);
+});
+
+for (const [label, meanings, senses, expected] of [
+  ["unmapped multi-POS", ["地址","演講"], undefined, []],
+  ["partial multi-POS", ["地址","演講"], [{partOfSpeech:"n.",meaning:"地址"}], []],
+  ["explicit verb beside an unmapped row", ["地址","演講"], [{partOfSpeech:"v.",meaning:"演講"}], ["speech n. 演講"]],
+  ["inline verb beside an unmapped row", ["地址","v. 演講"], undefined, ["speech n. 演講"]],
+  ["unclosed bracket with inline verb", ["地址；v. 演講（公開"], undefined, ["speech n. 演講"]],
+  ["unclosed bracket", ["地址（住家"], undefined, ["speech n. 演講"]],
+  ["duplicate fingerprints", ["地址","地址。"], undefined, ["speech n. 演講"]],
+  ["duplicates beside a valid sense", ["地址","地址。","住址"], undefined, ["address n. 住址","speech n. 演講"]],
+]) {
+  test("unavailable senses still block ambiguous spellings: " + label, () => {
+    const multi = meanings.length > 1 && meanings.some(m => m.includes("演講"));
+    const address = makeWord("address","a","address",multi ? "n. & v." : "n.",meanings);
+    if (senses) address.senses = senses;
+    const words = [address, makeWord("location","b","location","n.",["地址"]),
+      makeWord("speech","b","speech","n.",["演講"])];
+    const wordSettings = multi ? {address:{sense:{partOfSpeech:"n.",meaning:"地址"}}} : {};
+    const bank = {schemaVersion:1, units:["a","b"].map(id => ({id,name:id})), words,
+      quizSettings:{wordSettings,excludedPairs:[]}};
+    assert.deepEqual(assertSpellingParity(bank, ["a","b"]), expected);
+    assert.deepEqual(assertSpellingParity(bank, ["b"]), expected.filter(q => q.startsWith("speech")));
+  });
+}

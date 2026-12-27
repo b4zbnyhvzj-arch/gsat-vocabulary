@@ -1,4 +1,4 @@
-import {validateBank} from "./bank.js";
+import {splitGloss, validateBank} from "./bank.js";
 import {randomId} from "./learning-record.js";
 import {contextExample} from "./adaptive-quiz.js";
 
@@ -34,42 +34,6 @@ export const makeFingerprint = (sourceKey,wordId,pos,meaningZh) =>
   JSON.stringify([sourceKey,wordId,pos,normalizeGloss(meaningZh)]);
 const head = s => s.normalize("NFKC").trim().toLowerCase();
 const phrase = (w,src) => w.partOfSpeech === "phr." || src.kinds?.get(w.id) === "片語";
-
-// A gloss needs a letter or digit; punctuation alone is not a meaning.
-const hasMeaning = s => /[\p{L}\p{N}]/u.test(s);
-
-function splitGloss(value, fallback) {
-  const segments = [""];
-  let depth = 0;
-  for (const char of value) {
-    if ("(（[【".includes(char)) depth++;
-    if (")）]】".includes(char) && --depth < 0) return [];
-    if (!depth && /[;；\r\n]/.test(char)) segments.push("");
-    else segments[segments.length-1] += char;
-  }
-  if (depth) return [];
-  const result = [];
-  let group = null;
-  for (const segment of segments.map(s => s.trim()).filter(hasMeaning)) {
-    const label = segment.match(/^([a-z]+\.)\s*(.*)$/i);
-    // "v." or "n. 。" names a part of speech without giving any meaning.
-    if (label && parts.has(label[1].toLowerCase()) && !hasMeaning(label[2])) continue;
-    if (label && parts.has(label[1].toLowerCase())) {
-      group = [{pos:label[1].toLowerCase(),meaningZh:label[2].trim()}];
-      result.push(group);
-    } else if (!group) {
-      if (!parts.has(fallback) || fallback === "未標示") return [];
-      group = [{pos:fallback,meaningZh:segment}];
-      result.push(group);
-    } else group.push({pos:group[0].pos,meaningZh:segment});
-  }
-  // splitFrom is the merged gloss that v0.17.0 stored as one sense.
-  return result.flatMap(g => {
-    if (g.length === 1) return g;
-    const splitFrom = g.map(c=>c.meaningZh).join("；");
-    return g.map(c=>({...c,splitFrom}));
-  });
-}
 
 function splitSense(sense) {
   const whole = {pos:sense.partOfSpeech,meaningZh:sense.meaning};
@@ -110,6 +74,7 @@ export function previewSenseWord(word, source = {}) {
     seen.add(fp);
   }
   // Reconciliation leaves competing claims pending.
+  if (duplicates.size) view.blockedSenses = list.filter((_, i) => duplicates.has(fingerprints[i]));
   view.senses = list.filter((_, i) => !duplicates.has(fingerprints[i]));
   return view;
 }

@@ -157,7 +157,7 @@ export function createSpellingQuiz(words, unitIds, { kinds, random = Math.random
     throw Error("抽題數必須是正整數。");
   }
   const preview = words.map(word => previewSenseWord(word, {kinds}));
-  const canSpell = createSpellingCheck(preview);
+  const canSpell = createSpellingCheck(preview, new Map(words.map(w => [w.id, w])));
   const scope = new Set(unitIds);
   const buildable = [];
   let skipped = 0;

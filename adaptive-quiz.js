@@ -1,5 +1,5 @@
 import {SYNONYM_CONFLICT_GROUPS, ADAPTIVE_CONFIG as config} from "./adaptive-config.js";
-import {quizReadyWords} from "./bank.js";
+import {quizReadyWords, splitGloss} from "./bank.js";
 import {randomId} from "./learning-record.js";
 import {documentedForms, isBaseOnlyVerb} from "./verb-lexicon.js";
 
@@ -126,20 +126,50 @@ function liveSynonyms(word,source,synonyms) {
   return terms.flatMap(t=>t instanceof Set ? [...t] : t ?? []);
 }
 
-// Both cold preflight and live questions check all units, including words
-// with pending verb forms. Only parsed senses can supply a part of speech.
-export function createSpellingCheck(words) {
-  const index = new Map();
+// An invalid row can leave the whole word without catalog senses. Reserve
+// each possible POS only for unlabeled cells. Never turn these into questions.
+function reserveRawMeanings(word, reserve) {
+  const positions = word.partOfSpeech.split(/\s*&\s*/).filter(pos => pos !== "未標示");
+  for (const meaningZh of word.chineseMeanings) {
+    const mapped = word.senses?.filter(s => s.meaning === meaningZh);
+    if (mapped?.length) {
+      for (const {partOfSpeech:pos} of mapped) reserve({pos,meaningZh});
+      continue;
+    }
+    for (const pos of positions) {
+      // A stray bracket must not erase inline POS labels. Keep a punctuation
+      // boundary so the gloss before the bracket still blocks other answers.
+      let parsed = splitGloss(meaningZh, pos);
+      if (!parsed.length) parsed = splitGloss(meaningZh.replace(/[()（）\[\]【】]/gu, "、"), pos);
+      parsed.forEach(reserve);
+    }
+  }
+}
+
+// Eligibility and collision evidence are separate: even unresolved identities
+// and words outside the selected units can make a spelling prompt ambiguous.
+export function createSpellingCheck(words, raw, conflicts = []) {
+  const index = new Map(), pending = new Map();
   const tokens = sense => glosses(sense.meaningZh).map(g => posKey(sense.pos)+":"+g);
+  for (const {wordId,candidate} of conflicts) {
+    if (!candidate?.pos || !candidate.meaningZh) continue;
+    if (!pending.has(wordId)) pending.set(wordId,[]);
+    pending.get(wordId).push(candidate);
+  }
   for (const word of words) {
     const name = key(word.english);
-    if (!name) continue;
-    for (const sense of word.senses) {
+    if (!name || word.kind === "phrase") continue;
+    const reserve = sense => {
       for (const token of tokens(sense)) {
         if (!index.has(token)) index.set(token,new Set());
         index.get(token).add(name);
       }
-    }
+    };
+    word.senses.forEach(reserve);
+    const blocked = word.blockedSenses ?? pending.get(word.wordId);
+    if (blocked?.length) blocked.forEach(reserve);
+    else if (!word.senses.length && raw?.has(word.wordId))
+      reserveRawMeanings(raw.get(word.wordId), reserve);
   }
   return (word, sense) => {
     if (word.kind !== "word" || !word.english.trim() || word.english.length > 200) return false;
@@ -157,7 +187,7 @@ export function createSenseFactory(ctx) {
   const raw = new Map(bank.words.map(w => [w.id,w]));
   const units = new Map(bank.units.map(u => [u.id,u]));
   const heads = new Map(), entries = new Map();
-  const canSpell = createSpellingCheck(catalog.words);
+  const canSpell = createSpellingCheck(catalog.words, raw, catalog.conflicts);
   // Aggregate even non-testable meanings and homographs before checking alternatives.
   function index(english, meaning) {
     const name = key(english);
