@@ -203,7 +203,7 @@ function setSelectionMode(enabled) {
 }
 
 // Centralized immediate press feedback (touch & pointer) without blocking clicks
-const PRESS_SELECTOR = "button:not(:disabled), .segmented label, .review-disclosure-summary";
+const PRESS_SELECTOR = "button:not(:disabled), .segmented label, .review-disclosure-summary, .review-sense-info";
 let pressedEl = null;
 let pressOrigin = null;
 
@@ -2437,8 +2437,16 @@ function createReviewRow(record) {
   const titleRow = document.createElement("div");
   titleRow.className = "review-card-title";
   const title = document.createElement("h3");
-  title.textContent = word?.english ?? "題庫單字缺失";
   title.lang = word ? "en" : "zh-Hant";
+  // The button's own box is the word, its tap area covers everything in `head`.
+  const openButton = document.createElement("button");
+  openButton.type = "button";
+  openButton.className = "review-word-btn";
+  openButton.textContent = word?.english ?? "題庫單字缺失";
+  openButton.setAttribute("aria-describedby", "review-word-hint");
+  openButton.disabled = !word;
+  openButton.addEventListener("click", () => void studyFromList(record.wordId));
+  title.append(openButton);
   titleRow.append(title);
 
   if (!useSense) {
@@ -2487,8 +2495,10 @@ function createReviewRow(record) {
     latest.textContent = `最近未答對 ${dateFormat.format(new Date(mistake.lastMissedAt))}`;
     metadata.append(latest);
   }
-  if (isPolySenseCard) main.append(titleRow, metadata);
-  else main.append(titleRow, meaning, metadata);
+  const head = document.createElement("div");
+  head.className = "review-card-head";
+  head.append(titleRow, ...(isPolySenseCard ? [] : [meaning]), metadata, makeIcon(["M9 18l6-6-6-6"], "review-word-chevron"));
+  main.append(head);
 
   if (senseCard?.items?.length) {
     const indexBySenseId = new Map((view?.senses ?? []).map(s => [s.senseId, s.index]));
@@ -2521,6 +2531,8 @@ function createReviewRow(record) {
       meta.className = "review-meta-tag";
       meta.textContent = `錯 ${sItem.state.wrongCount} 次` + (sItem.state.unresolvedMistake ? " · 未訂正" : "");
       info.append(pos, zh, lv, meta);
+      // The Chinese of a word with several senses is here. Same as tapping the word.
+      info.addEventListener("click", () => openButton.click());
 
       const actions = document.createElement("div");
       actions.className = "review-sense-actions";
@@ -3006,7 +3018,7 @@ function leftReview(visit) {
   return true;
 }
 
-async function studyMistakes(words, title = "錯題學習", senseIds = undefined) {
+async function studyMistakes(words, title = "錯題學習", senseIds = undefined, options = {}) {
   const visit = reviewVisit;
   const snap = await senseEngine().snapshot().catch(() => null);
   if (leftReview(visit)) return;
@@ -3016,7 +3028,24 @@ async function studyMistakes(words, title = "錯題學習", senseIds = undefined
     catalog: displayCatalogWithExamples(snap?.catalog),
     states: snap?.states ?? undefined,
     senseIds,
-    onEnter: () => showScreen(studyScreen), onExit: showReview, onHome: showHome});
+    closeLabel: "返回錯題本",
+    onEnter: () => showScreen(studyScreen), onExit: showReview, onHome: showHome, ...options});
+}
+
+// From a word in the list to its unit's cards, starting at that word. The unit's own
+// place in 開始學習 is kept, and going back returns to the same row of the list.
+function studyFromList(wordId) {
+  const word = wordsById.get(wordId);
+  if (!word) return;
+  return studyMistakes(activeBank.words.filter(w => w.unitId === word.unitId), unitNames.get(word.unitId), undefined, {
+    cursorId: "review:word",
+    startId: wordId,
+    onExit: () => {
+      showReview({ preserveScroll: true });
+      const row = [...reviewList.children].find(node => rowKeys.get(node) === wordId);
+      row?.querySelector(".review-word-btn").focus({ preventScroll: true });
+    },
+  });
 }
 
 function renderReviewMetrics(stats) {
@@ -3226,7 +3255,7 @@ const sameToken = (a, b) => Boolean(a && b) && a.length === b.length && a.every(
 // Every button that acts on review data waits here until the screen is known to
 // match the stored data, including changes made by another tab since it was drawn.
 const REVIEW_ACTIONS = "#start-review-quiz, #review-sheet-start, #review-resume, #review-abandon, #review-legacy-start, " +
-  ".review-sense-confirm, .review-sense-btn, .review-contrast-btn, .review-mark-btn";
+  ".review-word-btn, .review-sense-confirm, .review-sense-btn, .review-contrast-btn, .review-mark-btn";
 let reviewClick = 0, reviewClickChecked = false;
 reviewScreen.addEventListener("click", event => {
   const button = event.target.closest?.(REVIEW_ACTIONS);

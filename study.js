@@ -298,7 +298,7 @@ export function closeStudy() {
   activeCleanup = null;
 }
 
-export async function openStudy({words, title, cursorId, aliases, settings, storage, revision, loadData, onEnter, onExit, onHome, catalog, states, senseIds}) {
+export async function openStudy({words, title, cursorId, aliases, settings, storage, revision, loadData, onEnter, onExit, onHome, catalog, states, senseIds, startId, closeLabel = "返回單元"}) {
   if (!words.length) return;
   closeStudy();
   const token = ++generation;
@@ -337,7 +337,7 @@ export async function openStudy({words, title, cursorId, aliases, settings, stor
   });
   if (generation !== token) return;
 
-  const {cards, index: initialIndex} = session(words, saved ? {id: saved.id} : null);
+  const {cards, index: initialIndex} = session(words, {id: startId ?? saved?.id});
   let index = initialIndex;
   let hideMeaning = saved?.hidden === true;
   let autoSpeech = saved?.auto !== false;
@@ -347,6 +347,7 @@ export async function openStudy({words, title, cursorId, aliases, settings, stor
   let usingCatalogSenses = false;
 
   el("title").textContent = title;
+  el("close").setAttribute("aria-label", closeLabel);
   const syncToggles = () => {
     el("hide-toggle").setAttribute("aria-pressed", String(hideMeaning));
     el("auto").setAttribute("aria-pressed", String(autoSpeech));

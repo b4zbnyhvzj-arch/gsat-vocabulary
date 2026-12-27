@@ -276,7 +276,7 @@ async function exercise() {
   let stale=false;
   try { await engine.resume(); } catch { stale=true; }
   check(stale,"stale tab permitted");
-  await wait(async()=> (await caches.keys()).some(k=>k.includes("v0.19.15")),"sw install");
+  await wait(async()=> (await caches.keys()).some(k=>k.includes("v0.19.16")),"sw install");
   for(const path of ["review","review-session","mastery","confusion","learning-record","review-scheduler","sense-model","sense-migration","sense-mastery-config","sense-mastery","adaptive-config","adaptive-quiz","sense-review"])
     await wait(async()=>!!await caches.match("/"+path+".js"),"offline "+path);
   await navigator.serviceWorker.ready;
@@ -1593,6 +1593,7 @@ async function exerciseReviewRefresh() {
     compare:()=>rowOf(30).querySelector(".review-contrast-btn"),
     pair:()=>$("#review-confusions-list .review-mark-btn"),
     sense:()=>rowOf(30).querySelector(".review-sense-btn"),
+    word:()=>rowOf(30).querySelector(".review-word-btn"),
     start:()=>$("#start-review-quiz"),
   };
   await enter("before quick returns");
@@ -1643,6 +1644,68 @@ async function exerciseReviewRefresh() {
   buttons.compare().click();
   await wait(()=>!$("#study-screen").hidden,"compare still opens");
   $("#study-close").click(); await idle("back from compare"); away();
+
+  // A word in the list opens its unit's cards at that word, and going back returns to the row.
+  await enter("before a word");
+  if(rows().length<100) $("#review-more").click();
+  const wordButton=i=>rowOf(i).querySelector(".review-word-btn");
+  const opened=label=>wait(()=>!$("#study-screen").hidden,label);
+  await data.saveCursor(null,"u",{id:"w3",hidden:false,auto:false});
+  const history=$("#review-history").value;
+  for(const [how,i,tap] of [["word",70,()=>wordButton(70)],["Chinese",12,()=>rowOf(12).querySelector(".review-sense-info")]]) {
+    const row=rowOf(i); row.scrollIntoView({block:"center"});
+    row.querySelector("details").open=true;
+    const y=win.scrollY, count=rows().length, at=row.getBoundingClientRect().top;
+    tap().click(); await opened(how+" opens the cards");
+    check($("#study-word").textContent===bank.words[i].english && $("#study-title").textContent==="Unit" &&
+      $("#study-counter").textContent===(i+1)+" / 105",how+" starts at the word "+$("#study-counter").textContent);
+    check(win.scrollY===0 && $("#study-close").getAttribute("aria-label")==="返回錯題本",how+" page");
+    if($("#study-auto").getAttribute("aria-pressed")==="true") $("#study-auto").click();
+    for(const key of ["ArrowRight","ArrowRight","ArrowLeft"]) frame.contentDocument.dispatchEvent(new win.KeyboardEvent("keydown",{key,bubbles:true}));
+    check($("#study-word").textContent===bank.words[i+1].english,how+" next and previous");
+    $("#study-close").click();
+    check(win.scrollY===y && rows().length===count && row.isConnected,how+" returns to the place "+win.scrollY+"/"+y);
+    await idle(how+" back");
+    check(win.scrollY===y && Math.abs(row.getBoundingClientRect().top-at)<=1 && row.querySelector("details").open &&
+      $("#review-history").value===history && frame.contentDocument.activeElement===wordButton(i),how+" stays there after the check");
+  }
+  check((await data.readCursor("u")).id==="w3","the unit keeps its own place");
+  // The rest of the row still does its own thing.
+  rowOf(12).querySelector("summary").click(); rowOf(12).querySelector("li.review-ability-row").click();
+  await new Promise(r=>setTimeout(r,150));
+  check($("#study-screen").hidden && !$("#review-screen").hidden,"row details opened the cards");
+  // The visible head is the button, and nothing of the controls under it is covered.
+  {
+    const row=rowOf(12), hit=(box,x,y)=>frame.contentDocument.elementFromPoint(box.left+box.width*x,box.top+box.height*y);
+    row.scrollIntoView({block:"center"});
+    const head=row.querySelector(".review-card-head").getBoundingClientRect();
+    for(const [x,y] of [[.02,.1],[.5,.5],[.98,.9]]) check(hit(head,x,y)===wordButton(12),"head is one target "+x);
+    for(const q of [".review-sense-confirm",".review-sense-btn","summary"]) for(const y of [.05,.5,.95]) {
+      const part=row.querySelector(q); check(part.contains(hit(part.getBoundingClientRect(),.5,y)),q+" is covered at "+y);
+    }
+    check(head.height>=44,"head height "+head.height);
+  }
+  // A drag that starts on the word changes the tab only.
+  {
+    const from=wordButton(12), send=(type,list,x)=>{ const e=new win.Event(type,{bubbles:true,cancelable:true});
+      Object.defineProperty(e,list,{value:[{clientX:x,clientY:300}]}); from.dispatchEvent(e); return e.defaultPrevented; };
+    send("touchstart","touches",300);
+    check(send("touchmove","touches",90),"a sideways drag does not become a tap");
+    send("touchend","changedTouches",90);
+    await wait(()=>!$("#settings-screen").hidden && $("#review-screen").hidden,"drag from a word");
+    await new Promise(r=>setTimeout(r,150));
+    check($("#study-screen").hidden,"drag opened the cards");
+  }
+  // Changed elsewhere since it was drawn: the old row explains instead of opening.
+  await enter("before an outdated word");
+  {
+    const old=wordButton(25);
+    await sense.confirm(rowOf(25).querySelector(".review-sense-confirm").dataset.senseId,true);
+    old.click(); await wait(()=>!old.isConnected,"outdated word replaced"); await idle("outdated word");
+    await new Promise(r=>setTimeout(r,80));
+    check($("#study-screen").hidden && !$("#review-quiz-error").hidden,"outdated word opened");
+  }
+  away();
 
   // An unfinished review ended elsewhere: the old resume button must not start.
   await enter("before session");
