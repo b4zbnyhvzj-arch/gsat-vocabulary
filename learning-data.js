@@ -114,6 +114,15 @@ export function createLearningData(storage, locks) {
   const studySnapshot = () => access(() => ({
     history: study.readState(), revision: storage.getItem(RESTORE_REVISION),
   }));
+  // Equal tokens mean no tab has changed anything the review screen shows.
+  const changeToken = () => access(async () => {
+    const values = raw(), revision = values[2];
+    const sheets = Object.keys(storage).filter(key => key.startsWith("gsat:sheet")).sort()
+      .flatMap(key => [key, storage.getItem(key)]);
+    const state = await Promise.all([eventSequence(revision), decisionCount(revision), readSenseHead(revision),
+      loadReview(revision), readSenseRecord(revision, "session")]);
+    return [...values, ...state.map(value => JSON.stringify(value ?? null)), ...sheets];
+  });
   const bankSnapshot = fallback => access(() => ({
     bank: bank.read() ?? fallback,
     token: [storage.getItem(BANK_STORAGE_KEY), storage.getItem(RESTORE_REVISION)],
@@ -324,5 +333,5 @@ export function createLearningData(storage, locks) {
   const readCursor = id => access(() => JSON.parse(storage.getItem(cursorKey(id))));
   const saveCursor = (revision, id, cursor) => writeStudy(revision,
     () => put(cursorKey(id), JSON.stringify(cursor)));
-  return {withSense, withRecords, readCursor, saveCursor, open, studySnapshot, snapshot, bankSnapshot, rescue, restore, writeBank, writeStudy, assertReadable, available};
+  return {withSense, withRecords, readCursor, saveCursor, open, studySnapshot, changeToken, snapshot, bankSnapshot, rescue, restore, writeBank, writeStudy, assertReadable, available};
 }

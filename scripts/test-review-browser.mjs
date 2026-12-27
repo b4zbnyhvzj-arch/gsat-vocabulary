@@ -1352,60 +1352,254 @@ async function exercise() {
   return timings.join(",");
 }
 
-const profile=mkdtempSync(join(tmpdir(),"gsat-browser-"));
-const done=Promise.withResolvers();
-const app=new URL("../", import.meta.url);
-let offline=false, swBumped=false, polyContentJson=null;
-const server=createServer((req,res)=>{
-  const url=new URL(req.url,"http://localhost");
-  if(url.pathname==="/test"){
-    res.setHeader("Content-Type","text/html; charset=utf-8");
-    return res.end('<body><script type="module">('+exercise.toString()+')().then(t=>fetch("/pass?ms="+t),e=>fetch("/error?m="+encodeURIComponent(e.stack)))</script>');
-  }
-  if(url.pathname==="/pass" || url.pathname==="/error"){
-    res.end(); return url.pathname==="/pass"?done.resolve(url.searchParams.get("ms")):done.reject(Error(url.searchParams.get("m")));
-  }
-  if(url.pathname==="/bump-sw"){swBumped=true;res.end();return;}
-  if(url.pathname==="/poly-content"){
-    const eng=url.searchParams.get("eng")||"alpha";
-    offline=false;
-    polyContentJson=JSON.stringify({
-      schemaVersion:1,
-      approved:[
-        {wordId:"w0",externalId:"ext-s0",senseId:null,pos:"n.",meaningZh:"義0",exampleIds:["ex0"],importance:null,source:"test"},
-        {wordId:"w0",externalId:"ext-s1",senseId:null,pos:"n.",meaningZh:"別義0",exampleIds:["ex1"],importance:null,source:"test"},
-      ],
-      entries:{w0:{examples:{
-        ex0:{sentence:`Write your ${eng} here.`,translation:"不應洩露的翻譯",senseId:"ext-s0",quizAllowed:true},
-        ex1:{sentence:`Read the ${eng} aloud.`,translation:"不應洩露的翻譯二",senseId:"ext-s1",quizAllowed:true},
-      }}},
-    });
-    res.end();return;
-  }
-  if(url.pathname==="/offline"){offline=true;res.end();return;}
-  if(offline){res.writeHead(503).end();return;}
-  const file=url.pathname==="/"?"index.html":url.pathname.slice(1);
-  if(!/^(?:[\w-]+\.js|index\.html|style\.css|manifest\.webmanifest|icons\/[\w-]+\.png|data\/[\w-]+\.json)$/.test(file)){
-    res.writeHead(404).end();return;
-  }
-  try {
-    res.setHeader("Content-Type",({js:"text/javascript",html:"text/html",css:"text/css",png:"image/png"})[file.split(".").pop()]??"application/json");
-    if(file==="data/study-content.json" && polyContentJson) return res.end(polyContentJson);
-    let content=readFileSync(new URL(file,app));
-    if(file==="sw.js" && swBumped) content=content.toString("utf8").replace(/shell-r\d+/,"$&-next")+"\n// bumped\n";
-    res.end(content);
-  }catch{res.writeHead(404).end();}
-});
-server.listen(0,"127.0.0.1");
-await once(server,"listening");
-const chrome=spawn(process.env.CHROME??"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-  ["--headless","--disable-background-networking","--no-first-run","--user-data-dir="+profile,
-    "http://127.0.0.1:"+server.address().port+"/test"],{stdio:"ignore"});
-chrome.on("error",done.reject);
-const timeout=setTimeout(()=>done.reject(Error("Browser timeout")),30000);
-try {console.log("Chrome simulated speech to next question (end, stale pending) ms:", await done.promise); console.log("PASS Chrome upgrade, mastery filters, cross-tab refresh, review, reload, spelling, recovery, concurrency, restore, SW offline weak mode");}
-finally {
-  clearTimeout(timeout);server.close();server.closeAllConnections();
-  if(chrome.pid && chrome.exitCode===null){chrome.kill();await once(chrome,"exit");}
-  rmSync(profile,{recursive:true,force:true,maxRetries:3});
+// Entering or refreshing the review tab with a long list: nothing may blank, lose
+// its place, or act on data that another tab has already changed.
+async function exerciseReviewRefresh() {
+  const check=(v,label)=>{if(!v)throw Error(label)};
+  const frame=document.createElement("iframe");
+  frame.width=390; frame.height=700;
+  document.body.append(frame);
+  const $=q=>frame.contentDocument.querySelector(q), $$=q=>[...frame.contentDocument.querySelectorAll(q)];
+  const wait=async (fn,label)=>{
+    for(let i=0;i<300;i++){ if(await fn())return; await new Promise(r=>setTimeout(r,20)); }
+    throw Error("refresh: "+label+" "+["#review-quiz-error","#storage-recovery-status"].map(q=>$(q)?.textContent).join("/"));
+  };
+  const letters=i=>String.fromCharCode(97+Math.floor(i/26),97+i%26);
+  const bank={schemaVersion:1,units:[{id:"u",name:"Unit",textbook:"B"},{id:"v",name:"Other",textbook:"B"}],
+    words:Array.from({length:110},(_,i)=>({id:"w"+i,unitId:i<105?"u":"v",english:"word"+letters(i),partOfSpeech:"n.",
+      chineseMeanings:["義"+i],source:{material:"sample",page:null},verificationStatus:"unverified"})),
+    quizSettings:{wordSettings:{},excludedPairs:[]}};
+  const bankKey="gsat-vocabulary:bank:v1", studyKey="gsat-vocabulary:v1";
+  localStorage[bankKey]=JSON.stringify(bank);
+  localStorage["gsat:auto"]="false";
+  const {createLearningData}=await import("/learning-data.js");
+  const {reviewEngine,senseReviewEngine}=await import("/review.js");
+  // This window is the other tab: own engines, same storage.
+  const data=createLearningData(localStorage,navigator.locks);
+  const engine=reviewEngine(data,null), sense=senseReviewEngine(data,null);
+  const begin=Date.now()-3600000;
+  let n=0;
+  const miss=(i,j=(i+1)%110)=>{
+    const id="seed-"+n++;
+    const options=[i,j,(i+5)%110,(i+9)%110].map((k,at)=>({wordId:"w"+k,text:bank.words[k].english,isCorrect:!at}));
+    return engine.quiz({id,wordId:"w"+i,unitId:bank.words[i].unitId,skill:"zh-en",meaning:"義"+i,partOfSpeech:"n.",
+      english:bank.words[i].english,attempt:0,options},1,{sessionId:"s",mode:"基礎",now:begin+n*1000,upload:false},
+      {id:"q"+n,unitId:bank.words[i].unitId,totalQuestions:0,correctCount:0});
+  };
+  for(let i=0;i<100;i++) await miss(i);
+  await new Promise(resolve=>{frame.onload=resolve;frame.src="/";});
+  const win=frame.contentWindow;
+  await wait(()=>$(".unit-row") && !$("#home-review-action").hidden,"startup");
+  const rows=()=>[...$("#review-list").children];
+  const rowOf=i=>rows().find(r=>r.querySelector("h3").textContent===bank.words[i].english);
+  const idle=label=>wait(()=>!$("#review-screen").hidden && !$("#review-screen").hasAttribute("aria-busy"),label);
+  const enter=async label=>{ $("#review-tab").click(); await idle(label); };
+  const away=()=>{ $("#settings-tab").click(); check(!$("#settings-screen").hidden,"left review"); };
+  const focusId=()=>[frame.contentDocument.activeElement.closest("li.review-card")?.querySelector("h3").textContent,
+    frame.contentDocument.activeElement.className].join("|");
+
+  // The first visit already has home's data, so it never shows the loading text.
+  $("#review-tab").click();
+  check(rows().length===50 && $("#review-tracked-count").textContent==="100" && !$("#review-quiz-count").textContent.includes("正在整理"),"first visit paints at once");
+  await idle("first visit checked");
+  let removed=0;
+  new win.MutationObserver(list=>{for(const m of list) removed+=m.removedNodes.length;}).observe($("#review-list"),{childList:true});
+
+  // Same data: expanded pages, focus, scroll position and every node stay.
+  $("#review-more").click();
+  check(rows().length===100 && $("#review-more").hidden,"expanded to 100");
+  const kept=rows(), target=kept[90].querySelector(".review-sense-btn");
+  target.scrollIntoView({block:"center"}); target.focus({preventScroll:true});
+  kept[89].querySelector("details").open=true;
+  const y=win.scrollY;
+  check(y>2000,"scrolled deep into the list "+y);
+  // Past the two seconds during which repeated foreground events are ignored.
+  const clock=win.Date.now;
+  win.Date.now=()=>clock.call(win.Date)+3000;
+  win.dispatchEvent(new win.Event("focus"));
+  win.Date.now=clock;
+  check($("#review-screen").hasAttribute("aria-busy"),"foreground refresh started");
+  await idle("foreground refresh");
+  check(rows().length===100 && rows().every((r,i)=>r===kept[i]) && removed===0,"same data keeps every row "+removed);
+  check(frame.contentDocument.activeElement===target && win.scrollY===y,"same data keeps focus and scroll "+win.scrollY+"/"+y);
+  check(kept[89].querySelector("details").open,"same data keeps open details");
+  away(); await enter("same data again");
+  check(rows().length===100 && rows().every((r,i)=>r===kept[i]) && removed===0,"tab switch keeps expanded rows");
+
+  // Changed data: only the changed rows are replaced and the reader keeps the place.
+  target.scrollIntoView({block:"center"}); target.focus({preventScroll:true});
+  const top=target.getBoundingClientRect().top, name=focusId();
+  const changed=kept.findIndex(r=>r===rowOf(50));
+  await miss(50);
+  await wait(()=>rowOf(50)?.textContent.includes("錯 2 次"),"other tab's miss arrives");
+  await idle("changed data");
+  check(rows().length===100 && kept.filter(r=>!r.isConnected).length<=2,"only changed rows replaced "+kept.filter(r=>!r.isConnected).length);
+  check(focusId()===name && Math.abs(target.getBoundingClientRect().top-top)<=1,"changed data keeps focus and place "+changed+" "+(target.getBoundingClientRect().top-top));
+  // The focused row itself changes: focus goes to the same button of its new row.
+  const focused=bank.words.findIndex(w=>w.english===name.split("|")[0]);
+  await miss(focused);
+  await wait(()=>rowOf(focused)?.textContent.includes("錯 2 次"),"focused row changes");
+  await idle("focused row changed");
+  check(focusId()===name && !target.isConnected && rows().length===100,"focus follows the replaced row "+focusId());
+
+  // A decision made elsewhere leaves no localStorage trace. The old button must not undo it.
+  const decisions=async()=>(await sense.snapshot());
+  const senseId=(i)=>rowOf(i).querySelector(".review-sense-confirm").dataset.senseId;
+  const id=senseId(20), old=rowOf(20).querySelector(".review-sense-confirm");
+  await sense.confirm(id,true);
+  check(old.textContent==="標記已確認" && !$("#review-screen").hasAttribute("aria-busy"),"screen is idle and outdated");
+  old.click();
+  await wait(()=>!old.isConnected,"outdated confirm replaced");
+  await idle("outdated confirm checked");
+  await new Promise(r=>setTimeout(r,60));
+  check((await decisions()).states.get(id).familiar===true && rowOf(20).querySelector(".review-sense-confirm").textContent==="已確認","outdated confirm did not undo");
+  check(!$("#review-quiz-error").hidden && $("#review-quiz-error").textContent.includes("請確認後再操作一次"),"says why nothing happened");
+  rowOf(20).querySelector(".review-sense-confirm").focus();
+  rowOf(20).querySelector(".review-sense-confirm").click();
+  await wait(async()=>(await decisions()).states.get(id).familiar===false,"confirm works once current");
+  await idle("confirm redraw");
+  await wait(()=>rowOf(20).querySelector(".review-sense-confirm").textContent==="標記已確認","confirm shown");
+  check(focusId()===bank.words[20].english+"|text-btn review-sense-confirm","confirm keeps focus "+focusId());
+
+  // Compare button, clean screen, other tab changes the pair: the old pair must not open.
+  const compare=rowOf(30).querySelector(".review-contrast-btn");
+  check(compare.textContent.includes(bank.words[31].english),"compare pair shown");
+  await miss(30,40); await miss(30,40);
+  compare.click();
+  await wait(()=>rowOf(30).querySelector(".review-contrast-btn").textContent.includes(bank.words[40].english),"new pair shown");
+  await idle("pair refreshed"); await new Promise(r=>setTimeout(r,60));
+  check(!compare.isConnected && $("#study-screen").hidden,"outdated compare did not open");
+  // Tapped while an entry is still being checked: waits, then opens the unchanged pair.
+  away(); $("#review-tab").click();
+  check($("#review-screen").hasAttribute("aria-busy"),"entry is being checked");
+  rowOf(30).querySelector(".review-contrast-btn").click();
+  check($("#study-screen").hidden,"compare waits for the check");
+  await wait(()=>!$("#study-screen").hidden,"compare opens after the check");
+  $("#study-close").click(); await idle("back from study");
+  // Leaving while a tap waits must not open anything later.
+  rowOf(30).querySelector(".review-contrast-btn").click(); away();
+  await new Promise(r=>setTimeout(r,300));
+  check(!$("#settings-screen").hidden && $("#study-screen").hidden && $("#quiz-screen").hidden,"tap dropped after leaving");
+
+  // An unfinished review ended elsewhere: the old resume button must not start.
+  await enter("before session");
+  await sense.start(bank,{mode:"smart",limit:2});
+  $("#start-review-quiz").click();
+  await wait(()=>!$("#review-resume").hidden,"other tab's session shown");
+  await idle("session checked"); await new Promise(r=>setTimeout(r,60));
+  check($("#quiz-screen").hidden,"no second session");
+  await sense.abandon();
+  $("#review-resume").click();
+  await wait(()=>$("#review-resume-wrap").hidden,"ended session removed");
+  await idle("ended session checked"); await new Promise(r=>setTimeout(r,60));
+  check($("#quiz-screen").hidden,"ended session did not resume");
+
+  // A new day is checked again before acting.
+  const realNow=win.Date.now;
+  let reads=0;
+  const busy=new win.MutationObserver(()=>{reads++;});
+  busy.observe($("#review-screen"),{attributes:true,attributeFilter:["aria-busy"]});
+  win.Date.now=()=>realNow.call(win.Date)+3*86400000;
+  rowOf(20).querySelector(".review-sense-btn").click();
+  await wait(()=>reads>0,"new day is read again");
+  busy.disconnect();
+  win.Date.now=realNow;
+  await wait(()=>!$("#quiz-screen").hidden || !$("#review-quiz-error").hidden,"new day settled");
+  if(!$("#quiz-screen").hidden){ $("#leave-quiz").click(); await idle("left quiz"); }
+  if(!$("#review-resume-wrap").hidden){ $("#review-abandon").click(); await wait(()=>$("#review-resume-wrap").hidden,"session ended"); }
+  await idle("same day again");
+
+  // Bank edits and filters. A different filter starts at the first page.
+  const edited=structuredClone(bank);
+  edited.words[10].english="renamed"; edited.words[10].chineseMeanings=["新義"];
+  away(); localStorage[bankKey]=JSON.stringify(edited);
+  await enter("edited bank");
+  check($("#review-list").textContent.includes("renamed"),"edited word shown");
+  $('[data-history="all"]').click();
+  check(rows().length===50 && $("#review-tracked-count").textContent==="110","new filter starts at page one");
+  $("#review-more").click(); check(rows().length===100,"second page");
+  $('#review-units-list input[value="v"]').click();
+  check(rows().length===5 && $("#review-more").hidden,"unit filter applies at once");
+  away(); await enter("filters after return");
+  check(rows().length===5 && $('#review-units-list input[value="v"]').checked,"filters survive");
+
+  // Unreadable records: the error replaces the old list, and nothing is left to tap.
+  const study=localStorage[studyKey];
+  away(); localStorage[studyKey]="{broken";
+  $("#review-tab").click();
+  await wait(()=>!$("#storage-recovery").hidden,"recovery shown");
+  check(!rows().length && $("#review-content").hidden && $("#start-review-quiz").disabled && $("#review-resume-wrap").hidden,"old list removed on failure");
+  localStorage[studyKey]=study;
+  $("#settings-tab").click(); await enter("records readable again");
+  check(rows().length===5 && !$("#review-content").hidden,"list returns");
+  return "ok";
 }
+
+const app=new URL("../", import.meta.url);
+// Each scenario gets its own origin, profile and browser, so both can run at once.
+async function run(scenario) {
+  const profile=mkdtempSync(join(tmpdir(),"gsat-browser-"));
+  const done=Promise.withResolvers();
+  let offline=false, swBumped=false, polyContentJson=null;
+  const server=createServer((req,res)=>{
+    const url=new URL(req.url,"http://localhost");
+    if(url.pathname==="/test"){
+      res.setHeader("Content-Type","text/html; charset=utf-8");
+      return res.end('<body><script type="module">('+scenario.toString()+')().then(t=>fetch("/pass?ms="+t),e=>fetch("/error?m="+encodeURIComponent(e.stack)))</script>');
+    }
+    if(url.pathname==="/pass" || url.pathname==="/error"){
+      res.end(); return url.pathname==="/pass"?done.resolve(url.searchParams.get("ms")):done.reject(Error(url.searchParams.get("m")));
+    }
+    if(url.pathname==="/bump-sw"){swBumped=true;res.end();return;}
+    if(url.pathname==="/poly-content"){
+      const eng=url.searchParams.get("eng")||"alpha";
+      offline=false;
+      polyContentJson=JSON.stringify({
+        schemaVersion:1,
+        approved:[
+          {wordId:"w0",externalId:"ext-s0",senseId:null,pos:"n.",meaningZh:"義0",exampleIds:["ex0"],importance:null,source:"test"},
+          {wordId:"w0",externalId:"ext-s1",senseId:null,pos:"n.",meaningZh:"別義0",exampleIds:["ex1"],importance:null,source:"test"},
+        ],
+        entries:{w0:{examples:{
+          ex0:{sentence:`Write your ${eng} here.`,translation:"不應洩露的翻譯",senseId:"ext-s0",quizAllowed:true},
+          ex1:{sentence:`Read the ${eng} aloud.`,translation:"不應洩露的翻譯二",senseId:"ext-s1",quizAllowed:true},
+        }}},
+      });
+      res.end();return;
+    }
+    if(url.pathname==="/offline"){offline=true;res.end();return;}
+    if(offline){res.writeHead(503).end();return;}
+    const file=url.pathname==="/"?"index.html":url.pathname.slice(1);
+    if(!/^(?:[\w-]+\.js|index\.html|style\.css|manifest\.webmanifest|icons\/[\w-]+\.png|data\/[\w-]+\.json)$/.test(file)){
+      res.writeHead(404).end();return;
+    }
+    try {
+      res.setHeader("Content-Type",({js:"text/javascript",html:"text/html",css:"text/css",png:"image/png"})[file.split(".").pop()]??"application/json");
+      if(file==="data/study-content.json" && polyContentJson) return res.end(polyContentJson);
+      let content=readFileSync(new URL(file,app));
+      if(file==="sw.js" && swBumped) content=content.toString("utf8").replace(/shell-r\d+/,"$&-next")+"\n// bumped\n";
+      res.end(content);
+    }catch{res.writeHead(404).end();}
+  });
+  server.listen(0,"127.0.0.1");
+  await once(server,"listening");
+  const chrome=spawn(process.env.CHROME??"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    ["--headless","--disable-background-networking","--no-first-run","--user-data-dir="+profile,
+      "http://127.0.0.1:"+server.address().port+"/test"],{stdio:"ignore"});
+  chrome.on("error",done.reject);
+  const timeout=setTimeout(()=>done.reject(Error("Browser timeout")),30000);
+  try { return await done.promise; }
+  finally {
+    clearTimeout(timeout);server.close();server.closeAllConnections();
+    if(chrome.pid && chrome.exitCode===null){chrome.kill();await once(chrome,"exit");}
+    rmSync(profile,{recursive:true,force:true,maxRetries:3});
+  }
+}
+
+const [main, refresh]=await Promise.allSettled([run(exercise),run(exerciseReviewRefresh)]);
+if(main.status==="fulfilled") {
+  console.log("Chrome simulated speech to next question (end, stale pending) ms:", main.value);
+  console.log("PASS Chrome upgrade, mastery filters, cross-tab refresh, review, reload, spelling, recovery, concurrency, restore, SW offline weak mode");
+}
+if(refresh.status==="fulfilled") console.log("PASS Chrome review refresh: 100 rows in place, focus, scroll, other tab, stale buttons, new day, bank, filters, read failure");
+for(const result of [main,refresh]) if(result.status==="rejected") { console.error("FAIL",result.reason); process.exitCode=1; }

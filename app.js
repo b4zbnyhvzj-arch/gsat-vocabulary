@@ -16,6 +16,7 @@ import {isBaseOnlyVerb} from "./verb-lexicon.js";
 import {ADVANCED_QUESTION_TYPE, createAdvancedQuiz, createMixedQuiz, createQuiz, createSpellingQuiz, drawQuestions} from "./quiz.js";
 import {createSenseFactory} from "./adaptive-quiz.js";
 import {planOfficialImport} from "./official-bank.js";
+import {STORAGE_KEY} from "./storage.js";
 import {APP_VERSION, RESTORE_JOURNAL, RESTORE_REVISION, createLearningData, makeLearningBackup, parseLearningBackup} from "./learning-data.js";
 import {
   BANK_SCHEMA_VERSION, BANK_STORAGE_KEY, DuplicateWordError, createBankStorage, mergeBanks, parseBank, validateBank, quizReadyWords,
@@ -136,12 +137,12 @@ let bankReadSequence = 0;
 let bankSubmission;
 let reviewRead = 0;
 let reviewLoaded = false;
-let reviewDataDirty = true;
-let reviewCacheFresh = false;
-let needsSenseSync = false;
-let cachedReviewBundle = null;
-let reviewBundleVersion = 0;
-let renderedReviewVersion = 0;
+// Last full set of review data, from home or the review tab. It only fills the
+// screen right away. Nothing may act on it until renderReview has checked it.
+let reviewBundle = null;
+let reviewEpoch = 0; // grows whenever this tab changes learning data
+let senseSyncDue = false; // answers saved without a sense, not yet matched to one
+let reviewVerified = null; // change token of the data on screen, null while unchecked
 let learningData;
 let revision;
 let selectedUnitId = null;
@@ -593,6 +594,7 @@ function applyReviewReminder(report, saved, senseReport = null) {
   reminderRollover = setTimeout(() => {
     invalidateReviewReminder();
     if (!home.hidden) void refreshReviewReminder();
+    else if (!reviewScreen.hidden) void renderReview();
   }, Math.max(1, midnight - Date.now()));
   renderHomeReviewCard();
   updateUnitMasteryUI();
@@ -601,8 +603,8 @@ function applyReviewReminder(report, saved, senseReport = null) {
 
 function invalidateReviewReminder() {
   reminderDirty = true;
-  reviewDataDirty = true;
-  reviewCacheFresh = false;
+  reviewEpoch++;
+  reviewVerified = null;
   reminderSeq++;
   reminderInFlight = null;
 }
@@ -777,9 +779,14 @@ function refreshReviewReminder({ force = false } = {}) {
   const bank = activeBank;
   const task = (async () => {
     try {
-      if (needsSenseSync) {
-        await ensureSenseMigration(bank).catch(() => null);
-        if (seq !== reminderSeq || activeBank !== bank) return reminderState;
+      // Otherwise the newest mistakes are missing here and pop up in the review tab.
+      if (senseSyncDue) {
+        senseSyncDue = false;
+        await ensureSenseMigration(bank);
+        if (seq !== reminderSeq || activeBank !== bank) {
+          senseSyncDue = true;
+          return reminderState;
+        }
       }
       const [report, saved, senseReport] = await Promise.all([
         engine().query(bank),
@@ -787,10 +794,7 @@ function refreshReviewReminder({ force = false } = {}) {
         querySenseState(bank),
       ]);
       if (seq !== reminderSeq || activeBank !== bank) return reminderState;
-      if (senseReport?.enabled) {
-        cachedReviewBundle = { bank, report, saved, senseReport, version: ++reviewBundleVersion };
-        reviewCacheFresh = true;
-      }
+      if (!senseReport?.readError) reviewBundle = {bank, report, saved, senseReport, epoch: reviewEpoch};
       return applyReviewReminder(report, saved, senseReport);
     } catch (error) {
       if (seq === reminderSeq && activeBank === bank) {
@@ -1103,7 +1107,6 @@ async function ensureSenseMigration(bank = activeBank, { forceEnable = false } =
       return null;
     } finally {
       if (senseMigrationInFlight === task) senseMigrationInFlight = null;
-      if (bank === activeBank) needsSenseSync = false;
       if (bank === activeBank && (!senseCatalogCache.loaded || migrated)) void refreshSenseCatalogUI(bank);
     }
   })();
@@ -1946,7 +1949,7 @@ async function answerQuestion(currentRound, index, position) {
   flushEvents();
   if (event && Array.isArray(currentRound.events)) currentRound.events.push(event);
   if (!currentRound.isReview || !event.isCorrect) void refreshStudyCache();
-  if (!currentRound.senseMode) needsSenseSync = true;
+  if (!currentRound.senseMode) senseSyncDue = true;
   invalidateReviewReminder();
   if (round !== currentRound) return;
   const {isCorrect, correct: correctPosition} = event;
@@ -2480,23 +2483,26 @@ function createReviewRow(record) {
       confirmBtn.className = "text-btn review-sense-confirm";
       confirmBtn.setAttribute("aria-pressed", String(Boolean(sItem.state.familiar)));
       confirmBtn.textContent = sItem.state.familiar ? "已確認" : "標記已確認";
+      confirmBtn.dataset.senseId = sItem.sense.senseId;
+      // Stays enabled while saving, so it keeps the keyboard focus.
       confirmBtn.addEventListener("click", async () => {
-        if ((reviewDataDirty && !reviewCacheFresh) || !reviewReport) return;
-        const latestFamiliar = Boolean(reviewReport.senseStates?.get(sItem.sense.senseId)?.familiar ?? sItem.state.familiar);
-        confirmBtn.disabled = true;
+        if (confirmBtn.getAttribute("aria-busy")) return;
+        confirmBtn.setAttribute("aria-busy", "true");
         try {
-          await senseEngine().confirm(sItem.sense.senseId, !latestFamiliar);
+          await senseEngine().confirm(sItem.sense.senseId, !sItem.state.familiar);
           invalidateReviewReminder();
           await renderReview();
         } catch (error) {
           reviewFailure(error);
-          confirmBtn.disabled = false;
+        } finally {
+          confirmBtn.removeAttribute("aria-busy");
         }
       });
 
       const practiceBtn = document.createElement("button");
       practiceBtn.type = "button";
       practiceBtn.className = "review-sense-btn";
+      practiceBtn.dataset.senseId = sItem.sense.senseId;
       practiceBtn.textContent = "練此義";
       practiceBtn.disabled = !sItem.available?.length;
       practiceBtn.addEventListener("click", () => void startSenseSingleReview(sItem.sense.senseId, word.english));
@@ -2513,6 +2519,7 @@ function createReviewRow(record) {
     const compare = document.createElement("button");
     compare.type = "button";
     compare.className = "review-contrast-btn";
+    compare.dataset.pair = pair.from + ":" + pair.to;
     compare.textContent = `誤選 ${wordsById.get(pair.to).english} × ${pair.count} · 對照學習`;
     compare.addEventListener("click", () => studyMistakes(contrast(pair, activeBank.words), "混淆對照"));
     main.append(compare);
@@ -2605,6 +2612,56 @@ function syncReviewUnitsUI() {
   if (reviewUnitsClear) reviewUnitsClear.disabled = count === 0;
 }
 
+// Reuse every row whose content is unchanged, so its focus, open details and place
+// survive a refresh. Rows are compared as built, before the user touched them, so
+// everything a row's buttons act on has to be in its markup.
+const rowMarkup = new WeakMap(), rowKeys = new WeakMap();
+function patchRows(container, entries) {
+  const old = new Map([...container.children].filter(node => rowKeys.has(node)).map(node => [rowKeys.get(node), node]));
+  const rows = entries.map(([key, node]) => {
+    const markup = node.outerHTML, before = old.get(key);
+    if (before && rowMarkup.get(before) === markup) return before;
+    rowMarkup.set(node, markup);
+    rowKeys.set(node, key);
+    if (before?.querySelector("details")?.open) node.querySelector("details").open = true;
+    return node;
+  });
+  const keep = new Set(rows);
+  for (const node of [...container.children]) if (!keep.has(node)) node.remove();
+  let next = container.firstElementChild;
+  for (const node of rows) {
+    if (node === next) next = next.nextElementSibling;
+    else container.insertBefore(node, next);
+  }
+}
+
+const reviewRows = () => [...reviewScreen.querySelectorAll("#review-list > *, #review-confusions-list > *")];
+
+// Refresh in place: the same control keeps the focus and the rows on screen stay
+// where they are, even when rows above them were added or replaced.
+function keepReviewPlace(update) {
+  const active = document.activeElement;
+  const row = reviewRows().find(node => node.contains(active));
+  const list = row?.parentElement, index = row && [...list.children].indexOf(row);
+  const key = row && rowKeys.get(row);
+  const visible = window.scrollY <= 0 ? [] : reviewRows()
+    .map(node => ({node, key: rowKeys.get(node), list: node.parentElement, box: node.getBoundingClientRect()}))
+    .filter(({box}) => box.height && box.bottom > 0 && box.top < window.innerHeight);
+  update();
+  const byKey = (parent, wanted) => [...parent.children].find(node => rowKeys.get(node) === wanted);
+  // A row can move to another rank. The smallest shift is the one that kept its place.
+  const shifts = visible.map(({key: k, list: parent, box}) => byKey(parent, k)?.getBoundingClientRect().top - box.top)
+    .filter(Number.isFinite).sort((a, b) => Math.abs(a) - Math.abs(b));
+  if (shifts[0]) window.scrollBy({top: shifts[0], behavior: "instant"});
+  if (!row || document.activeElement === active) return;
+  const same = byKey(list, key);
+  const twin = same && [...same.querySelectorAll("button, summary")].find(el => el.tagName === active.tagName &&
+    el.classList[0] === active.classList[0] && el.dataset.senseId === active.dataset.senseId && !el.disabled);
+  const near = same ?? list.children[Math.min(index, list.children.length - 1)];
+  (twin ?? near?.querySelector("summary, button:not(:disabled)") ?? document.querySelector("#review-title"))
+    .focus({preventScroll: true});
+}
+
 function renderReviewUnitsPicker() {
   if (!reviewUnitsList || !activeBank) return;
   const mistakeCounts = new Map();
@@ -2614,13 +2671,10 @@ function renderReviewUnitsPicker() {
   const rows = activeBank.units.map(unit => {
     const label = document.createElement("label");
     label.className = "review-unit-option";
-    const checked = selectedReviewUnits.has(unit.id);
-    label.classList.toggle("is-checked", checked);
 
     const input = document.createElement("input");
     input.type = "checkbox";
     input.value = unit.id;
-    input.checked = checked;
     input.addEventListener("change", () => {
       if (input.checked) selectedReviewUnits.add(unit.id);
       else selectedReviewUnits.delete(unit.id);
@@ -2642,7 +2696,7 @@ function renderReviewUnitsPicker() {
       badge.textContent = `${numberFormat.format(missCount)} 錯題`;
       label.append(badge);
     }
-    return label;
+    return [unit.id, label];
   });
   if (!rows.length) {
     const empty = document.createElement("p");
@@ -2650,7 +2704,11 @@ function renderReviewUnitsPicker() {
     empty.textContent = "目前尚無單元。";
     reviewUnitsList.replaceChildren(empty);
   } else {
-    reviewUnitsList.replaceChildren(...rows);
+    patchRows(reviewUnitsList, rows);
+    for (const input of reviewUnitsList.querySelectorAll("input")) {
+      input.checked = selectedReviewUnits.has(input.value);
+      input.closest(".review-unit-option").classList.toggle("is-checked", input.checked);
+    }
   }
   syncReviewUnitsUI();
 }
@@ -2813,6 +2871,8 @@ function updateReviewPractice() {
       reviewStart.disabled = true;
       reviewQuizCount.textContent = "";
       renderReviewList([]);
+      control("metrics").hidden = control("confusions-section").hidden = reviewQuizNote.hidden = true;
+      control("tracked-count").textContent = control("progress").textContent = "";
       const legacySection = document.querySelector("#review-legacy-section");
       if (legacySection) legacySection.hidden = true;
       reviewFailure(new Error("暫時無法讀取詞義學習紀錄，請重新整理或稍後再試：" + (senseRep.readError.message ?? senseRep.readError)));
@@ -2833,7 +2893,7 @@ function updateReviewPractice() {
       ? filterReview(reviewReport, {...listOptions, category: ""}).stats
       : filtered.stats;
     renderReviewMetrics(metricStats);
-    renderReviewList(displayItems);
+    renderReviewList(displayItems, JSON.stringify(listOptions));
     renderReviewConfusions(new Set(displayItems.map(item => item.wordId)));
     const legacySection = document.querySelector("#review-legacy-section");
     const legacyDesc = document.querySelector("#review-legacy-desc");
@@ -2930,169 +2990,196 @@ function renderReviewConfusions(scope) {
     btn.className = "review-mark-btn";
     btn.textContent = "對照";
     btn.setAttribute("aria-label", `對照學習 ${fromWord.english} 與 ${toWord.english}`);
+    btn.dataset.pair = pair.from + ":" + pair.to;
     btn.addEventListener("click", () => studyMistakes(contrast(pair, activeBank.words), "混淆對照"));
 
     li.append(info, btn);
-    return li;
+    return [btn.dataset.pair, li];
   });
 
-  list.replaceChildren(...rows);
+  patchRows(list, rows);
   section.hidden = false;
 }
 
-function renderReviewList(records) {
-  reviewList.replaceChildren();
+const REVIEW_PAGE = 50;
+let reviewListKey = null, reviewShown = REVIEW_PAGE;
+// Expanded pages stay open until a different filter asks for a different list.
+function renderReviewList(records, key = null) {
+  if (key !== reviewListKey) reviewShown = REVIEW_PAGE;
+  reviewListKey = key;
   reviewEmpty.hidden = !!records.length;
   reviewEmpty.textContent = "目前沒有符合條件的單字。";
   const more = control("more");
-  let offset = 0;
-  function appendPage() {
-    const page = records.slice(offset, offset + 50);
-    reviewList.append(...page.map(createReviewRow));
-    offset += page.length;
-    const remaining = records.length - offset;
+  const showRows = () => {
+    patchRows(reviewList, records.slice(0, reviewShown).map(record => [record.wordId, createReviewRow(record)]));
+    const remaining = records.length - reviewShown;
     more.hidden = remaining <= 0;
-    if (remaining > 0) {
-      more.textContent = `顯示更多單字（剩餘 ${numberFormat.format(remaining)} 個）`;
-    }
-  }
-  more.onclick = appendPage;
-  appendPage();
+    if (remaining > 0) more.textContent = `顯示更多單字（剩餘 ${numberFormat.format(remaining)} 個）`;
+  };
+  more.onclick = () => {
+    reviewShown += REVIEW_PAGE;
+    showRows();
+  };
+  showRows();
 }
 
-function setReviewPendingControls(disabled) {
-  if (!disabled) return;
-  reviewStart.disabled = true;
-  if (resumeButton) resumeButton.disabled = true;
-  if (abandonButton) abandonButton.disabled = true;
-  for (const btn of reviewScreen.querySelectorAll(".review-sense-confirm, .review-sense-btn, .review-mark-btn")) {
-    btn.disabled = true;
-  }
-}
-
-function applyReviewBundle(report, saved, senseReport, version = 0) {
-  applyReviewReminder(report, saved, senseReport);
-  syncReviewModeUI();
-  updateStorageWarning();
+function showReviewBundle(bundle) {
+  const {report, saved, senseReport} = bundle;
   const topPair = new Map();
   for (const pair of report.pairs) {
     if (!topPair.has(pair.from) && wordsById.has(pair.to)) topPair.set(pair.from, pair);
   }
-  const senseCards = new Map((senseReport?.cards ?? []).map(c => [c.wordId, c]));
   reviewReport = {
     ...report,
+    bundle,
     topPair,
+    sessionId: saved?.id ?? null,
+    incompatible: saved?.status === "incompatible",
     senseReport,
-    senseCards,
+    senseCards: new Map((senseReport?.cards ?? []).map(c => [c.wordId, c])),
     senseCatalogByWord: senseReport?.catalogByWord ?? senseCatalogCache.catalogByWord,
     senseStates: senseReport?.states ?? senseCatalogCache.states,
     senseLegacy: senseReport?.legacy ?? [],
   };
-  if (saved?.status === "incompatible") {
-    resumeButton.hidden = true;
-    if (resumeWrap) resumeWrap.hidden = false;
-    if (abandonButton) abandonButton.disabled = false;
-    reviewReport.incompatible = true;
-  } else if (saved?.status === "active") {
+  const active = saved?.status === "active";
+  if (active) {
     const modeName = REVIEW_MODES[saved.mode]?.label ?? "錯題智慧複習";
     const meta = document.querySelector("#review-resume-meta");
     if (meta) meta.textContent = `${modeName} · 第 ${saved.index + 1} / ${saved.questions.length} 題`;
-    resumeButton.hidden = false;
-    resumeButton.disabled = false;
-    if (resumeWrap) resumeWrap.hidden = false;
-    if (abandonButton) abandonButton.disabled = false;
-  } else {
-    resumeButton.hidden = true;
-    if (resumeWrap) resumeWrap.hidden = true;
   }
+  resumeButton.hidden = !active;
+  if (resumeWrap) resumeWrap.hidden = !active && !reviewReport.incompatible;
   reviewLoaded = true;
   reviewContent.hidden = false;
-  if (version) renderedReviewVersion = version;
   updateReviewPractice();
 }
 
+// Leave nothing of the old data to read or tap.
+function clearReview() {
+  reviewReport = reviewBundle = reviewVerified = null;
+  reviewList.replaceChildren();
+  control("metrics").hidden = control("more").hidden = reviewEmpty.hidden = true;
+  control("confusions-section").hidden = reviewQuizError.hidden = reviewQuizNote.hidden = true;
+  const legacySection = document.querySelector("#review-legacy-section");
+  if (legacySection) legacySection.hidden = true;
+  control("tracked-count").textContent = control("progress").textContent = reviewQuizCount.textContent = "";
+  resumeButton.hidden = true;
+  if (resumeWrap) resumeWrap.hidden = true;
+  reviewStart.disabled = true;
+}
+
+// Always reads everything again. What is already on screen stays until the new
+// data is ready, then only the parts that differ are replaced.
 async function renderReview() {
   const sequence = ++reviewRead;
-  // Instant paint from warm cache or immediately apply current filter/unit without blanking
-  if (reviewCacheFresh && cachedReviewBundle?.bank === activeBank && cachedReviewBundle.senseReport?.enabled &&
-      (!reviewLoaded || !reviewReport || renderedReviewVersion !== cachedReviewBundle.version)) {
-    applyReviewBundle(cachedReviewBundle.report, cachedReviewBundle.saved, cachedReviewBundle.senseReport, cachedReviewBundle.version);
-  } else if (reviewLoaded && reviewReport) {
-    syncReviewModeUI();
+  const left = () => sequence !== reviewRead || reviewScreen.hidden;
+  reviewVerified = null;
+  reviewScreen.setAttribute("aria-busy", "true");
+  if (reviewBundle?.bank === activeBank && reviewBundle !== reviewReport?.bundle) {
+    keepReviewPlace(() => showReviewBundle(reviewBundle));
+  } else if (reviewReport) {
     updateReviewPractice();
-  }
-
-  // Only show initial loading placeholders when nothing has ever been rendered yet
-  const hasExistingUI = reviewLoaded && Boolean(reviewReport);
-  if (!hasExistingUI) {
-    reviewReport = null;
-    renderedReviewVersion = 0;
-    reviewList.replaceChildren();
-    control("metrics").hidden = control("more").hidden = reviewEmpty.hidden = true;
-    control("confusions-section").hidden = reviewQuizError.hidden = reviewQuizNote.hidden = true;
-    control("tracked-count").textContent = "…";
-    control("progress").textContent = "";
-    reviewQuizCount.textContent = "正在整理學習紀錄…";
-    resumeButton.hidden = true;
-    if (resumeWrap) resumeWrap.hidden = true;
-    reviewStart.disabled = true;
-    syncReviewModeUI();
-    if (studyCache.mistakes.length) reviewContent.hidden = false;
   } else {
-    reviewQuizError.hidden = true;
-    if (reviewDataDirty && !reviewCacheFresh) setReviewPendingControls(true);
+    clearReview();
+    control("tracked-count").textContent = "…";
+    reviewQuizCount.textContent = "正在整理學習紀錄…";
+    syncReviewModeUI();
+    if (reviewLoaded || studyCache.mistakes.length) reviewContent.hidden = false;
   }
-
-  // Always revalidate in background and replace in place (never skip via partial signature)
-  let snapshot;
   try {
-    snapshot = await readMistakes();
+    // Another tab may write between these reads. Start over instead of mixing them.
+    for (let attempt = 1; ; attempt++) {
+      let snapshot;
+      try {
+        snapshot = await readMistakes();
+      } catch (error) {
+        if (left()) return;
+        clearReview();
+        reviewLoaded = false;
+        reviewContent.hidden = true;
+        showRecovery(error.message);
+        return;
+      }
+      if (left()) return;
+      if (JSON.stringify(activeBank) !== JSON.stringify(snapshot.bank)) applyBank(snapshot.bank);
+      const bank = activeBank;
+      await ensureSenseMigration(bank);
+      const epoch = reviewEpoch;
+      const token = await reviewToken();
+      const [report, saved, senseReport] = await Promise.all([
+        engine().query(bank),
+        resolveActiveSession(),
+        querySenseState(bank),
+      ]);
+      const settled = token && sameToken(token, await reviewToken()) && snapshot.token.every((value, i) => value === token[i]);
+      if (left()) return;
+      const current = settled && bank === activeBank && epoch === reviewEpoch;
+      if (!current && token && attempt < 3) continue;
+      const bundle = {bank, report, saved, senseReport, epoch};
+      reviewBundle = senseReport?.readError ? null : bundle;
+      applyReviewReminder(report, saved, senseReport);
+      keepReviewPlace(() => {
+        renderReviewUnitsPicker();
+        updateStorageWarning();
+        showReviewBundle(bundle);
+      });
+      if (current) reviewVerified = token;
+      return;
+    }
   } catch (error) {
-    if (sequence === reviewRead && !reviewScreen.hidden) showRecovery(error.message);
+    if (left()) return;
+    clearReview();
+    reviewLoaded = true;
+    reviewContent.hidden = false;
+    reviewFailure(error);
+  } finally {
+    if (sequence === reviewRead) reviewScreen.removeAttribute("aria-busy");
+  }
+}
+
+// The day is part of it, because due words change at midnight. Null when the
+// records cannot be read, and null never counts as checked.
+const reviewToken = () => learning().changeToken()
+  .then(values => [...values, String(schoolDay(Date.now()))], () => null);
+const sameToken = (a, b) => Boolean(a && b) && a.length === b.length && a.every((value, i) => value === b[i]);
+
+// Every button that acts on review data waits here until the screen is known to
+// match the stored data, including changes made by another tab since it was drawn.
+const REVIEW_ACTIONS = "#start-review-quiz, #review-resume, #review-abandon, #review-legacy-start, " +
+  ".review-sense-confirm, .review-sense-btn, .review-contrast-btn, .review-mark-btn";
+let reviewClick = 0, reviewClickChecked = false;
+reviewScreen.addEventListener("click", event => {
+  const button = event.target.closest?.(REVIEW_ACTIONS);
+  if (!button || reviewClickChecked) return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  if (!round && !openingReview) void clickWithFreshReview(button);
+}, true);
+
+async function clickWithFreshReview(button) {
+  const click = ++reviewClick, sessionId = reviewReport?.sessionId;
+  const verified = reviewVerified;
+  const token = verified && await reviewToken();
+  if (click !== reviewClick || reviewScreen.hidden) return;
+  if (verified !== reviewVerified || !sameToken(token, verified)) await renderReview();
+  if (click !== reviewClick || reviewScreen.hidden || round || openingReview || !reviewReport) return;
+  // A replaced row or another session is not what was tapped.
+  const sameSession = button !== resumeButton && button !== abandonButton || reviewReport.sessionId === sessionId;
+  if (!reviewVerified || !button.isConnected || button.disabled || !button.getClientRects().length || !sameSession) {
+    if (reviewQuizError.hidden) reviewFailure(Error("學習資料剛才有更新，請確認後再操作一次。"));
     return;
   }
-  if (sequence !== reviewRead || reviewScreen.hidden) return;
-  if (JSON.stringify(activeBank) !== JSON.stringify(snapshot.bank)) applyBank(snapshot.bank);
-  renderReviewUnitsPicker();
-  updateStorageWarning();
-  reviewLoaded = true;
-  reviewContent.hidden = false;
-  const bank = activeBank;
-  try {
-    await ensureSenseMigration(bank);
-    const [report, saved, senseReport] = await Promise.all([
-      engine().query(bank),
-      resolveActiveSession(),
-      querySenseState(bank),
-    ]);
-    if (sequence !== reviewRead || reviewScreen.hidden || activeBank !== bank) return;
-    const version = ++reviewBundleVersion;
-    cachedReviewBundle = { bank, report, saved, senseReport, version };
-    reviewCacheFresh = true;
-    reviewDataDirty = false;
-    applyReviewBundle(report, saved, senseReport, version);
-  } catch (error) {
-    if (sequence !== reviewRead || reviewScreen.hidden) return;
-    reviewReport = null;
-    cachedReviewBundle = null;
-    reviewCacheFresh = false;
-    renderedReviewVersion = 0;
-    reviewDataDirty = true;
-    reviewList.replaceChildren();
-    control("metrics").hidden = control("more").hidden = reviewEmpty.hidden = true;
-    control("confusions-section").hidden = true;
-    resumeButton.hidden = true;
-    if (resumeWrap) resumeWrap.hidden = true;
-    reviewStart.disabled = true;
-    reviewQuizCount.textContent = "";
-    reviewFailure(error);
-  }
+  reviewClickChecked = true;
+  try { button.click(); } finally { reviewClickChecked = false; }
 }
 
 function showReview() {
   if (!confirmLeaveRound() || !confirmLeaveEditor()) return;
   showScreen(reviewScreen);
+  const changed = reviewBundle?.epoch !== reviewEpoch;
   const practice = renderReview();
+  // Known to be outdated, so do not offer a count that is about to change.
+  if (changed) reviewStart.disabled = true;
   window.scrollTo(0, 0);
   document.querySelector("#review-title").focus({ preventScroll: true });
   return practice;
@@ -4343,6 +4430,7 @@ restoreApply.addEventListener("click", async () => {
 
 let checkingRevision = false;
 window.addEventListener("storage", async event => {
+  if ((event.key === BANK_STORAGE_KEY || event.key === STORAGE_KEY) && !reviewScreen.hidden && !openingReview) void renderReview();
   if (event.key !== RESTORE_REVISION && event.key !== RESTORE_JOURNAL) return;
   if (checkingRevision || !activeBank) return;
   checkingRevision = true;
@@ -4351,12 +4439,8 @@ window.addEventListener("storage", async event => {
     requireRevision(latest.revision);
   } catch (error) {
     reviewRead++;
+    clearReview();
     reviewLoaded = false;
-    reviewReport = null;
-    cachedReviewBundle = null;
-    reviewCacheFresh = false;
-    renderedReviewVersion = 0;
-    reviewDataDirty = true;
     reviewContent.hidden = true;
     showRecovery(error.message);
   } finally {
@@ -4864,10 +4948,7 @@ function onAppForeground() {
   if (now - lastForegroundCheck < 2000) return;
   lastForegroundCheck = now;
   void checkSwUpdateInBackground();
-  if (!reviewScreen.hidden && !openingReview) {
-    invalidateReviewReminder();
-    return void renderReview();
-  }
+  if (!reviewScreen.hidden && !openingReview) return void renderReview();
   invalidateReviewReminder();
   void refreshReviewReminder({ force: true });
 }
