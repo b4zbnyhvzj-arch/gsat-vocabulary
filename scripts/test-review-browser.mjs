@@ -1174,6 +1174,21 @@ async function exercise() {
     const sent=[];
     for(let rows;(rows=await heldEvents()).length;){sent.push(...rows.map(r=>r.id));await markSent(rows);}
     check(sent.length===61 && new Set(sent).size===61 && await heldCount()===0,"later upload is complete and unique");
+    // Long answers: each batch is cut to the request limit, and only what was cut is marked.
+    const answer="長".repeat(16000), long=await openV1();
+    await new Promise((resolve,reject)=>{
+      const tx=long.transaction("events","readwrite");
+      for(let i=0;i<50;i++) tx.objectStore("events").add({id:"1long"+i,pending:2,
+        row:["c"+i.toString(16).padStart(31,"0"),...legacy.slice(1,7),JSON.stringify([answer,"b","c","d"]),null,"不確定",1,answer,false,false,"w0"]});
+      tx.oncomplete=resolve;tx.onabort=reject;
+    });
+    long.close();
+    const first=await heldEvents(), size=JSON.stringify({key:"a".repeat(64),op:"append",events:first.map(r=>r.row)}).length;
+    check(first.length>0 && first.length<50 && size<=1500000,"long backfill batch is over the request limit: "+first.length+" rows, "+size);
+    await markSent(first);
+    check(await heldCount()===50-first.length,"rows left out of the batch are still waiting");
+    const second=await heldEvents(); await markSent(second);
+    check(first.length+second.length===50 && await heldCount()===0,"the rest of the long backfill follows");
   }
   {
     // 不確定 sits apart from the four options, never moves them, and ends as a miss.

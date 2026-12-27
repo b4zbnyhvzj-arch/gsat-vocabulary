@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {UNSURE, UNSURE_TEXT, recordAnswer, readEvent, exportRow, acceptedByService, acceptedWithBlanks} from "../learning-record.js";
+import {UNSURE, UNSURE_TEXT, recordAnswer, readEvent, exportRow, acceptedByService, acceptedWithBlanks, requestBatch} from "../learning-record.js";
 import {masteryIndex, mastery, DAY} from "../mastery.js";
 import {schedule} from "../review-scheduler.js";
 import {confusions} from "../confusion.js";
@@ -93,4 +93,31 @@ test("a review asks an unsure question again and refuses a second answer to the 
   assert.throws(() => nextSession(next, e), /作答進度已變更/);
   // Reloading a saved session restores the same record.
   assert.deepEqual(JSON.parse(JSON.stringify(next)).answers[0], e);
+});
+
+test("a backfill batch stays within the service's request limit and skips a row that never fits", () => {
+  const LIMIT = 1500000, body = batch => JSON.stringify({key:"a".repeat(64), op:"append", events:batch.map(x => x.row)}).length;
+  const item = (i, answer) => ({id:i, row:[i.toString(16).padStart(32,"0"),"2026-12-26T01:02:03.000Z",900,"基礎","u","w","題",
+    JSON.stringify(["a","b",answer,"d"]),null,UNSURE_TEXT,3,answer,false,false,"w"]});
+  const long = Array.from({length:60}, (_, i) => item(i, "長".repeat(16000)));
+  assert.ok(long.every(x => acceptedWithBlanks(x.row)) && body(long.slice(0,50)) > LIMIT);
+  let rest = long; const sent = [];
+  while (rest.length) {
+    const batch = requestBatch(rest);
+    assert.ok(batch.length && batch.length <= 50 && body(batch) <= LIMIT);
+    assert.deepEqual(batch, rest.slice(0, batch.length));
+    if (batch.length < rest.length && batch.length < 50) assert.ok(body(rest.slice(0, batch.length + 1)) > LIMIT);
+    sent.push(...batch); rest = rest.slice(batch.length);
+  }
+  assert.deepEqual(sent, long);
+  // The limit itself is allowed, one character less is not.
+  const three = [item(1,"c"), item(2,'c"\n'), item(3,"c")];
+  assert.equal(requestBatch(three, body(three)).length, 3);
+  assert.equal(requestBatch(three, body(three) - 1).length, 2);
+  // A row that cannot go even alone is passed over wherever it stands.
+  const limit = body(three), huge = item(9, "x".repeat(2000));
+  assert.deepEqual(requestBatch([huge, ...three], limit), three);
+  assert.deepEqual(requestBatch([three[0], huge, three[1]], limit), three.slice(0,2));
+  assert.deepEqual(requestBatch([huge], limit), []);
+  assert.equal(requestBatch(Array.from({length:60}, (_, i) => item(i,"c"))).length, 50);
 });

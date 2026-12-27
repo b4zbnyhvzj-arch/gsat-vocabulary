@@ -73,6 +73,23 @@ export function recordAnswer(question, response, {sessionId, mode, hinted = fals
     prompt: question.prompt ?? meaning, choices: spelling ? [] : options.map(o => o.text)};
 }
 
+// The service refuses more than 50 rows or 1,500,000 characters, counting the
+// whole request. Take what fits from the front. A row too long to go even alone is
+// passed over, so it cannot hold up the rows behind it.
+const EMPTY_REQUEST = JSON.stringify({key:"0".repeat(64), op:"append", events:[]}).length;
+export function requestBatch(items, limit = 1500000) {
+  const batch = [];
+  let size = EMPTY_REQUEST;
+  for (const item of items) {
+    const length = JSON.stringify(item.row).length;
+    if (EMPTY_REQUEST + length > limit) continue;
+    size += length + (batch.length ? 1 : 0);
+    if (size > limit) break;
+    if (batch.push(item) === 50) break;
+  }
+  return batch;
+}
+
 // Preserve the existing 15-column export. Never infer an option ID from text.
 // Every version of the sync service accepts answers with both option numbers.
 export const acceptedByService = row => row[8] !== null && row[10] !== null;

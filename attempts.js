@@ -1,6 +1,6 @@
 // Keep DB v1 for rollback. Existing string keys are attempts. Array keys hold
 // local metadata only and never enter the pending index or attempt export.
-import {readEvent, exportRow, skillKey, senseSkillKey, acceptedByService, acceptedWithBlanks} from "./learning-record.js";
+import {readEvent, exportRow, skillKey, senseSkillKey, acceptedByService, acceptedWithBlanks, requestBatch} from "./learning-record.js";
 
 let database;
 function open() {
@@ -39,8 +39,8 @@ export async function pending() {
   return rows.filter(r=>acceptedByService(r.row)).slice(0,50);
 }
 // Only call the result sendable after the service has said it accepts them.
-export const heldEvents = async () =>
-  (await transaction(s=>s.index("pending").getAll(HELD),"readonly")).filter(r=>acceptedWithBlanks(r.row)).slice(0,50);
+export const heldEvents = async () => requestBatch(
+  (await transaction(s=>s.index("pending").getAll(HELD),"readonly")).filter(r=>acceptedWithBlanks(r.row)));
 export const markSent=events=>transaction(s=>{for (const e of events) s.put({...e,pending:0});});
 export const historyRows=()=>transaction(s=>s.getAll(IDBKeyRange.upperBound([],true)),"readonly");
 export const pendingCount=()=>transaction(s=>s.index("pending").count(READY),"readonly");
