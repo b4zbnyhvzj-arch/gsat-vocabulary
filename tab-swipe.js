@@ -3,10 +3,18 @@ export const TAB_SWIPE_IGNORE =
 
 export const TAB_SWIPE_DEFAULTS = Object.freeze({
   edgeGuardPx: 28,
+  lockDistancePx: 8,
+  lockRatio: 1.25,
   minDistancePx: 56,
+  commitFraction: 0.28,
+  velocityThreshold: 0.35,
+  minFlickDistancePx: 28,
   maxDurationMs: 700,
   minRatio: 1.5,
-  verticalCancelPx: 20,
+  verticalCancelPx: 14,
+  settleMinMs: 180,
+  settleMaxMs: 300,
+  settleEasing: "cubic-bezier(0.22, 1, 0.36, 1)",
 });
 
 export function isEdgeTouch(clientX, viewportWidth, edgeGuardPx = TAB_SWIPE_DEFAULTS.edgeGuardPx) {
@@ -30,6 +38,40 @@ export function hasHorizontalScrollAncestor(target, boundary, getStyle = globalT
   return false;
 }
 
+export function rubberBandOffset(dx, viewportWidth) {
+  if (!Number.isFinite(dx) || dx === 0) return 0;
+  const w = Math.max(1, Number.isFinite(viewportWidth) && viewportWidth > 0 ? viewportWidth : 390);
+  const abs = Math.abs(dx);
+  const maxPull = Math.min(w * 0.28, 96);
+  const damped = (abs * 0.55 * maxPull) / (abs * 0.55 + maxPull);
+  return Math.sign(dx) * damped;
+}
+
+export function shouldCommitSwipe({
+  offset,
+  velocityPxPerMs = 0,
+  viewportWidth = 390,
+  hasNeighbor = true,
+  options = TAB_SWIPE_DEFAULTS,
+}) {
+  if (!hasNeighbor || !Number.isFinite(offset) || offset === 0) return false;
+  const cfg = { ...TAB_SWIPE_DEFAULTS, ...options };
+  const w = Math.max(1, Number.isFinite(viewportWidth) && viewportWidth > 0 ? viewportWidth : 390);
+  const vx = Number.isFinite(velocityPxPerMs) ? velocityPxPerMs : 0;
+  if (vx !== 0 && Math.sign(vx) !== Math.sign(offset) && Math.abs(vx) >= 0.25) return false;
+  const distThreshold = Math.max(cfg.minDistancePx, w * cfg.commitFraction);
+  const fastFlick = Math.abs(vx) >= cfg.velocityThreshold && Math.abs(offset) >= cfg.minFlickDistancePx;
+  return Math.abs(offset) >= distThreshold || fastFlick;
+}
+
+export function computeSettleDuration(remainingPx, velocityPxPerMs = 0, options = TAB_SWIPE_DEFAULTS) {
+  const cfg = { ...TAB_SWIPE_DEFAULTS, ...options };
+  const dist = Math.max(0, Math.abs(remainingPx || 0));
+  const speed = Math.max(0.6, Math.abs(velocityPxPerMs || 0));
+  const raw = dist / speed;
+  return Math.round(Math.max(cfg.settleMinMs, Math.min(cfg.settleMaxMs, raw)));
+}
+
 export function resolveTabSwipe({ dx, dy, elapsedMs, currentIndex, totalTabs, options = TAB_SWIPE_DEFAULTS }) {
   const { minDistancePx, maxDurationMs, minRatio } = { ...TAB_SWIPE_DEFAULTS, ...options };
   if (!Number.isInteger(currentIndex) || currentIndex < 0 || currentIndex >= totalTabs) return null;
@@ -44,10 +86,22 @@ export function resolveTabSwipe({ dx, dy, elapsedMs, currentIndex, totalTabs, op
   return { nextIndex, direction };
 }
 
+function prefersReducedMotion(win) {
+  try {
+    return Boolean(win.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches);
+  } catch {
+    return false;
+  }
+}
+
 export function attachMainTabSwipe({
   tabs,
   getCurrentScreen,
   onSwitch,
+  onPrepare,
+  onPreviewTab,
+  onDragEnd,
+  getSavedScrollY = () => 0,
   canSwipe = () => true,
   doc = document,
   win = window,
@@ -55,10 +109,124 @@ export function attachMainTabSwipe({
 }) {
   const cfg = { ...TAB_SWIPE_DEFAULTS, ...options };
   let gesture = null;
+  let settling = null;
 
-  const cancel = () => { gesture = null; };
+  const setScreenTransform = (el, x, y = 0) => {
+    if (!el?.style) return;
+    el.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+  };
+
+  const clearScreenStyles = el => {
+    if (!el) return;
+    el.classList?.remove?.("tab-swipe-active", "tab-swipe-neighbor");
+    if (el.style) {
+      el.style.transform = "";
+      el.style.transition = "";
+      el.style.willChange = "";
+    }
+  };
+
+  const hideNeighbor = state => {
+    if (!state?.neighbor) return;
+    const prev = state.neighbor;
+    state.neighbor = null;
+    state.neighborTab = null;
+    state.neighborDirection = 0;
+    state.neighborScrollY = 0;
+    clearScreenStyles(prev);
+    prev.hidden = true;
+  };
+
+  const finalizeSettling = ({ invokeCommit = true } = {}) => {
+    if (!settling) return;
+    const s = settling;
+    settling = null;
+    if (s.timer) clearTimeout(s.timer);
+    if (s.onEnd && s.active?.removeEventListener) {
+      s.active.removeEventListener("transitionend", s.onEnd);
+    }
+    doc.body?.classList?.remove?.("is-tab-swiping");
+    clearScreenStyles(s.active);
+    if (s.neighbor) {
+      clearScreenStyles(s.neighbor);
+      if (!s.commit) s.neighbor.hidden = true;
+    }
+    if (s.commit && invokeCommit) {
+      onSwitch(s.neighborTab, s.direction, { interactive: true });
+    } else if (!s.commit) {
+      onPreviewTab?.(s.activeTab);
+    }
+    onDragEnd?.({ committed: Boolean(s.commit && invokeCommit) });
+  };
+
+  const cancelActiveDrag = () => {
+    if (!gesture) return;
+    const g = gesture;
+    gesture = null;
+    if (g.locked === "x") {
+      doc.body?.classList?.remove?.("is-tab-swiping");
+      clearScreenStyles(g.screen);
+      hideNeighbor(g);
+      onPreviewTab?.(g.activeTab);
+      onDragEnd?.({ committed: false });
+    }
+  };
+
+  const ensureNeighbor = (g, direction) => {
+    if (g.neighborDirection === direction) return g.neighbor;
+    hideNeighbor(g);
+    const nextIndex = g.currentIndex + direction;
+    if (nextIndex < 0 || nextIndex >= tabs.length) return null;
+    const nextTab = tabs[nextIndex];
+    if (!nextTab || nextTab.isDisabled?.()) return null;
+    onPrepare?.(nextTab);
+    const el = nextTab.screen;
+    if (!el) return null;
+    const scrollY = Math.max(0, Number(getSavedScrollY(el)) || 0);
+    el.hidden = false;
+    el.classList?.remove?.("nav-enter-forward", "nav-enter-back", "nav-enter-tab");
+    el.classList?.add?.("tab-swipe-neighbor");
+    if (el.style) {
+      el.style.transition = "none";
+      el.style.willChange = "transform";
+    }
+    g.neighbor = el;
+    g.neighborTab = nextTab;
+    g.neighborDirection = direction;
+    g.neighborScrollY = scrollY;
+    return el;
+  };
+
+  const applyDragOffset = (g, rawDx) => {
+    const direction = rawDx < 0 ? 1 : -1;
+    const neighbor = ensureNeighbor(g, direction);
+    const offset = neighbor ? rawDx : rubberBandOffset(rawDx, g.width);
+    g.offset = offset;
+    setScreenTransform(g.screen, offset, 0);
+    if (neighbor) {
+      const neighborX = direction > 0 ? g.width + offset : -g.width + offset;
+      setScreenTransform(neighbor, neighborX, -g.neighborScrollY);
+    }
+  };
+
+  const computeVelocity = samples => {
+    if (!samples || samples.length < 2) return 0;
+    const last = samples[samples.length - 1];
+    let first = samples[0];
+    for (let i = samples.length - 2; i >= 0; i--) {
+      if (last.t - samples[i].t >= 45) {
+        first = samples[i];
+        break;
+      }
+      first = samples[i];
+    }
+    const dt = last.t - first.t;
+    if (dt <= 0) return 0;
+    return (last.x - first.x) / dt;
+  };
 
   const onTouchStart = event => {
+    if (settling) finalizeSettling({ invokeCommit: true });
     const screen = getCurrentScreen();
     const currentIndex = tabs.findIndex(tab => tab.screen === screen);
     if (currentIndex < 0 || !screen || screen.hidden || !canSwipe() || event.touches.length !== 1) {
@@ -76,67 +244,190 @@ export function attachMainTabSwipe({
       return;
     }
     const touch = event.touches[0];
-    if (isEdgeTouch(touch.clientX, win.innerWidth, cfg.edgeGuardPx)) {
+    const width = Number.isFinite(win.innerWidth) && win.innerWidth > 0 ? win.innerWidth : 390;
+    if (isEdgeTouch(touch.clientX, width, cfg.edgeGuardPx)) {
       gesture = null;
       return;
     }
+    const now = Date.now();
     gesture = {
       x: touch.clientX,
       y: touch.clientY,
-      time: Date.now(),
+      time: now,
+      width,
       screen,
+      activeTab: tabs[currentIndex],
       currentIndex,
+      locked: null, // null | "x" | "y"
+      offset: 0,
+      neighbor: null,
+      neighborTab: null,
+      neighborDirection: 0,
+      neighborScrollY: 0,
+      samples: [{ x: touch.clientX, t: now }],
     };
   };
 
   const onTouchMove = event => {
     if (!gesture || event.touches.length !== 1) {
-      gesture = null;
+      cancelActiveDrag();
       return;
     }
     const touch = event.touches[0];
     const dx = touch.clientX - gesture.x;
     const dy = touch.clientY - gesture.y;
-    if (Math.abs(dy) > cfg.verticalCancelPx && Math.abs(dy) >= Math.abs(dx)) {
-      gesture = null;
+    const absX = Math.abs(dx);
+    const absY = Math.abs(dy);
+
+    if (gesture.locked === null) {
+      if (absY >= cfg.verticalCancelPx && absY >= absX) {
+        gesture.locked = "y";
+        gesture = null;
+        return;
+      }
+      if (absX < cfg.lockDistancePx) return;
+      if (absX < absY * cfg.lockRatio) {
+        gesture.locked = "y";
+        gesture = null;
+        return;
+      }
+      gesture.locked = "x";
+      doc.body?.classList?.add?.("is-tab-swiping");
+      gesture.screen.classList?.remove?.("nav-enter-forward", "nav-enter-back", "nav-enter-tab");
+      gesture.screen.classList?.add?.("tab-swipe-active");
+      if (gesture.screen.style) {
+        gesture.screen.style.transition = "none";
+        gesture.screen.style.willChange = "transform";
+      }
     }
+
+    if (gesture.locked !== "x") return;
+    if (event.cancelable) event.preventDefault();
+    const now = Date.now();
+    gesture.samples.push({ x: touch.clientX, t: now });
+    if (gesture.samples.length > 8) gesture.samples.shift();
+    applyDragOffset(gesture, dx);
   };
 
   const onTouchEnd = event => {
     if (!gesture || event.changedTouches.length !== 1) {
-      gesture = null;
+      cancelActiveDrag();
       return;
     }
-    const { x, y, time, screen, currentIndex } = gesture;
+    const g = gesture;
     gesture = null;
-    if (screen !== getCurrentScreen() || screen.hidden || !canSwipe() || doc.querySelector("dialog[open]")) return;
+    if (g.screen !== getCurrentScreen() || g.screen.hidden || !canSwipe() || doc.querySelector("dialog[open]")) {
+      if (g.locked === "x") {
+        doc.body?.classList?.remove?.("is-tab-swiping");
+        clearScreenStyles(g.screen);
+        hideNeighbor(g);
+      }
+      return;
+    }
     const touch = event.changedTouches[0];
-    const result = resolveTabSwipe({
-      dx: touch.clientX - x,
-      dy: touch.clientY - y,
-      elapsedMs: Date.now() - time,
-      currentIndex,
-      totalTabs: tabs.length,
+
+    // Non-dragged quick synthetic swipe fallback (touchstart -> touchend without touchmove)
+    if (g.locked !== "x") {
+      const result = resolveTabSwipe({
+        dx: touch.clientX - g.x,
+        dy: touch.clientY - g.y,
+        elapsedMs: Date.now() - g.time,
+        currentIndex: g.currentIndex,
+        totalTabs: tabs.length,
+        options: cfg,
+      });
+      if (!result) return;
+      const nextTab = tabs[result.nextIndex];
+      if (nextTab.isDisabled?.()) return;
+      onSwitch(nextTab, result.direction, { interactive: false });
+      return;
+    }
+
+    const now = Date.now();
+    g.samples.push({ x: touch.clientX, t: now });
+    const vx = computeVelocity(g.samples);
+    const hasNeighbor = Boolean(g.neighbor && g.neighborTab && !g.neighborTab.isDisabled?.());
+    const commit = shouldCommitSwipe({
+      offset: g.offset,
+      velocityPxPerMs: vx,
+      viewportWidth: g.width,
+      hasNeighbor,
       options: cfg,
     });
-    if (!result) return;
-    const nextTab = tabs[result.nextIndex];
-    if (nextTab.isDisabled?.()) return;
-    onSwitch(nextTab, result.direction);
+    const direction = g.neighborDirection || (g.offset < 0 ? 1 : -1);
+    const reduced = prefersReducedMotion(win);
+
+    if (commit) onPreviewTab?.(g.neighborTab);
+
+    if (reduced || !g.screen.style) {
+      doc.body?.classList?.remove?.("is-tab-swiping");
+      clearScreenStyles(g.screen);
+      if (g.neighbor) {
+        clearScreenStyles(g.neighbor);
+        if (!commit) g.neighbor.hidden = true;
+      }
+      if (commit) onSwitch(g.neighborTab, direction, { interactive: true });
+      else onPreviewTab?.(g.activeTab);
+      onDragEnd?.({ committed: commit });
+      return;
+    }
+
+    const remainingPx = commit ? g.width - Math.abs(g.offset) : Math.abs(g.offset);
+    const duration = computeSettleDuration(remainingPx, vx, cfg);
+    const transition = `transform ${duration}ms ${cfg.settleEasing}`;
+    g.screen.style.transition = transition;
+    if (g.neighbor?.style) g.neighbor.style.transition = transition;
+
+    const targetActiveX = commit ? -direction * g.width : 0;
+    const targetNeighborX = commit ? 0 : direction * g.width;
+    setScreenTransform(g.screen, targetActiveX, 0);
+    if (g.neighbor) setScreenTransform(g.neighbor, targetNeighborX, -g.neighborScrollY);
+
+    const onEnd = ev => {
+      if (ev && ev.target !== g.screen) return;
+      finalizeSettling({ invokeCommit: true });
+    };
+    const timer = setTimeout(() => finalizeSettling({ invokeCommit: true }), duration + 40);
+    settling = {
+      active: g.screen,
+      activeTab: g.activeTab,
+      neighbor: g.neighbor,
+      neighborTab: g.neighborTab,
+      direction,
+      commit,
+      onEnd,
+      timer,
+    };
+    g.screen.addEventListener?.("transitionend", onEnd);
+  };
+
+  const onScroll = () => {
+    if (gesture && gesture.locked !== "x") gesture = null;
+  };
+
+  const onInterrupt = () => {
+    cancelActiveDrag();
+    finalizeSettling({ invokeCommit: false });
   };
 
   doc.addEventListener("touchstart", onTouchStart, { passive: true });
-  doc.addEventListener("touchmove", onTouchMove, { passive: true });
+  doc.addEventListener("touchmove", onTouchMove, { passive: false });
   doc.addEventListener("touchend", onTouchEnd, { passive: true });
-  doc.addEventListener("touchcancel", cancel, { passive: true });
-  win.addEventListener("scroll", cancel, { passive: true });
+  doc.addEventListener("touchcancel", onInterrupt, { passive: true });
+  win.addEventListener("scroll", onScroll, { passive: true });
+  win.addEventListener("blur", onInterrupt);
 
-  return () => {
-    gesture = null;
+  const detach = () => {
+    onInterrupt();
     doc.removeEventListener("touchstart", onTouchStart);
     doc.removeEventListener("touchmove", onTouchMove);
     doc.removeEventListener("touchend", onTouchEnd);
-    doc.removeEventListener("touchcancel", cancel);
-    win.removeEventListener("scroll", cancel);
+    doc.removeEventListener("touchcancel", onInterrupt);
+    win.removeEventListener("scroll", onScroll);
+    win.removeEventListener("blur", onInterrupt);
   };
+
+  detach.finishSettling = () => finalizeSettling({ invokeCommit: true });
+  detach.cancel = onInterrupt;
+  return detach;
 }

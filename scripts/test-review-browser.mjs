@@ -268,7 +268,7 @@ async function exercise() {
   let stale=false;
   try { await engine.resume(); } catch { stale=true; }
   check(stale,"stale tab permitted");
-  await wait(async()=> (await caches.keys()).some(k=>k.includes("v0.19.11")),"sw install");
+  await wait(async()=> (await caches.keys()).some(k=>k.includes("v0.19.12")),"sw install");
   for(const path of ["review","review-session","mastery","confusion","learning-record","review-scheduler","sense-model","sense-migration","sense-mastery-config","sense-mastery","adaptive-config","adaptive-quiz","sense-review"])
     await wait(async()=>!!await caches.match("/"+path+".js"),"offline "+path);
   await navigator.serviceWorker.ready;
@@ -860,6 +860,28 @@ async function exercise() {
       check($("#units-tab").classList.contains("tab-active") && $("#units-tab").getAttribute("aria-current") === "page", "units tab active after swipe back");
       $("#home-summary").focus({preventScroll: true});
       check(frame.contentDocument.activeElement === $("#home-summary") && frame.contentWindow.getComputedStyle($("#home-summary")).outlineStyle === "none", "home summary keeps a11y focus without visible outline");
+      // Interactive finger-tracking drag: mid-drag shows both active & neighbor screens with live GPU transform while #tab-bar stays fixed
+      const tabBarBefore = $("#tab-bar").getBoundingClientRect();
+      const dragStart = new Event("touchstart", {bubbles: true, cancelable: true});
+      Object.defineProperty(dragStart, "touches", {value: [{clientX: rightStart, clientY: 200}]});
+      $("#home").dispatchEvent(dragStart);
+      const dragMove = new Event("touchmove", {bubbles: true, cancelable: true});
+      Object.defineProperty(dragMove, "touches", {value: [{clientX: rightStart - 90, clientY: 202}]});
+      $("#home").dispatchEvent(dragMove);
+      check(frame.contentDocument.body.classList.contains("is-tab-swiping"), "interactive drag activates is-tab-swiping");
+      check(!$("#home").hidden && !$("#review-screen").hidden && $("#review-screen").classList.contains("tab-swipe-neighbor"), "mid-drag shows both home and review neighbor simultaneously");
+      check($("#home").style.transform.includes("-90px") && $("#review-screen").style.transform.includes("translate3d("), "mid-drag applies GPU translate3d to both screens");
+      const tabBarMid = $("#tab-bar").getBoundingClientRect();
+      check(Math.abs(tabBarMid.left - tabBarBefore.left) <= 0.5 && Math.abs(tabBarMid.top - tabBarBefore.top) <= 0.5, "bottom tab bar stays fixed during interactive drag");
+      const dragEnd = new Event("touchend", {bubbles: true, cancelable: true});
+      Object.defineProperty(dragEnd, "changedTouches", {value: [{clientX: rightStart - 110, clientY: 202}]});
+      $("#home").dispatchEvent(dragEnd);
+      // Tab bar syncs immediately on release
+      check($("#review-tab").classList.contains("tab-active"), "tab bar syncs immediately on drag release");
+      await wait(() => $("#home").hidden && !$("#review-screen").hidden && !$("#review-screen").classList.contains("tab-swipe-neighbor"), "interactive drag settles cleanly on review");
+      // Return to home cleanly for subsequent tests
+      click("#units-tab");
+      await wait(() => !$("#home").hidden, "returned to home after interactive drag test");
     }
     // Re-open unit detail for subsequent 320px quiz test
     click(".unit-row");

@@ -162,6 +162,40 @@ button[aria-busy="true"] {
 .nav-enter-back { animation: nav-enter-back 155ms var(--press-ease) both; }
 .nav-enter-tab { animation: nav-enter-tab 125ms ease-out both; }
 
+/* Interactive finger-tracking main tab swipe (GPU transform only, tab bar stays fixed) */
+body.is-tab-swiping {
+  overflow-x: clip;
+  overscroll-behavior-x: none;
+}
+
+.tab-swipe-active {
+  will-change: transform;
+}
+
+.tab-swipe-neighbor {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 10;
+  width: 100%;
+  max-width: var(--shell-width);
+  margin-inline: auto;
+  padding:
+    calc(env(safe-area-inset-top, 0px) + 0.75rem)
+    max(1rem, env(safe-area-inset-right, 0px))
+    calc(var(--tab-bar-height) + env(safe-area-inset-bottom, 0px) + 2rem)
+    max(1rem, env(safe-area-inset-left, 0px));
+  pointer-events: none;
+  will-change: transform;
+}
+
+@media (min-width: 900px) {
+  .tab-swipe-neighbor {
+    padding-top: calc(var(--tab-bar-height) + 1.25rem);
+  }
+}
+
 .visually-hidden {
   position: absolute;
   width: 1px;

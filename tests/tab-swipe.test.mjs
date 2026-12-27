@@ -4,6 +4,9 @@ import {
   isEdgeTouch,
   hasHorizontalScrollAncestor,
   resolveTabSwipe,
+  rubberBandOffset,
+  shouldCommitSwipe,
+  computeSettleDuration,
   attachMainTabSwipe,
 } from "../tab-swipe.js";
 
@@ -195,4 +198,132 @@ test("attachMainTabSwipe honors guards for sub-screens, dialogs, controls, edges
   detach();
   assert.equal(listeners.size, 0);
   assert.equal(winListeners.size, 0);
+});
+
+test("rubberBandOffset, shouldCommitSwipe, and computeSettleDuration enforce physical feel", () => {
+  // Rubber band damping is monotonic, preserves sign, and caps below 96px
+  const small = rubberBandOffset(40, 390);
+  const large = rubberBandOffset(400, 390);
+  assert.ok(small > 0 && small < 40);
+  assert.ok(large > small && large < 96);
+  assert.equal(rubberBandOffset(-40, 390), -small);
+  assert.equal(rubberBandOffset(0, 390), 0);
+
+  // Commit by distance (>= 28% width)
+  assert.equal(shouldCommitSwipe({ offset: -120, velocityPxPerMs: 0, viewportWidth: 390, hasNeighbor: true }), true);
+  // Cancel if short & slow
+  assert.equal(shouldCommitSwipe({ offset: -40, velocityPxPerMs: -0.1, viewportWidth: 390, hasNeighbor: true }), false);
+  // Commit on fast flick (>= 0.35 px/ms, >= 28px)
+  assert.equal(shouldCommitSwipe({ offset: -35, velocityPxPerMs: -0.5, viewportWidth: 390, hasNeighbor: true }), true);
+  // Cancel if user flicks back in opposite direction
+  assert.equal(shouldCommitSwipe({ offset: -150, velocityPxPerMs: 0.4, viewportWidth: 390, hasNeighbor: true }), false);
+  // Never commit without neighbor (rubber band end)
+  assert.equal(shouldCommitSwipe({ offset: 150, velocityPxPerMs: 0.8, viewportWidth: 390, hasNeighbor: false }), false);
+
+  // Settle duration clamped within [180, 300]
+  assert.ok(computeSettleDuration(50, 1.5) >= 180 && computeSettleDuration(50, 1.5) <= 300);
+  assert.ok(computeSettleDuration(400, 0.2) >= 180 && computeSettleDuration(400, 0.2) <= 300);
+});
+
+test("attachMainTabSwipe tracks finger interactively, shows neighbor, rubber-bands ends, and supports reduced-motion", () => {
+  const listeners = new Map();
+  const winListeners = new Map();
+  let reducedMotion = false;
+  const makeScreen = (id, hidden) => {
+    const classes = new Set();
+    const evs = new Map();
+    return {
+      id,
+      hidden,
+      style: {},
+      classList: {
+        add: (...c) => c.forEach(x => classes.add(x)),
+        remove: (...c) => c.forEach(x => classes.delete(x)),
+        contains: c => classes.has(c),
+      },
+      addEventListener: (t, fn) => evs.set(t, fn),
+      removeEventListener: t => evs.delete(t),
+      triggerEnd: () => evs.get("transitionend")?.({ target: null }),
+    };
+  };
+  const bodyClasses = new Set();
+  const doc = {
+    body: { classList: { add: c => bodyClasses.add(c), remove: c => bodyClasses.delete(c), contains: c => bodyClasses.has(c) } },
+    addEventListener: (type, fn) => listeners.set(type, fn),
+    removeEventListener: type => listeners.delete(type),
+    querySelector: () => null,
+  };
+  const win = {
+    innerWidth: 390,
+    matchMedia: () => ({ matches: reducedMotion }),
+    getComputedStyle: () => ({ overflowX: "visible" }),
+    addEventListener: (type, fn) => winListeners.set(type, fn),
+    removeEventListener: type => winListeners.delete(type),
+  };
+
+  const home = makeScreen("home", false);
+  const review = makeScreen("review", true);
+  const settings = makeScreen("settings", true);
+  let current = home;
+  const prepared = [];
+  const previewed = [];
+  const switched = [];
+
+  const detach = attachMainTabSwipe({
+    tabs: [
+      { screen: home, id: "home", isDisabled: () => false },
+      { screen: review, id: "review", isDisabled: () => false },
+      { screen: settings, id: "settings", isDisabled: () => false },
+    ],
+    getCurrentScreen: () => current,
+    onPrepare: tab => prepared.push(tab.id),
+    onPreviewTab: tab => previewed.push(tab.id),
+    onSwitch: (tab, dir, meta) => {
+      switched.push(`${tab.id}:${dir}:${Boolean(meta?.interactive)}`);
+      current.hidden = true;
+      current = tab.screen;
+      current.hidden = false;
+    },
+    doc,
+    win,
+  });
+
+  const target = { nodeType: 1, closest: () => null, parentElement: home };
+  // 1. Interactive drag left on home -> review appears as neighbor with live transform
+  listeners.get("touchstart")({ touches: [{ clientX: 280, clientY: 200 }], target });
+  listeners.get("touchmove")({ touches: [{ clientX: 160, clientY: 202 }], cancelable: true, preventDefault() {} });
+  assert.equal(bodyClasses.has("is-tab-swiping"), true);
+  assert.deepEqual(prepared, ["review"]);
+  assert.equal(review.hidden, false);
+  assert.equal(review.classList.contains("tab-swipe-neighbor"), true);
+  assert.equal(home.style.transform, "translate3d(-120px, 0px, 0)");
+  assert.equal(review.style.transform, "translate3d(270px, 0px, 0)");
+
+  // Release past threshold -> tab bar previews immediately, settles on transitionend
+  listeners.get("touchend")({ changedTouches: [{ clientX: 140, clientY: 202 }] });
+  assert.deepEqual(previewed, ["review"]);
+  assert.equal(switched.length, 0); // waiting for transitionend settle
+  // Mid-animation interrupt by starting a new touch immediately finalizes commit!
+  listeners.get("touchstart")({ touches: [{ clientX: 280, clientY: 200 }], target: { nodeType: 1, closest: () => null, parentElement: review } });
+  assert.deepEqual(switched, ["review:1:true"]);
+  assert.equal(current, review);
+
+  // 2. Reduced motion commits immediately without waiting for transitionend
+  reducedMotion = true;
+  listeners.get("touchmove")({ touches: [{ clientX: 140, clientY: 200 }], cancelable: true, preventDefault() {} });
+  listeners.get("touchend")({ changedTouches: [{ clientX: 140, clientY: 200 }] });
+  assert.deepEqual(switched, ["review:1:true", "settings:1:true"]);
+  assert.equal(current, settings);
+
+  // 3. Rubber band at right end (settings dragging left) shows no neighbor and bounces back
+  listeners.get("touchstart")({ touches: [{ clientX: 280, clientY: 200 }], target: { nodeType: 1, closest: () => null, parentElement: settings } });
+  listeners.get("touchmove")({ touches: [{ clientX: 180, clientY: 200 }], cancelable: true, preventDefault() {} });
+  assert.ok(settings.style.transform.startsWith("translate3d(-"));
+  assert.equal(home.hidden, true);
+  assert.equal(review.hidden, true);
+  listeners.get("touchend")({ changedTouches: [{ clientX: 180, clientY: 200 }] });
+  assert.equal(current, settings);
+  assert.equal(settings.style.transform, "");
+
+  detach();
 });

@@ -245,8 +245,25 @@ const SCREEN_DEPTH = new Map([
 const NAV_CLASSES = ["nav-enter-forward", "nav-enter-back", "nav-enter-tab"];
 let currentScreen = null;
 let pendingTabNavClass = null;
+let mainTabSwipe = null;
+const tabScrollY = new Map();
+
+function syncTabBarActive(screen) {
+  const onReviewTab = screen === reviewScreen ||
+    (screen === quizScreen && round?.isReview) ||
+    (screen === resultScreen && lastResultWasReview);
+  const onSettingsTab = screen === settingsScreen || screen === settingsUnitsScreen ||
+    (screen === wordManager && wordManagerReturn === "settings-units");
+  const active = onReviewTab ? reviewTab : onSettingsTab ? settingsTab : unitsTab;
+  for (const tab of [unitsTab, reviewTab, settingsTab]) {
+    tab.classList.toggle("tab-active", tab === active);
+    if (tab === active) tab.setAttribute("aria-current", "page");
+    else tab.removeAttribute("aria-current");
+  }
+}
 
 function showScreen(screen) {
+  mainTabSwipe?.cancel?.();
   const screens = [
     home, detail, unitEditor, wordManager, wordEditor,
     studyScreen, quizScreen, resultScreen, reviewScreen, settingsScreen, settingsUnitsScreen,
@@ -256,6 +273,9 @@ function showScreen(screen) {
   if (screen !== reviewScreen) reviewVisit++;
 
   const previous = currentScreen;
+  if (previous && (previous === home || previous === reviewScreen || previous === settingsScreen) && previous !== screen) {
+    tabScrollY.set(previous, window.scrollY || 0);
+  }
   for (const view of screens) {
     view.hidden = view !== screen;
     view.classList.remove(...NAV_CLASSES);
@@ -264,7 +284,7 @@ function showScreen(screen) {
 
   const overrideNav = pendingTabNavClass;
   pendingTabNavClass = null;
-  if (previous && previous !== screen) {
+  if (previous && previous !== screen && overrideNav !== "none") {
     const prevDepth = SCREEN_DEPTH.get(previous) ?? 0;
     const nextDepth = SCREEN_DEPTH.get(screen) ?? 0;
     const navClass = overrideNav
@@ -281,17 +301,7 @@ function showScreen(screen) {
   document.body.classList.toggle("is-focus-mode", isFocus);
   if (screen !== home && selectingUnits) setSelectionMode(false);
 
-  const onReviewTab = screen === reviewScreen ||
-    (screen === quizScreen && round?.isReview) ||
-    (screen === resultScreen && lastResultWasReview);
-  const onSettingsTab = screen === settingsScreen || screen === settingsUnitsScreen ||
-    (screen === wordManager && wordManagerReturn === "settings-units");
-  const active = onReviewTab ? reviewTab : onSettingsTab ? settingsTab : unitsTab;
-  for (const tab of [unitsTab, reviewTab, settingsTab]) {
-    tab.classList.toggle("tab-active", tab === active);
-    if (tab === active) tab.setAttribute("aria-current", "page");
-    else tab.removeAttribute("aria-current");
-  }
+  syncTabBarActive(screen);
 }
 
 // Centralized left-to-right swipe-back gesture for sub-pages (iOS-style)
@@ -349,19 +359,39 @@ document.addEventListener("touchend", event => {
 
 document.addEventListener("touchcancel", () => { swipeBack = null; }, { passive: true });
 
-// Horizontal swipe between top-level tabs: 單元 ↔ 錯題本 ↔ 設定 (no wrap-around)
-attachMainTabSwipe({
+// Horizontal finger-tracking swipe between top-level tabs: 單元 ↔ 錯題本 ↔ 設定 (rubber-band at ends)
+function prepareMainTabForSwipe(screen) {
+  if (screen === settingsScreen) {
+    if (activeBank) {
+      document.querySelector("#settings-bank-count").textContent =
+        `${numberFormat.format(activeBank.units.length)} 單元 · ${formatWordCount(activeBank.words.length)}`;
+    }
+    renderQuizTimings();
+  } else if (screen === reviewScreen) {
+    if (reviewBundle?.bank === activeBank && (!reviewLoaded || !reviewReport || reviewBundle !== reviewReport?.bundle)) {
+      keepReviewPlace(() => showReviewBundle(reviewBundle));
+    } else if (!reviewReport) {
+      syncReviewModeUI();
+      if (reviewLoaded || studyCache.mistakes.length) reviewContent.hidden = false;
+    }
+  }
+}
+
+mainTabSwipe = attachMainTabSwipe({
   tabs: [
-    { screen: home, show: () => showHome(), isDisabled: () => unitsTab.disabled },
-    { screen: reviewScreen, show: () => showReview(), isDisabled: () => reviewTab.disabled },
-    { screen: settingsScreen, show: () => showSettings(), isDisabled: () => settingsTab.disabled },
+    { screen: home, show: opts => showHome(opts), isDisabled: () => unitsTab.disabled },
+    { screen: reviewScreen, show: opts => showReview(opts), isDisabled: () => reviewTab.disabled },
+    { screen: settingsScreen, show: opts => showSettings(opts), isDisabled: () => settingsTab.disabled },
   ],
   getCurrentScreen: () => currentScreen,
+  getSavedScrollY: screen => tabScrollY.get(screen) ?? 0,
   canSwipe: () => document.querySelector("#storage-recovery")?.hidden !== false && !round,
-  onSwitch: (tab, direction) => {
+  onPrepare: tab => prepareMainTabForSwipe(tab.screen),
+  onPreviewTab: tab => { if (tab?.screen) syncTabBarActive(tab.screen); },
+  onSwitch: (tab, direction, { interactive = false } = {}) => {
     clearPressed();
-    pendingTabNavClass = direction > 0 ? "nav-enter-forward" : "nav-enter-back";
-    tab.show();
+    pendingTabNavClass = interactive ? "none" : (direction > 0 ? "nav-enter-forward" : "nav-enter-back");
+    tab.show({ preserveScroll: interactive });
     pendingTabNavClass = null;
   },
 });
@@ -934,11 +964,11 @@ function showUnitDetail() {
   detailTitle.focus({ preventScroll: true });
 }
 
-function showHome() {
+function showHome({ preserveScroll = false } = {}) {
   if (reviewTab.disabled || !confirmLeaveRound() || !confirmLeaveEditor()) return;
   if (activeBank) renderHome(activeBank.units, activeBank.words);
   showScreen(home);
-  window.scrollTo(0, 0);
+  window.scrollTo(0, preserveScroll ? (tabScrollY.get(home) ?? 0) : 0);
   void refreshReviewReminder();
   const row = Array.from(document.querySelectorAll("#unit-groups .unit-row"))
     .find(button => button.dataset.unitId === selectedUnitId);
@@ -946,7 +976,7 @@ function showHome() {
   selectedUnitId = null;
 }
 
-function showSettings() {
+function showSettings({ preserveScroll = false } = {}) {
   if (settingsTab.disabled || !confirmLeaveRound() || !confirmLeaveEditor()) return;
   if (activeBank) {
     document.querySelector("#settings-bank-count").textContent =
@@ -954,7 +984,7 @@ function showSettings() {
   }
   renderQuizTimings();
   showScreen(settingsScreen);
-  window.scrollTo(0, 0);
+  window.scrollTo(0, preserveScroll ? (tabScrollY.get(settingsScreen) ?? 0) : 0);
   document.querySelector("#settings-title").focus({ preventScroll: true });
 }
 
@@ -3185,14 +3215,14 @@ async function clickWithFreshReview(button) {
   try { button.click(); } finally { reviewClickChecked = false; }
 }
 
-function showReview() {
+function showReview({ preserveScroll = false } = {}) {
   if (!confirmLeaveRound() || !confirmLeaveEditor()) return;
   showScreen(reviewScreen);
   const changed = reviewBundle?.epoch !== reviewEpoch;
   const practice = renderReview();
   // Known to be outdated, so do not offer a count that is about to change.
   if (changed) reviewStart.disabled = true;
-  window.scrollTo(0, 0);
+  window.scrollTo(0, preserveScroll ? (tabScrollY.get(reviewScreen) ?? 0) : 0);
   document.querySelector("#review-title").focus({ preventScroll: true });
   return practice;
 }
