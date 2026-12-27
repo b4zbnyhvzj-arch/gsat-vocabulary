@@ -1,5 +1,6 @@
 import {buildSession, current, quizInProgress, nextSession, summary,
-  startSenseSession, currentSense, nextSenseSession, senseSummary, senseQuestionCheck, dropChanged, BANK_CHANGED} from "./review-session.js";
+  startSenseSession, currentSense, nextSenseSession, senseSummary, senseQuestionCheck,
+  quizQuestionCheck, reviewQuestionCheck, dropChanged, BANK_CHANGED} from "./review-session.js";
 export {questionSource, quizInProgress, quizPlan, resumeQuiz, missedQuestion, scoreId, reviewStillFits, BANK_CHANGED} from "./review-session.js";
 import {recordAnswer, randomId, skillKey, senseKey, senseSkillKey, independentRecall} from "./learning-record.js";
 import {masteryIndex, mastery, overall, masteryRatio, schoolDay, DAY, MASTERY} from "./mastery.js";
@@ -309,6 +310,18 @@ async function checkPlace(store, keep) {
 const samePrefix = (a, b, length) =>
   a.questions.length >= length && b.questions.slice(0, length).every((q, i) => q.id === a.questions[i].id);
 
+// Another tab can change the bank while a question is on screen. Read under the lock
+// that stores the answer, and built again only when the stored bank differs.
+const bankChecks = new WeakMap();
+function storedBankCheck(data, store, build, kinds) {
+  const token = store.bankToken?.() ?? null;
+  if (token === null) return null;
+  let cached = bankChecks.get(data);
+  if (cached?.token !== token || cached.build !== build || cached.kinds !== kinds)
+    bankChecks.set(data, cached = {token, build, kinds, fits: build(store.bank(), kinds)});
+  return cached.fits;
+}
+
 // App constructs short-lived engines. Share only the replay index, keyed by
 // the locked data owner, restore revision and atomic IndexedDB sequence.
 const indexes = new WeakMap();
@@ -368,10 +381,18 @@ export function reviewEngine(data, revision, policy = schedule) {
       if (session.status === "active") await store.save(session);
       return session;
     }),
+    // Without a new answer in the returned session, the question was left out
+    // because the bank has changed it. Null when nothing at all is left.
     submit: (token, response, {hinted = false, now, elapsedMs, alias, keepSpelling} = {}) => locked(async store => {
       const session = await store.load();
       const q = current(session, token);
       if (!await compatible(store, session)) throw Error("請先結束舊版混合複習。");
+      const fits = storedBankCheck(data, store, reviewQuestionCheck);
+      if (fits && !fits(q)) {
+        const rest = dropChanged(session, fits).session, left = rest.questions.length ? rest : null;
+        await store.save(left);
+        return left;
+      }
       const event = recordAnswer(q, response, {sessionId: session.id, mode: session.mode, hinted, now, elapsedMs});
       const next = nextSession(session, event);
       await store.commit({event, session: next, schedule: policy, alias,
@@ -384,7 +405,9 @@ export function reviewEngine(data, revision, policy = schedule) {
       return summary(session, await store.history());
     }),
     // Never overwrites answered progress unless it is the round the learner gave up.
-    saveQuiz: (plan, replacing = null) => locked(async store => {
+    saveQuiz: (plan, replacing = null, kinds) => locked(async store => {
+      // Built before the first answer, so that no answer waits for it.
+      if (!plan.senseMode) storedBankCheck(data, store, quizQuestionCheck, kinds)?.(plan.questions[0]);
       const saved = await store.loadQuiz();
       if (quizInProgress(saved) && ![plan.id, replacing].includes(saved.plan.id)) return false;
       await store.saveQuiz(plan);
@@ -413,11 +436,16 @@ export function reviewEngine(data, revision, policy = schedule) {
     quiz: (q, response, context, progress) => {
       const event = recordAnswer(q, response, context);
       return locked(async store => {
-        await checkPlace(store, context.keep);
+        const {keep} = context;
+        await checkPlace(store, keep);
+        const fits = storedBankCheck(data, store, quizQuestionCheck, context.kinds);
+        // Names every question left that changed, so that the rest can be continued later.
+        if (fits && !fits(q)) throw Object.assign(Error(BANK_CHANGED), {code: "bank-changed",
+          dropped: keep ? keep.plan.questions.slice(keep.index).filter(q => !fits(q)).map(q => q.id) : [q.id]});
         const snapshot = {...progress, completedAt: event.at, totalQuestions: progress.totalQuestions + 1,
           correctCount: progress.correctCount + Number(event.isCorrect)};
         await store.commit({event, snapshot, alias: context.alias, upload: context.upload, schedule: policy});
-        return {event, snapshot, kept: await keepQuiz(store, context.keep)};
+        return {event, snapshot, kept: await keepQuiz(store, keep)};
       });
     },
   };

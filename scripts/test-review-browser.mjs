@@ -1807,7 +1807,35 @@ async function exercise() {
       check($("#quiz-coverage").textContent.includes("可出題 4") && (await saved()).plan.questions.every(q=>q.wordId!==home0[0].id),"round count agrees");
       click("#end-review-quiz"); await wait(()=>!$("#unit-detail").hidden,"left out round ended");
       localStorage[bankKey]=original;
-      localStorage[bankKey]=original;
+      // Ordinary quizzes too: another tab adds a row that makes a wrong option right while
+      // the question is on screen. It is neither recorded nor sent, and the rest goes on.
+      const queued=async()=>(await historyRows()).filter(r=>r.sync==="pending").length;
+      for(const dir of ["zh","en"]){
+        await load(); await openUnit(); await start(dir,3);
+        const [one,two]=(await saved()).plan.questions, later=JSON.parse(original);
+        const wrongAt=one.options.findIndex(o=>!o.isCorrect), option=one.options[wrongAt];
+        const base=later.words.find(w=>w.id===(dir==="zh"?option.wordId:one.wordId));
+        later.units.push({...later.units[0],id:"twin",name:"Twin"});
+        later.words.push({...base,id:"late-twin",unitId:"twin",chineseMeanings:[dir==="zh"?one.meaning:option.text]});
+        const writer=document.createElement("iframe"); document.body.append(writer);
+        await new Promise(resolve=>{writer.onload=resolve;writer.src="/dev-version.json";});
+        writer.contentWindow.localStorage[bankKey]=JSON.stringify(later); writer.remove();
+        total=await size(); const waiting=await queued(), misses=localStorage[studyKey];
+        frame.contentDocument.querySelectorAll(".quiz-option")[wrongAt].click();
+        await wait(()=>!$("#quiz-skipped").hidden,"second right answer explained "+dir);
+        check(await size()===total && await queued()===waiting && localStorage[studyKey]===misses && $("#answer-error").hidden &&
+          $("#quiz-skipped").textContent.includes("題庫已更新"),"second right answer not recorded "+dir);
+        const left=(await saved()).plan.questions;
+        check(left.every(q=>q.id!==one.id) && $("#question-count").textContent==="1 / "+left.length && left[0].id===two.id,"round goes on "+dir);
+        await miss0(); check(await size()===total+1 && $("#answer-error").hidden,"rest recorded "+dir);
+        if(left.length>1){
+          click("#leave-quiz"); await wait(()=>!$(detailBox).hidden,"shorter round offered "+dir);
+          click(detailBox+" .review-resume-banner");
+          await wait(()=>!$("#quiz-screen").hidden && $("#question-count").textContent==="2 / "+left.length,"shorter round continues "+dir);
+          click("#end-review-quiz"); await wait(()=>!$("#unit-detail").hidden,"shorter round ended "+dir);
+        }
+        localStorage[bankKey]=original;
+      }
     }
   }
   return timings.join(",");

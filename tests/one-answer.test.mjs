@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {createQuiz, createMixedQuiz, createSpellingQuiz, reviewQuestions} from "../quiz.js";
-import {questionSource, reviewEngine} from "../review.js";
+import {questionSource, reviewEngine, quizPlan, resumeQuiz, reviewStillFits} from "../review.js";
+import {buildSession} from "../review-session.js";
 import {recordAnswer} from "../learning-record.js";
 import {reconcileCatalog} from "../sense-model.js";
 import {createSenseFactory} from "../adaptive-quiz.js";
@@ -117,4 +118,96 @@ test("every kind of question has exactly one right answer in a bank full of repe
     }
   }
   for (const skill of ["zh-en", "en-zh", "spelling"]) assert.ok(count[skill] > 100, skill + " " + count[skill]);
+});
+
+// Same steps as the app: another tab changes the stored bank after the question is shown.
+function openRound(bank) {
+  const rows = new Map();
+  let stored = JSON.stringify(bank), reads = 0, slot = null, review = null;
+  const store = {
+    bankToken: () => stored, bank: () => { reads++; return JSON.parse(stored); },
+    savedQuiz: async () => slot, saveQuiz: async plan => { slot = plan; }, attempt: async id => rows.get(id)?.event ?? null,
+    loadQuiz: async () => slot && {plan: slot, answers: slot.questions.map(q => rows.get(q.id)?.event).filter(Boolean)},
+    load: async () => review, save: async session => { review = session; },
+    mistakes: () => bank.words.map(w => ({wordId: w.id, missCount: 1, lastMissedAt: "2026-01-01T00:00:00.000Z"})), history: async () => [...rows.values()].map(r => r.event),
+    commit: async entry => { rows.set(entry.event.id, entry); if (entry.session) review = entry.session; },
+  };
+  const engine = reviewEngine({withRecords: async (_, action) => action(store)}, null);
+  return {rows, engine, setBank: next => { stored = JSON.stringify(next); }, reads: () => reads,
+    slot: () => slot, review: () => review, setReview: session => { review = session; },
+    answer: (q, pick, plan, index) => engine.quiz(q, pick, {sessionId: "r", mode: "基礎", upload: true,
+      ...(plan ? {keep: {plan, held: index > 0, index}} : {})}, {totalQuestions: 0, correctCount: 0})};
+}
+const before = () => { const bank = small(); return {...bank, words: bank.words.slice(0, 4)}; };
+const planOf = questions => quizPlan({id: "r", unitId: "u", advanced: false, mixed: null, mixLimit: null, reverse: false, questions}, {});
+
+test("an answer that became right in another tab while its question was shown is not recorded as wrong", async () => {
+  for (const reverse of [false, true]) for (const keep of [false, true]) {
+    const bank = before(), skill = reverse ? "en-zh" : "zh-en", tab = openRound(bank);
+    const all = createQuiz(bank.words, "u", {reverse}).map(q => questionSource(bank)(q, skill));
+    const hit = all.find(q => q.wordId === (reverse ? "bank" : "shore")), rest = all.filter(q => q !== hit);
+    const plan = planOf([rest[0], hit, ...rest.slice(1)]), right = q => q.options.findIndex(o => o.isCorrect);
+    await tab.engine.saveQuiz(plan);
+    await tab.answer(rest[0], right(rest[0]), plan, 0);
+    tab.setBank(small());
+    assert.equal(reviewStillFits({index: 0, questions: [hit]}, small()), false, skill);
+    const alsoRight = hit.options.findIndex(o => !o.isCorrect && (reverse ? o.text === "岸" : o.text === "bank"));
+    // Neither the option that became right nor the old right one is stored or sent.
+    for (const pick of [alsoRight, right(hit)]) await assert.rejects(tab.answer(hit, pick, keep && plan, 1),
+      error => { assert.equal(error.code, "bank-changed"); assert.deepEqual(error.dropped, [hit.id]); return true; });
+    assert.equal(tab.rows.size, 1, skill + " nothing recorded");
+    // The rest goes on, and can be continued after leaving.
+    const shorter = planOf([rest[0], ...rest.slice(1)]);
+    assert.equal(await tab.engine.trimQuiz(shorter, {answered: 1, dropped: [hit.id]}), "saved");
+    const next = resumeQuiz(await tab.engine.loadQuiz(), small(), null);
+    assert.deepEqual([next.index, next.questions.length, next.newSkips], [1, 3, 0]);
+    assert.equal((await tab.answer(next.questions[1], right(next.questions[1]), shorter, 1)).event.isCorrect, true);
+    assert.equal(tab.rows.size, 2);
+  }
+});
+
+test("all questions the new bank no longer asks are named at once, so the rest can be continued", async () => {
+  const bank = before(), tab = openRound(bank);
+  const questions = createQuiz(bank.words, "u").map(q => questionSource(bank)(q, "zh-en")), plan = planOf(questions);
+  const changed = {...bank, words: bank.words.map(w => [questions[0], questions[2]].some(q => q.wordId === w.id) ? {...w, chineseMeanings: ["新" + w.id]} : w)};
+  await tab.engine.saveQuiz(plan); tab.setBank(changed);
+  await assert.rejects(tab.answer(questions[0], 0, plan, 0), {dropped: [questions[0].id, questions[2].id]});
+  assert.ok(resumeQuiz({plan: planOf([questions[1], questions[3]]), answers: []}, changed, null));
+});
+
+test("unrelated bank changes still record the answer, and an unchanged bank is read once", async () => {
+  const bank = before(), tab = openRound(bank);
+  const questions = createQuiz(bank.words, "u").map(q => questionSource(bank)(q, "zh-en"));
+  for (const q of questions.slice(0, 3)) await tab.answer(q, 0);
+  assert.equal(tab.reads(), 1);
+  tab.setBank({...bank, words: [...bank.words, word("new", "v", "zebra", "斑馬")]});
+  await tab.answer(questions[3], 0);
+  assert.deepEqual([tab.rows.size, tab.reads()], [4, 2]);
+});
+
+test("a spelling answer is not recorded once another word fits the prompt too", async () => {
+  const bank = before(), tab = openRound(bank);
+  const questions = createSpellingQuiz(bank.words, ["u"]).questions.map(q => questionSource(bank)(q, "spelling"));
+  const q = questions.find(x => x.wordId === "shore"), other = questions.find(x => x.wordId === "dog");
+  tab.setBank(small());
+  await assert.rejects(tab.answer(q, "bank"), {code: "bank-changed"});
+  assert.equal((await tab.answer(other, "dog")).event.isCorrect, true);
+  assert.equal(tab.rows.size, 1);
+});
+
+test("an older review leaves out a question that gained a second right answer while shown", async () => {
+  for (const skill of ["zh-en", "en-zh"]) {
+    const bank = before(), tab = openRound(bank), reverse = skill === "en-zh";
+    const pick = id => ({word: bank.words.find(w => w.id === id), target: {skill, meaning: bank.words.find(w => w.id === id).chineseMeanings[0], partOfSpeech: "n."}});
+    const session = buildSession(bank, [pick(reverse ? "bank" : "shore"), pick("dog")], {});
+    tab.setReview(session); tab.setBank(small());
+    const [q, rest] = session.questions, wrong = q.options.findIndex(o => o.text === (reverse ? "岸" : "bank"));
+    const next = await tab.engine.submit(q.id, wrong);
+    assert.deepEqual([tab.rows.size, next.answers.length, next.questions.map(x => x.id), next.initial, next.skipped.length], [0, 0, [rest.id], 1, 1]);
+    assert.equal(tab.review(), next);
+    assert.equal((await tab.engine.submit(rest.id, rest.options.findIndex(o => o.isCorrect))).status, "completed");
+    tab.setReview({...session, questions: [q], initial: 1});
+    assert.equal(await tab.engine.submit(q.id, wrong), null);
+    assert.equal(tab.review(), null);
+  }
 });

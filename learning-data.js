@@ -230,6 +230,8 @@ export function createLearningData(storage, locks) {
       loadQuiz: () => loadQuiz(revision),
       savedQuiz: () => savedQuiz(revision),
       attempt: id => readAttempt(revision, id),
+      bank: () => bank.read(),
+      bankToken: () => storage.getItem(BANK_STORAGE_KEY),
       saveQuiz: plan => saveQuiz(revision, plan),
       commit: ({event, snapshot, alias, upload, session, schedule, sense}) => {
         if (sense && (sense.guard.revision!==revision ||

@@ -123,12 +123,12 @@ function oneAnswerCheck(bank) {
 }
 
 // A review saved before sense tracking keeps its options too.
-export function reviewStillFits(session, bank) {
+export function reviewQuestionCheck(bank) {
   const oneAnswer = oneAnswerCheck(bank);
   let canSpell;
-  return session.questions.slice(session.index).every(q => q.skill === "spelling"
-    ? (canSpell ??= spellingCheck(bank.words))(q.wordId, q) : oneAnswer(q));
+  return q => q.skill === "spelling" ? (canSpell ??= spellingCheck(bank.words))(q.wordId, q) : oneAnswer(q);
 }
+export const reviewStillFits = (session, bank) => session.questions.slice(session.index).every(reviewQuestionCheck(bank));
 
 // Spelling in a sense round. The catalog can be older than the bank, so words
 // changed since then count with the meanings they have now.
@@ -180,23 +180,23 @@ export function dropChanged(session, fits) {
 
 // Would the current bank still ask exactly this? Meanings match as a whole,
 // like the question builders, never as part of a longer one.
-function quizChecker(plan, remaining, bank, catalog, kinds) {
-  if (plan.senseMode) return senseQuestionCheck(bank, catalog, kinds);
+export function quizQuestionCheck(bank, kinds) {
   const words = new Map(bank.words.map(w => [w.id, w]));
   const senseKeyOf = q => JSON.stringify([q.wordId, q.partOfSpeech, q.meaning]);
-  let matches;
-  if (plan.spellingMode) {
-    const units = [...new Set(remaining.map(q => q.unitId))];
-    const askable = new Set(createSpellingQuiz(bank.words, units, {kinds}).questions.map(senseKeyOf));
-    matches = q => askable.has(senseKeyOf(q));
-  } else {
-    const oneAnswer = oneAnswerCheck(bank);
-    matches = (q, word) => word.chineseMeanings.includes(q.meaning) &&
+  let askable, oneAnswer;
+  const matches = (q, word) => {
+    if (q.skill === "spelling") {
+      askable ??= new Set(createSpellingQuiz(bank.words, [...new Set(bank.words.map(w => w.unitId))], {kinds})
+        .questions.map(senseKeyOf));
+      return askable.has(senseKeyOf(q));
+    }
+    return word.chineseMeanings.includes(q.meaning) &&
       (q.partOfSpeech === word.partOfSpeech || word.partOfSpeech.split(/\s*&\s*/).includes(q.partOfSpeech)) &&
       // Another option may have gained this meaning, which would make two right answers.
-      (plan.advanced || (oneAnswer(q) &&
+      // Authored sentences decide their own options.
+      (q.skill === "cloze" || ((oneAnswer ??= oneAnswerCheck(bank))(q) &&
         q.options.every(o => o.isCorrect || !words.get(o.wordId)?.chineseMeanings.includes(q.meaning))));
-  }
+  };
   return q => {
     const word = words.get(q.wordId);
     return Boolean(word && word.unitId === q.unitId && word.english === q.english && matches(q, word));
@@ -208,7 +208,7 @@ function quizChecker(plan, remaining, bank, catalog, kinds) {
 // with nothing left, returns null.
 export function resumeQuiz({plan: saved, answers}, bank, catalog, kinds) {
   const index = answers.length, unanswered = saved.questions.slice(index);
-  const remaining = unanswered.filter(quizChecker(saved, unanswered, bank, catalog, kinds));
+  const remaining = unanswered.filter(saved.senseMode ? senseQuestionCheck(bank, catalog, kinds) : quizQuestionCheck(bank, kinds));
   const newSkips = unanswered.length - remaining.length;
   if (newSkips && (!saved.senseMode || !remaining.length)) return null;
   const plan = newSkips ? {...saved, questions: saved.questions.slice(0, index).concat(remaining)} : saved;

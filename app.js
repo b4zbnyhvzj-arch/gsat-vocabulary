@@ -1440,7 +1440,7 @@ function rememberQuiz() {
   const current = round;
   current.plan = quizPlan(round, labels);
   quizUnsaved.hidden = true;
-  engine().saveQuiz(current.plan, replacedQuiz)
+  engine().saveQuiz(current.plan, replacedQuiz, sheetKinds)
     .then(saved => { if (!saved && round === current) quizUnsaved.hidden = false; })
     .catch(error => console.warn("無法保存測驗進度，離開後將無法接續：", error));
 }
@@ -2043,14 +2043,15 @@ function stopStaleQuiz() {
 
 // The bank changed this question while it was on screen, so the answer was not
 // recorded. `next` is the stored review without it, or null when nothing is left.
-async function skipChanged(currentRound, next) {
+async function skipChanged(currentRound, next, dropped) {
   stopSpeech();
   invalidateReviewReminder();
   if (round !== currentRound) return;
   const {index, isReview, fromHome, mixed} = round;
+  const gone = new Set(dropped ?? [round.questions[index].id]);
   if (!isReview) {
-    const plan = {...round.plan, questions: round.questions.filter((_, i) => i !== index)};
-    const kept = await engine().trimQuiz(plan, {answered: index, dropped: [round.questions[index].id]})
+    const plan = {...round.plan, questions: round.questions.filter(q => !gone.has(q.id))};
+    const kept = await engine().trimQuiz(plan, {answered: index, dropped: [...gone]})
       .catch(error => { console.warn("無法保存測驗進度：", error); return "gone"; });
     if (round !== currentRound) return;
     if (kept === "stale") return stopStaleQuiz();
@@ -2061,9 +2062,9 @@ async function skipChanged(currentRound, next) {
     if (next) adoptReview(round, next);
     else round.questions = [];
   } else {
-    round.newSkips = 1;
-    round.bankSkipped = (round.bankSkipped ?? 0) + 1;
-    round.questions = round.questions.filter((_, i) => i !== index);
+    round.newSkips = gone.size;
+    round.bankSkipped = (round.bankSkipped ?? 0) + gone.size;
+    round.questions = round.questions.filter(q => !gone.has(q.id));
   }
   round.answer = null;
   if (index < round.questions.length) {
@@ -2146,7 +2147,7 @@ async function answerQuestion(currentRound, index, position) {
     stopSpeech();
     if (round !== currentRound) return;
     if (error.code === "quiz-moved") return stopStaleQuiz();
-    if (error.code === "bank-changed") return skipChanged(currentRound);
+    if (error.code === "bank-changed") return skipChanged(currentRound, null, error.dropped);
     const warning = document.querySelector("#answer-error");
     warning.hidden = false;
     warning.textContent = "無法確認作答進度，請重新開啟核對。" + error.message;
