@@ -720,56 +720,76 @@ async function exercise() {
   check(testedLongEnZh, "320px long en-zh option jump test executed");
   click("#leave-quiz");
   await wait(() => !$("#unit-detail").hidden, "returned from 320px en-zh quiz");
-  // Narrow 320px zh-en test with 3+ line Chinese translation: letter-text centerline aligned before answer, 0 jump on wrong across all 4 options
-  const bank3Line = JSON.parse(localStorage["gsat-vocabulary:bank:v1"]);
-  bank3Line.words.push({
-    id: "w7", unitId: "u", english: "charge", partOfSpeech: "n.",
-    chineseMeanings: ["費用、收費；指控、控告；責任、掌管；充電、負荷；衝鋒、攻擊"],
-    source: {material: "sample", page: null}, verificationStatus: "unverified",
-  });
-  localStorage["gsat-vocabulary:bank:v1"] = JSON.stringify(bank3Line);
-  await load();
-  frame.style.width = "320px";
-  click(".unit-row");
-  await wait(() => !$("#unit-detail").hidden, "open unit detail for 320px 3-line zh-en");
-  const zhRadio320 = frame.contentDocument.querySelector('input[name="unit-direction"][value="zh"]');
-  zhRadio320.checked = true;
-  zhRadio320.dispatchEvent(new Event("change", {bubbles: true}));
-  change("#unit-limit", "all");
-  click("#start-quiz");
-  await wait(() => !$("#quiz-screen").hidden && frame.contentDocument.querySelectorAll(".quiz-option").length === 4, "320px 3-line zh-en started");
-  await wait(() => !$("#quiz-screen").classList.contains("nav-enter-forward") && !$("#quiz-screen").classList.contains("nav-enter-back"), "320px 3-line quiz settled");
-  let testedThreeLine = false;
-  for (let step = 0; step < 8 && !testedThreeLine; step++) {
-    const opts = [...frame.contentDocument.querySelectorAll(".quiz-option")];
-    const hasCharge = opts.some(b => b.textContent.includes("charge"));
-    if (hasCharge) {
-      check(!opts.some(b => b.textContent.includes("費用、收費")), "320px zh-en does not leak 3-line translation before answer");
+  // Narrow 320px zh-en sweep (lengths 20..45 chars) forcing charge as BOTH wrong-clicked (X icon) and correct (check icon) -> 0 jump across all 4 options
+  const chargeBase = "收費；指控；充電；負責；掌管；向前衝；要求支付費用；將某項任務交給某人負責；詳細補充說明測試文字";
+  const sweepBank = {
+    schemaVersion: 1,
+    units: [{id: "u", name: "Unit", textbook: "B"}],
+    words: [
+      {id: "wc", unitId: "u", english: "charge", partOfSpeech: "n.", chineseMeanings: [chargeBase], source: {material: "sample", page: null}, verificationStatus: "unverified"},
+      {id: "wa", unitId: "u", english: "apple", partOfSpeech: "n.", chineseMeanings: ["蘋果"], source: {material: "sample", page: null}, verificationStatus: "unverified"},
+      {id: "wb", unitId: "u", english: "bridge", partOfSpeech: "n.", chineseMeanings: ["橋樑"], source: {material: "sample", page: null}, verificationStatus: "unverified"},
+      {id: "wd", unitId: "u", english: "desk", partOfSpeech: "n.", chineseMeanings: ["書桌"], source: {material: "sample", page: null}, verificationStatus: "unverified"},
+    ],
+    quizSettings: {wordSettings: {}, excludedPairs: []},
+  };
+  for (const len of [20, 26, 31, 32, 33, 34, 38, 45]) {
+    sweepBank.words[0].chineseMeanings = [chargeBase.slice(0, len)];
+    localStorage["gsat-vocabulary:bank:v1"] = JSON.stringify(sweepBank);
+    await load();
+    frame.style.width = "320px";
+    click(".unit-row");
+    await wait(() => !$("#unit-detail").hidden, "320px sweep unit detail len=" + len);
+    const zhRadio320 = frame.contentDocument.querySelector('input[name="unit-direction"][value="zh"]');
+    zhRadio320.checked = true;
+    zhRadio320.dispatchEvent(new Event("change", {bubbles: true}));
+    change("#unit-limit", "all");
+    click("#start-quiz");
+    await wait(() => !$("#quiz-screen").hidden && frame.contentDocument.querySelectorAll(".quiz-option").length === 4, "320px sweep start len=" + len);
+    await wait(() => !$("#quiz-screen").classList.contains("nav-enter-forward") && !$("#quiz-screen").classList.contains("nav-enter-back"), "320px sweep settled len=" + len);
+    let sawChargeAsWrong = false, sawChargeAsCorrect = false;
+    for (let step = 0; step < 4 && !(sawChargeAsWrong && sawChargeAsCorrect); step++) {
+      const opts = [...frame.contentDocument.querySelectorAll(".quiz-option")];
+      const chargeIdx = opts.findIndex(b => b.textContent.includes("charge"));
+      const promptText = $("#question-meaning").textContent;
+      const chargeIsPrompt = promptText === sweepBank.words[0].chineseMeanings[0];
       check(opts.every(b => {
         const lr = b.querySelector(".quiz-option-letter").getBoundingClientRect();
         const tr = b.querySelector(".quiz-option-text").getBoundingClientRect();
         return Math.abs((lr.top + lr.height / 2) - (tr.top + tr.height / 2)) <= 2;
-      }), "320px zh-en 3-line option keeps letter-text vertical centerline");
-      const before3 = opts.map(b => b.getBoundingClientRect());
-      const prompt3 = $("#question-meaning").textContent;
-      const wrong3 = opts.findIndex(b => bank3Line.words.some(w => !w.chineseMeanings.some(m => m.includes(prompt3)) && b.textContent.includes(w.english)));
-      opts[wrong3 >= 0 ? wrong3 : 0].click();
-      await wait(() => !$("#next-question").hidden, "320px 3-line zh-en wrong shown");
-      const after3 = opts.map(b => b.getBoundingClientRect());
-      check(before3.every((r, i) => Math.abs(r.left - after3[i].left) <= 2 && Math.abs(r.top - after3[i].top) <= 2 && Math.abs(r.width - after3[i].width) <= 2 && Math.abs(r.height - after3[i].height) <= 2), "320px 3-line translation causes zero option jump across all 4 options");
-      testedThreeLine = true;
-      break;
+      }), "320px sweep centerline len=" + len);
+      const beforeR = opts.map(b => b.getBoundingClientRect());
+      if (chargeIsPrompt && !sawChargeAsCorrect) {
+        // Click a non-charge wrong option so charge gets the check icon + translation
+        const otherIdx = opts.findIndex((_, i) => i !== chargeIdx);
+        opts[otherIdx].click();
+        await wait(() => !$("#next-question").hidden, "320px sweep charge-as-correct wrong shown len=" + len);
+        const afterR = opts.map(b => b.getBoundingClientRect());
+        check(beforeR.every((r, i) => Math.abs(r.left - afterR[i].left) <= 2 && Math.abs(r.top - afterR[i].top) <= 2 && Math.abs(r.width - afterR[i].width) <= 2 && Math.abs(r.height - afterR[i].height) <= 2), "320px sweep charge-as-correct zero jump len=" + len);
+        sawChargeAsCorrect = true;
+        click("#next-question");
+      } else if (!chargeIsPrompt && !sawChargeAsWrong) {
+        // Click charge as the wrong option so charge gets the X icon + translation
+        opts[chargeIdx].click();
+        await wait(() => !$("#next-question").hidden, "320px sweep charge-as-wrong shown len=" + len);
+        const afterR = opts.map(b => b.getBoundingClientRect());
+        check(beforeR.every((r, i) => Math.abs(r.left - afterR[i].left) <= 2 && Math.abs(r.top - afterR[i].top) <= 2 && Math.abs(r.width - afterR[i].width) <= 2 && Math.abs(r.height - afterR[i].height) <= 2), "320px sweep charge-as-wrong zero jump len=" + len);
+        sawChargeAsWrong = true;
+        click("#next-question");
+      } else {
+        opts[chargeIsPrompt ? (chargeIdx === 0 ? 1 : 0) : chargeIdx].click();
+        await wait(() => !$("#next-question").hidden, "320px sweep advance len=" + len);
+        click("#next-question");
+      }
+      await wait(() => !$("#result-screen").hidden || $("#question-count").textContent.startsWith((step + 2) + " /"), "320px sweep next len=" + len);
     }
-    const prompt3 = $("#question-meaning").textContent;
-    const ok3 = opts.findIndex(b => bank3Line.words.some(w => w.chineseMeanings.some(m => m.includes(prompt3)) && b.textContent.includes(w.english)));
-    opts[ok3 >= 0 ? ok3 : 0].click();
-    await wait(() => !$("#next-question").hidden || $("#question-count").textContent.startsWith((step + 2) + " /") || !$("#result-screen").hidden, "advance 320px 3-line zh-en");
-    if (!$("#next-question").hidden) click("#next-question");
+    check(sawChargeAsWrong && sawChargeAsCorrect, "320px sweep tested both wrong and correct for charge len=" + len);
   }
-  check(testedThreeLine, "320px 3-line translation test executed");
   frame.style.width = prevWidth;
-  click("#leave-quiz");
-  await wait(() => !$("#unit-detail").hidden, "returned from 320px 3-line zh-en quiz");
+  localStorage["gsat-vocabulary:bank:v1"] = JSON.stringify(bankWithEx);
+  await load();
+  click(".unit-row");
+  await wait(() => !$("#unit-detail").hidden, "restored bankWithEx after 320px sweep");
   // Sense example in quiz wrong feedback: hidden before answer -> shown after wrong on scheme -> cleared on next question
   const spRadio2 = frame.contentDocument.querySelector('input[name="unit-direction"][value="spelling"]');
   spRadio2.checked = true;
