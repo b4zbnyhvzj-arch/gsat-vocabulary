@@ -58,6 +58,7 @@ export const saveReview = (revision, value) => transaction(s => s.put({id: sessi
 // because older versions refuse a backup with unknown keys there.
 const quizKey = revision => ["quiz-v1", revision ?? ""];
 export const saveQuiz = (revision, value) => transaction(s => s.put({id: quizKey(revision), value}));
+export const savedQuizId = async revision => (await get(quizKey(revision)))?.value?.id ?? null;
 export async function loadQuiz(revision) {
   const plan = (await get(quizKey(revision)))?.value;
   if (!plan) return null;

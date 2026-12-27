@@ -1,6 +1,6 @@
-import {buildSession, current, nextSession, summary,
+import {buildSession, current, quizInProgress, nextSession, summary,
   startSenseSession, currentSense, nextSenseSession, senseSummary} from "./review-session.js";
-export {questionSource, quizInProgress, quizPlan, resumeQuiz, missedQuestion, scoreId} from "./review-session.js";
+export {questionSource, quizInProgress, quizPlan, resumeQuiz, missedQuestion, scoreId, reviewStillFits} from "./review-session.js";
 import {recordAnswer, randomId, skillKey, senseKey, senseSkillKey, independentRecall} from "./learning-record.js";
 import {masteryIndex, mastery, overall, masteryRatio, schoolDay, DAY, MASTERY} from "./mastery.js";
 import {schedule} from "./review-scheduler.js";
@@ -276,6 +276,24 @@ function dailyQuestions(picks) {
   })));
 }
 
+// Only one unfinished quiz can be continued later, and every tab shares its place.
+// Runs in the same lock as the answer. A round that lost the place before its first
+// answer takes it back, unless another round has answers of its own. `held` means
+// this round had the place after an answer, so losing it was the learner's choice.
+async function keepQuiz(store, keep) {
+  if (!keep) return undefined;
+  try {
+    if (await store.savedQuizId() === keep.plan.id) return true;
+    if (keep.held || quizInProgress(await store.loadQuiz())) return false;
+    await store.saveQuiz(keep.plan);
+    return true;
+  } catch (error) {
+    // The answer itself is already stored.
+    console.warn("無法保存測驗進度：", error);
+    return false;
+  }
+}
+
 // App constructs short-lived engines. Share only the replay index, keyed by
 // the locked data owner, restore revision and atomic IndexedDB sequence.
 const indexes = new WeakMap();
@@ -350,10 +368,18 @@ export function reviewEngine(data, revision, policy = schedule) {
       if (session?.id !== id || session.status !== "completed") throw Error("工作階段未完成或已變更。");
       return summary(session, await store.history());
     }),
-    saveQuiz: plan => locked(store => store.saveQuiz(plan)),
+    // Never overwrites answered progress unless it is the round the learner gave up.
+    saveQuiz: (plan, replacing = null) => locked(async store => {
+      const saved = await store.loadQuiz();
+      if (quizInProgress(saved) && ![plan.id, replacing].includes(saved.plan.id)) return false;
+      await store.saveQuiz(plan);
+      return true;
+    }),
     loadQuiz: () => locked(store => store.loadQuiz()),
     abandonQuiz: id => locked(async store => {
-      if ((await store.loadQuiz())?.plan.id === id) await store.saveQuiz(null);
+      if ((await store.loadQuiz())?.plan.id !== id) return false;
+      await store.saveQuiz(null);
+      return true;
     }),
     // Ordinary and authored quizzes share exactly the same scoring/journal boundary.
     quiz: (q, response, context, progress) => {
@@ -362,7 +388,7 @@ export function reviewEngine(data, revision, policy = schedule) {
         const snapshot = {...progress, completedAt: event.at, totalQuestions: progress.totalQuestions + 1,
           correctCount: progress.correctCount + Number(event.isCorrect)};
         await store.commit({event, snapshot, alias: context.alias, upload: context.upload, schedule: policy});
-        return {event, snapshot};
+        return {event, snapshot, kept: await keepQuiz(store, context.keep)};
       });
     },
   };
@@ -575,7 +601,7 @@ export function senseReviewEngine(data, revision, policy = schedule) {
           sense: {guard: tx.guard, prior},
         });
         invalidate();
-        return {event, snapshot};
+        return {event, snapshot, kept: await keepQuiz(tx, context.keep)};
       });
     },
 

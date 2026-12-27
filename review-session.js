@@ -1,4 +1,7 @@
-import {reviewQuestions, createSpellingQuiz} from "./quiz.js";
+import {reviewQuestions, createSpellingQuiz, meaningKeys} from "./quiz.js";
+import {createOptionCheck, createSpellingCheck} from "./adaptive-quiz.js";
+import {previewSenseWord} from "./sense-model.js";
+import {quizReadyWords} from "./bank.js";
 import {randomId, skillKey, senseSkillKey, skills} from "./learning-record.js";
 import {masteryIndex, mastery} from "./mastery.js";
 
@@ -97,6 +100,50 @@ export const missedQuestion = (question, event) => ({
 
 export const scoreId = (round, unitId) => round.mixed ? round.id + ":" + round.mixed.indexOf(unitId) : round.id;
 
+// Options are fixed when a round starts. Since then the asked word may have gained
+// the meaning of a wrong option, or a wrong option the asked meaning. Either way a
+// right answer would be marked wrong. Compares like createQuestion, so an unchanged
+// bank always passes. Returns whether a question still has one right answer.
+function oneAnswerCheck(bank) {
+  const words = new Map(bank.words.map(w => [w.id, w]));
+  const headword = word => JSON.stringify([word.unitId, word.english.toLowerCase()]);
+  const own = new Map();
+  for (const word of quizReadyWords(bank.words)) {
+    const name = headword(word);
+    own.set(name, (own.get(name) ?? []).concat(word.chineseMeanings.flatMap(meaningKeys)));
+  }
+  return q => {
+    const word = words.get(q.wordId), wrong = q.options.filter(o => !o.isCorrect);
+    if (q.skill === "en-zh") {
+      const keys = new Set([...own.get(headword(word)) ?? [], ...word.chineseMeanings.flatMap(meaningKeys)]);
+      return !wrong.some(o => meaningKeys(o.text).some(k => keys.has(k)));
+    }
+    const asked = new Set(meaningKeys(q.meaning));
+    return !wrong.some(o => {
+      if (typeof o.translation !== "string") return false;
+      // Overlaps the round already started with are the author's choice.
+      const before = new Set(meaningKeys(o.translation));
+      return words.get(o.wordId)?.chineseMeanings.flatMap(meaningKeys).some(k => asked.has(k) && !before.has(k));
+    });
+  };
+}
+
+// A review saved before sense tracking keeps its options too.
+export function reviewStillFits(session, bank) {
+  const words = new Set(bank.words.map(w => w.id)), oneAnswer = oneAnswerCheck(bank);
+  return session.questions.slice(session.index).every(q =>
+    q.skill === "spelling" || !words.has(q.wordId) || oneAnswer(q));
+}
+
+// Spelling in a sense round. The catalog can be older than the bank, so words
+// changed since then count with the meanings they have now.
+function senseSpellingCheck(bank, catalog, unchanged, kinds) {
+  const words = new Map(bank.words.map(w => [w.id, w])), known = new Map(catalog.words.map(w => [w.wordId, w]));
+  const latest = bank.words.map(w => known.has(w.id) && unchanged(w) ? known.get(w.id) : previewSenseWord(w, {kinds}));
+  const canSpell = createSpellingCheck(latest, words, catalog.conflicts);
+  return (q, sense) => canSpell(known.get(q.wordId), sense);
+}
+
 // Would the current bank still ask exactly this? Meanings match as a whole,
 // like the question builders, never as part of a longer one.
 function quizChecker(plan, remaining, bank, catalog, kinds) {
@@ -109,10 +156,14 @@ function quizChecker(plan, remaining, bank, catalog, kinds) {
     const built = catalog?.bankToken && catalog.bankToken !== JSON.stringify(bank)
       ? new Map(JSON.parse(catalog.bankToken).words.map(w => [w.id, w])) : words;
     const cells = w => JSON.stringify([w?.partOfSpeech, w?.chineseMeanings, w?.senses]);
+    const unchanged = w => cells(built.get(w.id)) === cells(w);
+    const oneAnswer = createOptionCheck(bank.words);
+    const canSpell = remaining.some(q => q.skill === "spelling") && catalog &&
+      senseSpellingCheck(bank, catalog, unchanged, kinds);
     matches = (q, word) => {
       const sense = senses.get(q.senseId);
       return sense && sense.pos === q.partOfSpeech && sense.meaningZh === q.meaning &&
-        cells(built.get(q.wordId)) === cells(word) &&
+        unchanged(word) && (q.skill === "spelling" ? canSpell(q, sense) : oneAnswer(q)) &&
         (q.skill !== "context-sense" || sense.examples.some(e => e.exampleId === q.exampleId &&
           e.quizAllowed && e.sentence === q.prompt));
     };
@@ -121,10 +172,12 @@ function quizChecker(plan, remaining, bank, catalog, kinds) {
     const askable = new Set(createSpellingQuiz(bank.words, units, {kinds}).questions.map(senseKeyOf));
     matches = q => askable.has(senseKeyOf(q));
   } else {
+    const oneAnswer = oneAnswerCheck(bank);
     matches = (q, word) => word.chineseMeanings.includes(q.meaning) &&
       (q.partOfSpeech === word.partOfSpeech || word.partOfSpeech.split(/\s*&\s*/).includes(q.partOfSpeech)) &&
       // Another option may have gained this meaning, which would make two right answers.
-      (plan.advanced || q.options.every(o => o.isCorrect || !words.get(o.wordId)?.chineseMeanings.includes(q.meaning)));
+      (plan.advanced || (oneAnswer(q) &&
+        q.options.every(o => o.isCorrect || !words.get(o.wordId)?.chineseMeanings.includes(q.meaning))));
   }
   return q => {
     const word = words.get(q.wordId);

@@ -293,7 +293,7 @@ async function exercise() {
   let stale=false;
   try { await engine.resume(); } catch { stale=true; }
   check(stale,"stale tab permitted");
-  await wait(async()=> (await caches.keys()).some(k=>k.includes("v0.19.19")),"sw install");
+  await wait(async()=> (await caches.keys()).some(k=>k.includes("v0.19.20")),"sw install");
   for(const path of ["review","review-session","mastery","confusion","learning-record","review-scheduler","sense-model","sense-migration","sense-mastery-config","sense-mastery","adaptive-config","adaptive-quiz","sense-review"])
     await wait(async()=>!!await caches.match("/"+path+".js"),"offline "+path);
   await navigator.serviceWorker.ready;
@@ -1611,6 +1611,74 @@ async function exercise() {
         click(homeBox+" .review-abandon-btn");
         await wait(()=>$(homeBox).hidden,"stale round ended");
       }
+    }
+    // Two tabs share one place for an unfinished quiz.
+    const tab=document.createElement("iframe");
+    document.body.append(tab);
+    const other=q=>tab.contentDocument.querySelector(q);
+    const openOther=async()=>{
+      await new Promise(resolve=>{tab.onload=resolve;tab.src="/";});
+      await wait(()=>other(".unit-row"),"other tab");
+      tab.contentWindow.confirm=()=>true;
+      other(".unit-row").click();
+      await wait(()=>!other("#unit-detail").hidden,"other unit");
+    };
+    const startOther=async n=>{
+      const before=(await saved())?.plan.id;
+      other("#unit-limit").value="custom"; other("#unit-limit").dispatchEvent(new Event("change",{bubbles:true}));
+      other("#unit-limit-custom").value=String(n); other("#start-quiz").click();
+      await wait(async()=>{const s=await saved(); return s && s.plan.id!==before && s.plan.questions.length===n;},"other round saved");
+    };
+    // The stored round may be the other tab's, so answer what this one shows.
+    const miss0=async()=>{click("#unsure-answer"); await wait(()=>!$("#next-question").hidden,"first answered");};
+    for(const dir of ["zh","adaptive"]){
+      // Both open before either answers: the first to answer can continue, the other is told.
+      await load(); await openUnit(); await start(dir,3);
+      const first=(await saved()).plan.id, rows=(await historyRows()).length;
+      await openOther(); await startOther(2);
+      await miss0();
+      check((await saved()).plan.id===first && $("#quiz-unsaved").hidden,"first answer keeps its round "+dir);
+      other("#unsure-answer").click();
+      await wait(()=>!other("#next-question").hidden,"other answered");
+      check(!other("#quiz-unsaved").hidden && other("#quiz-unsaved").getClientRects().length && (await saved()).plan.id===first,"other tab is told "+dir);
+      await load(); await wait(()=>!$(homeBox).hidden,"first round still offered");
+      check($(homeBox+" .review-resume-meta").textContent.includes("第 2 / 3 題") && (await historyRows()).length===rows+2,"nothing lost "+dir);
+      // The other tab gives that round up. Buttons still naming it must not touch the new one.
+      for(const box of [homeBox,detailBox]){
+        if(box===detailBox){
+          await openUnit(); await wait(()=>!$(detailBox).hidden,"detail banner");
+        }
+        const shown=(await saved()).plan.id;
+        await openOther(); await startOther(2);
+        other("#unsure-answer").click(); await wait(()=>!other("#next-question").hidden,"new round answered");
+        const now=(await saved()).plan.id, count=(await historyRows()).length;
+        check(now!==shown && other("#quiz-unsaved").hidden,"new round took over");
+        // A background refresh may have come first, so name the old round again.
+        $(box).dataset.quizId=shown;
+        click(box+(dir==="zh"?" .review-abandon-btn":" .review-resume-banner"));
+        await wait(()=>!$(box+" .form-error").hidden,"stale button explained");
+        check((await saved()).plan.id===now && (await historyRows()).length===count && $("#quiz-screen").hidden &&
+          $(box+" .review-resume-meta").textContent.includes("第 2 / 2 題"),"stale button only refreshes "+dir);
+      }
+      click(detailBox+" .review-abandon-btn");
+      await wait(()=>$(detailBox).hidden,"named round ended");
+      check((await saved())===null,"the refreshed button ends the round it names");
+    }
+    tab.remove();
+    {
+      // The home review card has the same button. Another tab ends that review and starts one.
+      const bank=JSON.parse(localStorage["gsat-vocabulary:bank:v1"]);
+      const {revision}=await data.open(), reviews=senseReviewEngine(data,revision), older=await reviews.activeSession();
+      if(older) await (older.version===2?reviews:reviewEngine(data,revision)).abandon(older.id);
+      const begin=async()=>{const s=await reviews.start(bank,{mode:"smart"}); check(s.status==="active","home review started"); return s.id;};
+      const shown=await begin();
+      await load(); await wait(()=>!$("#home-review-abandon").hidden,"home review offered");
+      await reviews.abandon(shown); const now=await begin(), count=(await historyRows()).length;
+      click("#home-review-abandon");
+      await wait(()=>!$("#home-review-error").hidden,"stale review button explained");
+      check((await reviews.activeSession())?.id===now && (await historyRows()).length===count,"stale review button ended another review");
+      click("#home-review-abandon");
+      await wait(async()=>!await reviews.activeSession(),"named review ended");
     }
   }
   return timings.join(",");

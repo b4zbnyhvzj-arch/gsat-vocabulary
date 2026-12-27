@@ -34,7 +34,7 @@ function prepareWord(word, isAnswer, setting) {
   return { word, headword, parts, partOfSpeech, meaning, verbText: hasVerbForms ? forms.join(" / ") : null };
 }
 
-function meaningKeys(text) {
+export function meaningKeys(text) {
   return text.normalize("NFKC").toLowerCase().split(/[;、,／/]/u)
     .map(part=>part.replace(/\s+/g,"")).filter(Boolean);
 }

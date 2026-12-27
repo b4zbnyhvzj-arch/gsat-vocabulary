@@ -178,6 +178,23 @@ export function createSpellingCheck(words, raw, conflicts = []) {
   };
 }
 
+// The factory never offers a wrong option whose meaning also answers the prompt.
+// Its options may be older than these words, so ask again whether that still holds.
+export function createOptionCheck(words) {
+  const tokens = meaning => glosses(meaning).flatMap(g =>
+    conflictGroup.has(g) ? [g,"#"+conflictGroup.get(g)] : [g]);
+  const heads = new Map(), names = new Map();
+  for (const {id,english,chineseMeanings} of words) {
+    const name = key(english);
+    names.set(id,name);
+    if (!heads.has(name)) heads.set(name,new Set());
+    for (const meaning of chineseMeanings) for (const token of tokens(meaning)) heads.get(name).add(token);
+  }
+  const answers = (name,meaning) => tokens(meaning).some(token => heads.get(name)?.has(token));
+  return q => q.options.every(o => o.isCorrect || !(q.skill === "zh-en"
+    ? answers(names.get(o.wordId),q.meaning) : answers(key(q.english),o.text)));
+}
+
 export function createSenseFactory(ctx) {
   const {bank,catalog,approvedPairs} = ctx;
   const requireApproved = disambiguationMode(ctx)==="strict";
