@@ -1,3 +1,4 @@
+import {reconcileCatalog} from "../sense-model.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {createSpellingQuiz} from "../quiz.js";
@@ -97,4 +98,51 @@ test("createSpellingQuiz without catalog matches createSenseFactory with catalog
   const addrWithCat = withCatalog.filter(q => q.wordId === "address").map(q => `${q.partOfSpeech} ${q.meaning}`).sort();
   assert.deepEqual(addrNoCat, addrWithCat);
   assert.equal(addrNoCat.length, 3);
+});
+
+function assertSpellingParity(bank, units, kinds = new Map()) {
+  const preview = createSpellingQuiz(bank.words, units, {quizSettings:bank.quizSettings, kinds});
+  const catalog = reconcileCatalog(bank, {sourceKey:"fixture", kinds});
+  const factory = createSenseFactory({bank, catalog});
+  const actual = catalog.words.filter(w => units.includes(w.unitId))
+    .flatMap(w => w.senses.map(s => factory.build(s.senseId, "spelling"))).filter(Boolean);
+  const prompts = questions => questions.map(q =>
+    [q.unitId, q.wordId, q.english, q.partOfSpeech, q.meaning]).sort();
+  assert.deepEqual(prompts(preview.questions), prompts(actual));
+  return preview.questions.map(q => [q.english, q.partOfSpeech, q.meaning].join(" ")).sort();
+}
+
+test("structured semicolon glosses retain the explicit verb POS in spelling preflight", () => {
+  const {bank} = makeFixture();
+  const address = bank.words[0];
+  address.chineseMeanings[1] = address.senses[1].meaning = "處理；應對";
+  const questions = assertSpellingParity(bank, ["u"]);
+  assert.deepEqual(questions.filter(q => q.startsWith("address ")),
+    ["address n. 地址", "address v. 處理", "address v. 應對", "address v. 向……發表演說"].sort());
+});
+
+test("spelling parity across unit scopes, structured, inline and unmapped meanings", () => {
+  const noun = (id, meaning) => makeWord(id, "b", id, "n.", [meaning]);
+  const {bank:fixture} = makeFixture();
+  const cases = [
+    [makeWord("address","a","address","n.",["地址；v. 演講；v. 處理"]), noun("location","地址"), noun("speech","演講")],
+    [makeWord("bike","a","bike","n.",["腳踏車"]), {...noun("bicycle","自行車"),
+      chineseMeanings:["自行車","腳踏車"], senses:[{partOfSpeech:"n.",meaning:"自行車"}]}],
+    [{...fixture.words[0],unitId:"a"}, noun("location","處理")],
+    [makeWord("address","a","address","n.",["地址（住家；公司）；v.處理;應對"]), noun("location","應對")],
+  ];
+  for (const words of cases) {
+    const bank = {schemaVersion:1, units:["a","b"].map(id => ({id,name:id})), words,
+      quizSettings:words[0].senses ? fixture.quizSettings : {wordSettings:{},excludedPairs:[]}};
+    for (const scope of [["a"],["b"],["a","b"]]) {
+      const prompts = assertSpellingParity(bank, scope);
+      if (words === cases[0] && scope.includes("b")) assert.ok(prompts.includes("speech n. 演講"));
+    }
+  }
+});
+
+test("spelling preflight honors the same Sheets phrase classification as the catalog", () => {
+  const {bank} = makeFixture();
+  const prompts = assertSpellingParity(bank, ["u"], new Map([["address","片語"]]));
+  assert.ok(!prompts.some(q => q.startsWith("address ")));
 });

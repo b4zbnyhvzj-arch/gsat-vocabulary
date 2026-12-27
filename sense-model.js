@@ -98,6 +98,22 @@ function candidates(word, source) {
   return dropRepeats(result);
 }
 
+// Cold spelling counts need the same candidates, without allocating persistent IDs.
+export function previewSenseWord(word, source = {}) {
+  const list = candidates(word, source);
+  const view = {wordId:word.id, english:word.english, kind:phrase(word, source) ? "phrase" : "word", senses:list};
+  if (list.length < 2) return view;
+  const fingerprints = list.map(c => makeFingerprint("", word.id, c.pos, c.meaningZh));
+  const seen = new Set(), duplicates = new Set();
+  for (const fp of fingerprints) {
+    if (seen.has(fp)) duplicates.add(fp);
+    seen.add(fp);
+  }
+  // Reconciliation leaves competing claims pending.
+  view.senses = list.filter((_, i) => !duplicates.has(fingerprints[i]));
+  return view;
+}
+
 function approvalRows(src) {
   // An empty call-site override must not shadow the reviewed static manifest.
   const embedded = src.content?.approved ?? [];

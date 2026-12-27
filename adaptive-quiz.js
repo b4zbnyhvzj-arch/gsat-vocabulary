@@ -126,6 +126,28 @@ function liveSynonyms(word,source,synonyms) {
   return terms.flatMap(t=>t instanceof Set ? [...t] : t ?? []);
 }
 
+// Both cold preflight and live questions check all units, including words
+// with pending verb forms. Only parsed senses can supply a part of speech.
+export function createSpellingCheck(words) {
+  const index = new Map();
+  const tokens = sense => glosses(sense.meaningZh).map(g => posKey(sense.pos)+":"+g);
+  for (const word of words) {
+    const name = key(word.english);
+    if (!name) continue;
+    for (const sense of word.senses) {
+      for (const token of tokens(sense)) {
+        if (!index.has(token)) index.set(token,new Set());
+        index.get(token).add(name);
+      }
+    }
+  }
+  return (word, sense) => {
+    if (word.kind !== "word" || !word.english.trim() || word.english.length > 200) return false;
+    const keys = tokens(sense);
+    return keys.length > 0 && keys.every(k => index.get(k)?.size === 1);
+  };
+}
+
 export function createSenseFactory(ctx) {
   const {bank,catalog,approvedPairs} = ctx;
   const requireApproved = disambiguationMode(ctx)==="strict";
@@ -134,26 +156,18 @@ export function createSenseFactory(ctx) {
   const ready = new Set(quizReadyWords(bank.words).map(w => w.id));
   const raw = new Map(bank.words.map(w => [w.id,w]));
   const units = new Map(bank.units.map(u => [u.id,u]));
-  const heads = new Map(), entries = new Map(), spelling = new Map();
+  const heads = new Map(), entries = new Map();
+  const canSpell = createSpellingCheck(catalog.words);
   // Aggregate even non-testable meanings and homographs before checking alternatives.
-  function index(english, pos, meaning) {
+  function index(english, meaning) {
     const name = key(english);
     if (!heads.has(name)) heads.set(name,{forms:new Set([name]), meanings:new Set(), senses:[], blocked:new Set(), groups:new Set()});
     const head = heads.get(name);
-    for (const gloss of glosses(meaning)) {
-      head.meanings.add(gloss);
-      const token = posKey(pos)+":"+gloss;
-      if (!spelling.has(token)) spelling.set(token,new Set());
-      spelling.get(token).add(name);
-    }
+    for (const gloss of glosses(meaning)) head.meanings.add(gloss);
     return head;
   }
   for (const w of bank.words) {
-    for (const meaning of w.chineseMeanings) {
-      const positions = w.senses?.filter(s=>s.meaning===meaning).map(s=>s.partOfSpeech);
-      for (const pos of positions?.length ? positions : w.partOfSpeech?.split(/\s*&\s*/) ?? ["未標示"])
-        index(w.english,pos,meaning);
-    }
+    for (const meaning of w.chineseMeanings) index(w.english,meaning);
   }
   for (const word of catalog.words) {
     const source = raw.get(word.wordId);
@@ -164,7 +178,7 @@ export function createSenseFactory(ctx) {
     const terms = [...(source.learning?.synonyms ?? []),...(Array.isArray(synonyms) ? synonyms : []),
       ...liveSynonyms(word,ctx.source,ctx.synonyms)];
     for (const sense of word.senses) {
-      const head = index(word.english,sense.pos,sense.meaningZh);
+      const head = index(word.english,sense.meaningZh);
       head.senses.push(sense);
       for (const form of formsFor(full,sense.pos)) head.forms.add(form);
       for (const term of terms) {
@@ -230,8 +244,7 @@ export function createSenseFactory(ctx) {
     const {word,sense,head} = target;
     const prompt = sense.pos+" "+sense.meaningZh;
     if (skill === "spelling") {
-      if (word.english.length > 200 || glosses(sense.meaningZh).some(g =>
-          spelling.get(posKey(sense.pos)+":"+g).size > 1)) return null;
+      if (!canSpell(word,sense)) return null;
       return {prompt,options:[],exampleId:null,range:null};
     }
     if (!["zh-en","en-zh","context-sense"].includes(skill)) return null;

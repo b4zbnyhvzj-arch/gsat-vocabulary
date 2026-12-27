@@ -1,3 +1,5 @@
+import {previewSenseWord} from "./sense-model.js";
+import {createSpellingCheck} from "./adaptive-quiz.js";
 import {isBaseOnlyVerb} from "./verb-lexicon.js";
 
 const verbParts = new Set(["v.", "vt.", "vi."]);
@@ -149,92 +151,23 @@ export function reviewQuestions(bank) {
   };
 }
 
-function spellingSenses(word, setting) {
-  const entry = prepareWord(word, false, setting);
-  const posRe = /^(n\.|v\.|vt\.|vi\.|adj\.|adv\.|prep\.|conj\.|pron\.|int\.|art\.|aux\.|phr\.)\s+(.+)$/iu;
-  const out = [];
-  const seen = new Set();
-  const push = (pos, meaning) => {
-    const p = String(pos ?? "").trim();
-    const m = String(meaning ?? "").trim();
-    if (!p || !m) return;
-    const key = p.toLowerCase() + "\0" + m;
-    if (seen.has(key)) return;
-    seen.add(key);
-    out.push({partOfSpeech: p, meaning: m});
-  };
-  const mappedMeanings = new Set();
-  if (Array.isArray(word.senses) && word.senses.length) {
-    for (const s of word.senses) {
-      push(s.partOfSpeech, s.meaning);
-      const m = String(s.meaning ?? "").trim();
-      if (m) mappedMeanings.add(m);
-    }
-  }
-  const basePos = entry.partOfSpeech ?? (entry.parts.length === 1 ? entry.parts[0] : "");
-  const fallbackParts = basePos ? [basePos] : entry.parts;
-  for (const raw of word.chineseMeanings ?? []) {
-    const segments = String(raw ?? "").split(/[;；\r\n]+/u).map(s => s.trim()).filter(Boolean);
-    let currentPos = basePos;
-    for (const seg of segments) {
-      const match = seg.match(posRe);
-      if (match) {
-        currentPos = match[1];
-        push(currentPos, match[2]);
-      } else if (mappedMeanings.has(seg)) {
-        continue;
-      } else if (currentPos) {
-        push(currentPos, seg);
-      } else {
-        for (const p of fallbackParts) push(p, seg);
-      }
-    }
-  }
-  return out;
-}
-
-export function createSpellingQuiz(words, unitIds, { quizSettings, random = Math.random, limit } = {}) {
+export function createSpellingQuiz(words, unitIds, { kinds, random = Math.random, limit } = {}) {
   if (!Array.isArray(unitIds) || unitIds.length === 0) throw Error("請選擇至少一個單元。");
   if (limit !== undefined && limit !== null && (!Number.isInteger(limit) || limit < 1)) {
     throw Error("抽題數必須是正整數。");
   }
-  const settings = quizSettings?.wordSettings ?? {};
-  const posKey = pos => String(pos ?? "").trim().toLowerCase().replace(/^v[ti]\.$/u, "v.");
-  const index = new Map();
-  const sensesByWord = new Map();
-  for (const word of words) {
-    const headword = String(word.english ?? "").trim().toLowerCase();
-    if (!headword) continue;
-    const senses = spellingSenses(word, Object.hasOwn(settings, word.id) ? settings[word.id] : undefined);
-    sensesByWord.set(word.id, senses);
-    for (const {partOfSpeech: p, meaning: m} of senses) {
-      for (const key of meaningKeys(m)) {
-        const bucketKey = posKey(p) + ":" + key;
-        if (!index.has(bucketKey)) index.set(bucketKey, new Set());
-        index.get(bucketKey).add(headword);
-      }
-    }
-  }
+  const preview = words.map(word => previewSenseWord(word, {kinds}));
+  const canSpell = createSpellingCheck(preview);
   const scope = new Set(unitIds);
   const buildable = [];
   let skipped = 0;
-  for (const word of words) {
+  for (const [i, word] of words.entries()) {
     if (!scope.has(word.unitId)) continue;
-    const english = String(word.english ?? "").trim();
-    const senses = sensesByWord.get(word.id) ?? [];
-    if (!english || english.length > 200 || !senses.length) {
-      skipped++;
-      continue;
-    }
-    for (const {partOfSpeech, meaning} of senses) {
-      if (word.pendingVerbForms || posKey(partOfSpeech) === "phr.") {
-        skipped++;
-        continue;
-      }
-      const keys = meaningKeys(meaning);
-      const unique = Boolean(keys.length &&
-        keys.every(k => (index.get(posKey(partOfSpeech) + ":" + k)?.size ?? 0) === 1));
-      if (!unique) {
+    const {english, senses} = preview[i];
+    if (!senses.length) skipped++;
+    for (const sense of senses) {
+      const {pos:partOfSpeech, meaningZh:meaning} = sense;
+      if (word.pendingVerbForms || !canSpell(preview[i], sense)) {
         skipped++;
         continue;
       }

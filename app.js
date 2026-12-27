@@ -641,7 +641,7 @@ function buildSpellingPool(bank, unitIds, catalog = senseCatalogCache.catalog, r
     }
     return { questions: built, skipped, senseMode: true };
   }
-  const fallback = createSpellingQuiz(bank.words, unitIds, { quizSettings: bank.quizSettings, random });
+  const fallback = createSpellingQuiz(bank.words, unitIds, { kinds: sheetKinds, random });
   const source = questionSource(bank);
   const seen = new Set();
   const questions = fallback.questions.map(q => {
