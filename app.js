@@ -3,11 +3,11 @@ import {openStudy, closeStudy} from "./study.js";
 import {production, defaultSheet} from "./environment.js";
 import {deviceStore, registerDevice, syncService} from "./device-sync.js";
 import {play, startSpeech, finishSpeech, stopSpeech, endPromptRetries} from "./pronunciation.js";
-import {studyCard, readSheets, verifySource, headers, prepareSheets, authorize, prepareIdentity, senseSource, writeSyncStorageAtomically} from "./sheets.js";
+import {studyCard, readSheets, readSenseExamples, parseStoredSenseExamples, verifySource, headers, prepareSheets, authorize, prepareIdentity, senseSource, writeSyncStorageAtomically} from "./sheets.js";
 import {questionSource, reviewEngine, senseReviewEngine, senseView, selectReview, filterReview, recommendReview, REVIEW} from "./review.js";
 import {selectSenses, recommendSenses} from "./sense-review.js";
 import {migrateSenses, rollbackSenseMigration, restoreSenseBackup} from "./sense-migration.js";
-import {resolveEvent} from "./sense-model.js";
+import {quizSenseExamples, resolveEvent} from "./sense-model.js";
 import {contrast} from "./confusion.js";
 import {randomId as newRoundId} from "./learning-record.js";
 import {pendingCount, pending as pendingEvents, markSent, historyRows} from "./attempts.js";
@@ -995,6 +995,9 @@ async function ensureSenseMigration(bank = activeBank, { forceEnable = false } =
         content,
         approved: [],
       });
+      // Omitted when empty, so display-only examples never start a migration.
+      const quizExamples = quizSenseExamples(senseExampleRows);
+      if (quizExamples.length) source.senseExamples = quizExamples;
       const result = await learning().withSense(null, async tx => {
         if (tx.guard.revision !== revision) return null;
         const head = tx.getMeta ? await tx.getMeta("head") : null;
@@ -4487,6 +4490,9 @@ const clientKey = "gsat:sheets-client";
 const studyRowsKey = "gsat:sheets-study:v1";
 const kindsKey = "gsat:sheets-kinds:v1";
 let studyRows = new Map();
+// Re-downloaded on sync, so it stays out of backups that older versions must read.
+const senseExamplesKey = "gsat:sheets-sense-examples:v1";
+let senseExampleRows = [];
 let sheetKinds = new Map();
 const aliasKey = "gsat:sheets-aliases";
 let nextPull = 0;
@@ -4562,17 +4568,17 @@ async function synchronize(snapshot = false, login = false, withStudy = false) {
     if (!snapshot && !localStorage.getItem("gsat:sheet")) {
       throw Error("請用私人連結或試算表 ID 連結題庫，也可以載入私人題庫 JSON。");
     }
-    let fullData;
+    let fullData, access;
     if (!snapshot && (!production || withStudy)) {
       syncStatus.textContent = "等待 Google 授權…";
-      const access = await authorize(clientField.value.trim(), true);
+      access = await authorize(clientField.value.trim(), true);
       syncStatus.textContent = "已取得唯讀授權，正在下載題庫…";
       fullData = await readSheets(access);
       syncStatus.textContent = "已下載，正在核對單字與單元…";
     } else if (!snapshot && (!token || login)) {
       const id = clientField.value.trim();
       syncStatus.textContent = "等待 Google 授權…";
-      const access = await authorize(id);
+      access = await authorize(id);
       if (generation !== connection) return;
       const key = await navigator.locks.request("gsat:enroll", async () => {
         const existing = await deviceStore();
@@ -4593,6 +4599,7 @@ async function synchronize(snapshot = false, login = false, withStudy = false) {
       syncStatus.textContent = "已登入，正在讀取 Google 題庫…";
       fullData = await readSheets(access);
     }
+    const newExamples = fullData ? await readSenseExamples(access) : null;
     if (snapshot) await verifySource(snapshot.sheet);
     const data = snapshot ? snapshot.data : fullData ?? await syncService(token, "read");
     if (generation !== connection) return;
@@ -4633,6 +4640,10 @@ async function synchronize(snapshot = false, login = false, withStudy = false) {
     aliases = result.aliases;
     if (fullData) studyRows = result.studyRows;
     if (result.kinds) sheetKinds = result.kinds;
+    if (newExamples) {
+      senseExampleRows = newExamples;
+      try { localStorage.setItem(senseExamplesKey, JSON.stringify(newExamples)); } catch {}
+    }
     if (bankChanged) applyBank(saved);
     if (!snapshot) nextPull = Date.now() + 300000;
     syncStatus.textContent = (snapshot ? "私人快照" : "Google 題庫") + "已核對 " + aliases.size + " 筆。" +
@@ -4695,6 +4706,7 @@ async function setupSync() {
     clientField.value = localStorage.getItem(clientKey) || clientField.defaultValue;
   } catch {}
   try { studyRows = new Map(JSON.parse(localStorage.getItem(studyRowsKey) || "[]")); } catch {}
+  try { senseExampleRows = parseStoredSenseExamples(localStorage.getItem(senseExamplesKey)); } catch {}
   try { sheetKinds = new Map(JSON.parse(localStorage.getItem(kindsKey) || "[]")); } catch {}
   try { setDevice(production ? await deviceStore() : null); }
   catch { syncStatus.textContent = "無法讀取裝置授權，請檢查網站儲存空間。"; }
