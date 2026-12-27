@@ -110,6 +110,19 @@ export function attachMainTabSwipe({
   const cfg = { ...TAB_SWIPE_DEFAULTS, ...options };
   let gesture = null;
   let settling = null;
+  let bannerObserver = null;
+
+  const stopBannerObserver = () => {
+    if (!bannerObserver) return;
+    bannerObserver.disconnect();
+    bannerObserver = null;
+  };
+
+  const bannerElements = () => (typeof doc.querySelectorAll === "function"
+    ? [...doc.querySelectorAll("#load-status, #storage-warning, #update-banner")]
+    : []);
+
+  const bannerVisibilityKey = () => bannerElements().map(el => (el?.hidden ? "0" : "1")).join("");
 
   const setScreenTransform = (el, x, y = 0) => {
     if (!el?.style) return;
@@ -132,14 +145,46 @@ export function attachMainTabSwipe({
     const rect = typeof screen?.getBoundingClientRect === "function" ? screen.getBoundingClientRect() : null;
     const contentTop = rect ? rect.top + scrollY : 0;
     let bannerBottom = 0;
-    if (typeof doc.querySelectorAll === "function") {
-      for (const el of doc.querySelectorAll("#load-status, #storage-warning, #update-banner")) {
-        if (!el || el.hidden || typeof el.getBoundingClientRect !== "function") continue;
-        const r = el.getBoundingClientRect();
-        if (r.height > 0 && r.bottom > bannerBottom) bannerBottom = r.bottom;
-      }
+    for (const el of bannerElements()) {
+      if (!el || el.hidden || typeof el.getBoundingClientRect !== "function") continue;
+      const r = el.getBoundingClientRect();
+      if (r.height > 0 && r.bottom > bannerBottom) bannerBottom = r.bottom;
     }
     return { contentTop, bannerBottom };
+  };
+
+  const applyNeighborVertical = (state, neighborX) => {
+    if (!state?.neighbor) return;
+    const screen = state.active ?? state.screen;
+    const layout = measureBannerOverlay(screen);
+    state.contentTop = layout.contentTop;
+    state.bannerBottom = layout.bannerBottom;
+    state.bannerKey = bannerVisibilityKey();
+    const neighborY = layout.contentTop - (state.neighborScrollY || 0);
+    state.neighborY = neighborY;
+    if (state.neighbor.style) {
+      const clipTop = layout.bannerBottom > neighborY ? Math.ceil(layout.bannerBottom - neighborY) : 0;
+      state.neighbor.style.clipPath = clipTop > 0 ? `inset(${clipTop}px 0 0 0)` : "";
+    }
+    if (Number.isFinite(neighborX)) setScreenTransform(state.neighbor, neighborX, neighborY);
+  };
+
+  const startBannerObserver = () => {
+    stopBannerObserver();
+    if (typeof win.MutationObserver !== "function") return;
+    const targets = bannerElements();
+    if (!targets.length) return;
+    bannerObserver = new win.MutationObserver(() => {
+      if (gesture && gesture.locked === "x" && gesture.neighbor) {
+        const neighborX = gesture.neighborDirection > 0 ? gesture.width + gesture.offset : -gesture.width + gesture.offset;
+        applyNeighborVertical(gesture, neighborX);
+      } else if (settling && settling.neighbor) {
+        applyNeighborVertical(settling, settling.targetNeighborX);
+      }
+    });
+    for (const el of targets) {
+      bannerObserver.observe(el, { attributes: true, attributeFilter: ["hidden", "class", "style"] });
+    }
   };
 
   const hideNeighbor = state => {
@@ -157,6 +202,7 @@ export function attachMainTabSwipe({
     if (!settling) return;
     const s = settling;
     settling = null;
+    stopBannerObserver();
     if (s.timer) clearTimeout(s.timer);
     if (s.onEnd && s.active?.removeEventListener) {
       s.active.removeEventListener("transitionend", s.onEnd);
@@ -181,6 +227,7 @@ export function attachMainTabSwipe({
     if (!gesture) return;
     const g = gesture;
     gesture = null;
+    stopBannerObserver();
     if (g.locked === "x") {
       doc.body?.classList?.remove?.("is-tab-swiping");
       clearScreenStyles(g.screen);
@@ -227,7 +274,11 @@ export function attachMainTabSwipe({
     setScreenTransform(g.screen, offset, 0);
     if (neighbor) {
       const neighborX = direction > 0 ? g.width + offset : -g.width + offset;
-      setScreenTransform(neighbor, neighborX, g.neighborY);
+      if (bannerVisibilityKey() !== g.bannerKey) {
+        applyNeighborVertical(g, neighborX);
+      } else {
+        setScreenTransform(neighbor, neighborX, g.neighborY);
+      }
     }
   };
 
@@ -293,6 +344,7 @@ export function attachMainTabSwipe({
       neighborY: 0,
       contentTop: 0,
       bannerBottom: 0,
+      bannerKey: "",
       samples: [{ x: touch.clientX, t: now }],
     };
   };
@@ -324,6 +376,8 @@ export function attachMainTabSwipe({
       const layout = measureBannerOverlay(gesture.screen);
       gesture.contentTop = layout.contentTop;
       gesture.bannerBottom = layout.bannerBottom;
+      gesture.bannerKey = bannerVisibilityKey();
+      startBannerObserver();
       doc.body?.classList?.add?.("is-tab-swiping");
       gesture.screen.classList?.remove?.("nav-enter-forward", "nav-enter-back", "nav-enter-tab");
       gesture.screen.classList?.add?.("tab-swipe-active");
@@ -392,6 +446,7 @@ export function attachMainTabSwipe({
     if (commit) onPreviewTab?.(g.neighborTab);
 
     if (reduced || !g.screen.style) {
+      stopBannerObserver();
       doc.body?.classList?.remove?.("is-tab-swiping");
       clearScreenStyles(g.screen);
       if (g.neighbor) {
@@ -412,8 +467,12 @@ export function attachMainTabSwipe({
 
     const targetActiveX = commit ? -direction * g.width : 0;
     const targetNeighborX = commit ? 0 : direction * g.width;
+    if (g.neighbor && bannerVisibilityKey() !== g.bannerKey) {
+      applyNeighborVertical(g, targetNeighborX);
+    } else if (g.neighbor) {
+      setScreenTransform(g.neighbor, targetNeighborX, g.neighborY);
+    }
     setScreenTransform(g.screen, targetActiveX, 0);
-    if (g.neighbor) setScreenTransform(g.neighbor, targetNeighborX, g.neighborY);
 
     const onEnd = ev => {
       if (ev && ev.target !== g.screen) return;
@@ -425,6 +484,12 @@ export function attachMainTabSwipe({
       activeTab: g.activeTab,
       neighbor: g.neighbor,
       neighborTab: g.neighborTab,
+      neighborScrollY: g.neighborScrollY,
+      neighborY: g.neighborY,
+      targetNeighborX,
+      contentTop: g.contentTop,
+      bannerBottom: g.bannerBottom,
+      bannerKey: g.bannerKey,
       direction,
       commit,
       onEnd,

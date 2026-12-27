@@ -397,6 +397,24 @@ test("attachMainTabSwipe tracks finger interactively, shows neighbor, rubber-ban
   listeners.get("touchstart")({ touches: [{ clientX: 280, clientY: 60 }], target: bannerTarget });
   listeners.get("touchmove")({ touches: [{ clientX: 140, clientY: 60 }], cancelable: true, preventDefault() {} });
   assert.equal(home.style.transform, "");
+  // Dynamic banner show & hide mid-drag immediately re-aligns neighbor without overlap or stale gap
+  savedReviewScroll = 0;
+  banner.hidden = true;
+  home.getBoundingClientRect = () => ({ top: 12, bottom: 800, height: 788 });
+  listeners.get("touchstart")({ touches: [{ clientX: 330, clientY: 200 }], target });
+  listeners.get("touchmove")({ touches: [{ clientX: 60, clientY: 200 }], cancelable: true, preventDefault() {} });
+  assert.equal(review.style.transform, "translate3d(120px, 12px, 0)");
+  // Banner appears mid-drag -> next touchmove re-aligns neighbor to new contentTop = 149px
+  banner.hidden = false;
+  home.getBoundingClientRect = () => ({ top: 149, bottom: 800, height: 651 });
+  listeners.get("touchmove")({ touches: [{ clientX: 40, clientY: 200 }], cancelable: true, preventDefault() {} });
+  assert.equal(review.style.transform, "translate3d(100px, 149px, 0)");
+  // Banner hides mid-drag -> next touchmove removes the 137px gap back to 12px
+  banner.hidden = true;
+  home.getBoundingClientRect = () => ({ top: 12, bottom: 800, height: 788 });
+  listeners.get("touchmove")({ touches: [{ clientX: 50, clientY: 200 }], cancelable: true, preventDefault() {} });
+  assert.equal(review.style.transform, "translate3d(110px, 12px, 0)");
+  listeners.get("touchcancel")();
   detachBanner();
 
   detach();

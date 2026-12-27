@@ -995,6 +995,36 @@ async function exercise() {
           checkBannerClickable("post-redrag");
           click("#units-tab");
           await wait(() => !$("#home").hidden, "returned to home after banner swipe tests");
+          // 4. Dynamic banner show & hide mid-drag re-aligns neighbor immediately (no overlap on show, no 137px gap on hide)
+          banner.hidden = true;
+          await new Promise(r => requestAnimationFrame(r));
+          const s5 = new Event("touchstart", {bubbles: true, cancelable: true});
+          Object.defineProperty(s5, "touches", {value: [{clientX: rightStart, clientY: 260}]});
+          $("#home").dispatchEvent(s5);
+          const m5a = new Event("touchmove", {bubbles: true, cancelable: true});
+          Object.defineProperty(m5a, "touches", {value: [{clientX: rightStart - 100, clientY: 260}]});
+          $("#home").dispatchEvent(m5a);
+          const topHidden = $("#home").getBoundingClientRect().top;
+          check(Math.abs($("#review-screen").getBoundingClientRect().top - topHidden) <= 2, "mid-drag neighbor aligned before dynamic banner show");
+          // Banner appears mid-drag
+          banner.hidden = false;
+          const m5b = new Event("touchmove", {bubbles: true, cancelable: true});
+          Object.defineProperty(m5b, "touches", {value: [{clientX: rightStart - 120, clientY: 260}]});
+          $("#home").dispatchEvent(m5b);
+          const hrShown = $("#home").getBoundingClientRect();
+          const rrShown = $("#review-screen").getBoundingClientRect();
+          const brShown = bannerRect();
+          check(rrShown.top >= brShown.bottom - 1 && Math.abs(rrShown.top - hrShown.top) <= 2, "dynamic banner show mid-drag re-aligns neighbor below banner");
+          // Banner hides mid-drag
+          banner.hidden = true;
+          const m5c = new Event("touchmove", {bubbles: true, cancelable: true});
+          Object.defineProperty(m5c, "touches", {value: [{clientX: rightStart - 110, clientY: 260}]});
+          $("#home").dispatchEvent(m5c);
+          const hrHidden2 = $("#home").getBoundingClientRect();
+          const rrHidden2 = $("#review-screen").getBoundingClientRect();
+          check(Math.abs(rrHidden2.top - hrHidden2.top) <= 2, "dynamic banner hide mid-drag removes stale top gap");
+          $("#home").dispatchEvent(new Event("touchcancel", {bubbles: true, cancelable: true}));
+          check($("#review-screen").hidden && $("#home").style.transform === "", "dynamic banner test cleaned up");
         } finally {
           banner.hidden = prevBannerHidden;
           frame.style.height = prevFrameHeight;
