@@ -604,7 +604,7 @@ export function senseReviewEngine(data, revision, policy = schedule) {
       checkRevision(tx);
       const session = await get(tx,"session");
       if (!session || session.status !== "active") return null;
-      if (id && session.id !== id) throw Error("工作階段已變更，請重新確認。");
+      if (id && (session.id ?? "unknown") !== id) throw Error("工作階段已變更，請重新確認。");
       await tx.put([metaRow(tx.guard.revision, "session", "current", null)]);
       invalidate();
       return session;

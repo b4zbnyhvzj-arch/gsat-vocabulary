@@ -2638,11 +2638,14 @@ let listCategory = ""; // chosen on the statistics card, only for the word list
 function syncSheetLock() {
   document.documentElement.classList.toggle("is-sheet-open", Boolean(reviewScreen.querySelector("dialog[open]")));
 }
+let sheetOpening = 0; // a tap belongs to one opening of a sheet
+let endingSession = null; // the review that the open confirmation is about
 function openReviewSheet(name, opener) {
   const sheet = control(name + "-sheet");
   if (sheet.open || reviewScreen.hidden) return;
   // Safari does not focus a tapped button, and this is where the focus returns to.
   opener.focus({preventScroll: true});
+  sheetOpening++;
   sheet.showModal();
   syncSheetLock();
   const body = sheet.querySelector(".bottom-sheet-body");
@@ -2661,7 +2664,10 @@ for (const sheet of reviewScreen.querySelectorAll("dialog")) {
 }
 control("settings-open").addEventListener("click", event => openReviewSheet("settings", event.currentTarget));
 control("filter-open").addEventListener("click", event => openReviewSheet("filter", event.currentTarget));
-control("more-actions").addEventListener("click", event => openReviewSheet("actions", event.currentTarget));
+control("more-actions").addEventListener("click", event => {
+  endingSession = reviewReport?.sessionId ?? null;
+  if (endingSession) openReviewSheet("actions", event.currentTarget);
+});
 
 const unitScopeText = selected => selected.size === 0 ? "全部單元"
   : selected.size === 1 ? unitNames.get([...selected][0]) ?? "已選 1 個單元"
@@ -2804,8 +2810,7 @@ function syncReviewModeUI() {
     btn.tabIndex = active ? 0 : -1;
   }
   const study = mode === "study", skill = control("skill").value;
-  control("skill-row").hidden = study;
-  control("direction-wrap").hidden = study || skill === "spelling";
+  control("direction-wrap").hidden = study ? skill !== "direction" : skill === "spelling";
   // Picks by meaning have no recent error rate. The word list can still filter by it.
   const rateRow = control("rate").closest(".field-row");
   rateRow.hidden = Boolean(reviewReport?.senseReport?.enabled);
@@ -2816,9 +2821,9 @@ function syncReviewModeUI() {
   control("options-hint").textContent = conditions ? `${conditions} 項` : "不限";
   const limit = control("limit").valueAsNumber;
   control("settings-hint").textContent = [
-    study ? "" : skill === "auto" ? "自動弱項" : skill === "spelling" ? "拼寫" : reviewDirection(),
+    skill === "auto" ? (study ? "" : "自動弱項") : skill === "spelling" ? "拼寫" : reviewDirection(),
     unitScopeText(selectedReviewUnits),
-    Number.isInteger(limit) && limit > 0 ? `${limit} 題` : "",
+    validReviewLimit(limit) ? `${limit} 題` : "",
     conditions ? `${conditions} 項條件` : "",
   ].filter(Boolean).join(" · ");
 }
@@ -2897,17 +2902,19 @@ function reviewOptions() {
   return {mode,
     unitIds: selectedReviewUnits.size ? [...selectedReviewUnits] : undefined,
     textbook: control("book").value,
-    skill: mode === "study" ? "auto" : skill === "direction" ? fallback : skill, fallback,
+    skill: skill === "direction" ? fallback : skill, fallback,
     level: control("level").value === "" ? null : Number(control("level").value),
     category: control("category").value, limit: control("limit").valueAsNumber,
     minErrors: control("errors").valueAsNumber, minErrorRate: Number(control("rate").value)};
 }
+const validReviewLimit = limit => Number.isInteger(limit) && limit >= 1 && limit <= 200;
+// Counting and starting both come through here, so neither can accept what the other refuses.
 function senseReviewOptions(options = reviewOptions()) {
+  if (!validReviewLimit(options.limit)) throw Error("請檢查複習條件，題數範圍為 1–200。");
   return {
     ...options,
     category: options.category || undefined,
     textbook: options.textbook || undefined,
-    limit: Number.isInteger(options.limit) && options.limit > 0 ? options.limit : undefined,
     minErrors: Number.isInteger(options.minErrors) && options.minErrors >= 0 ? options.minErrors : 0,
   };
 }
@@ -2951,7 +2958,7 @@ function updateReviewStart() {
   reviewStart.disabled = openingReview || !reviewReport.canStart;
   syncReviewAction();
   // The page behind an open sheet cannot be read, so say it there too.
-  if (!reviewQuizError.hidden && !reviewReport.active) control("sheet-count").textContent = reviewQuizError.textContent;
+  if (!reviewQuizError.hidden && (!reviewReport.active || control("mode").value === "study")) control("sheet-count").textContent = reviewQuizError.textContent;
 }
 
 // Which words the list shows.
@@ -3121,6 +3128,11 @@ function showReviewBundle(bundle) {
   reviewLoaded = true;
   reviewContent.hidden = false;
   updateReviewPractice();
+  // The question was about a review that has ended elsewhere. Never let it end another one.
+  if (control("actions-sheet").open && reviewReport.sessionId !== endingSession) {
+    closeReviewSheets();
+    reviewFailure(Error("這次複習已在其他地方變更，請確認後再操作一次。"));
+  }
 }
 
 // Leave nothing of the old data to read or tap.
@@ -3225,15 +3237,16 @@ reviewScreen.addEventListener("click", event => {
 }, true);
 
 async function clickWithFreshReview(button) {
-  const click = ++reviewClick, visit = reviewVisit, sessionId = reviewReport?.sessionId;
+  const click = ++reviewClick, visit = reviewVisit, opening = sheetOpening;
+  const sessionId = button === abandonButton ? endingSession : reviewReport?.sessionId;
   const verified = reviewVerified;
   const token = verified && await reviewToken();
   if (click !== reviewClick || visit !== reviewVisit) return;
   if (verified !== reviewVerified || !sameToken(token, verified)) await renderReview();
   if (click !== reviewClick || visit !== reviewVisit || round || openingReview || !reviewReport) return;
-  // The sheet it was tapped in has been closed since.
+  // The sheet it was tapped in has been closed since, even if it is open again.
   const sheet = button.closest("dialog");
-  if (sheet && !sheet.open) return;
+  if (sheet && (!sheet.open || opening !== sheetOpening)) return;
   // A replaced row or another session is not what was tapped.
   const sameSession = button !== resumeButton && button !== abandonButton || reviewReport.sessionId === sessionId;
   if (!reviewVerified || !button.isConnected || button.disabled || !button.getClientRects().length || !sameSession) {
@@ -3365,8 +3378,10 @@ async function abandonReviewSession({ sessionId = null, returnTo = null } = {}) 
       await refreshReviewReminder({ force: true });
     }
   } catch (error) {
-    if (!reviewScreen.hidden) reviewFailure(error);
-    else if (homeReviewError) {
+    if (!reviewScreen.hidden) {
+      await renderReview(); // show what is stored now next to the reason
+      if (!reviewScreen.hidden) reviewFailure(error);
+    } else if (homeReviewError) {
       homeReviewError.textContent = error.message;
       homeReviewError.hidden = false;
     }
@@ -3383,7 +3398,8 @@ async function abandonReviewSession({ sessionId = null, returnTo = null } = {}) 
 }
 abandonButton.addEventListener("click", async () => {
   closeReviewSheets();
-  await abandonReviewSession();
+  // The engine compares this again inside its lock.
+  await abandonReviewSession({sessionId: endingSession});
   // The menu button that had the focus is gone together with the unfinished review.
   if (!reviewScreen.hidden && (document.activeElement === document.body || !document.activeElement?.getClientRects().length)) {
     document.querySelector("#review-title").focus({preventScroll: true});

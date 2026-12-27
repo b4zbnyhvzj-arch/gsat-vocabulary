@@ -1974,7 +1974,7 @@ async function exerciseReviewSheets() {
   check(win.getComputedStyle(mode("smart").querySelector(".review-check")).visibility==="visible" &&
     win.getComputedStyle(mode("weak").querySelector(".review-check")).visibility==="hidden","choice is marked by more than colour");
   mode("study").click();
-  check(!shown("#review-skill") && !shown("#review-direction-wrap") && shown("#review-limit") && $("#review-sheet-start").textContent.includes("學習"),"study fields");
+  check(shown("#review-skill") && !shown("#review-direction-wrap") && shown("#review-limit") && $("#review-sheet-start").textContent.includes("學習"),"study fields");
   mode("weak").click();
   check(shown("#review-skill") && $("#review-action-title").textContent==="弱點特訓","weak fields");
   change("#review-skill","spelling"); check(!shown("#review-direction-wrap"),"spelling has no direction");
@@ -1986,6 +1986,15 @@ async function exerciseReviewSheets() {
   change("#review-skill","auto");
   $("#review-units-picker").open=true;
   $('#review-units-list input[value="v"]').click();
+  // Out of range: both ways to start are closed, and the open sheet says why.
+  for(const bad of ["0","1.5","","201"]) {
+    change("#review-limit",bad,"input");
+    check($("#review-sheet-start").disabled && $("#start-review-quiz").disabled && $("#review-sheet-count").textContent.includes("1–200"),"limit "+bad);
+  }
+  for(const good of ["1","200"]) {
+    change("#review-limit",good,"input");
+    check(!$("#review-sheet-start").disabled && !$("#start-review-quiz").disabled && $("#review-quiz-error").hidden,"limit "+good);
+  }
   change("#review-limit","3","input");
   check($("#review-sheet-count").textContent.startsWith("3 ") && !$("#review-sheet-start").disabled,"count follows the settings "+$("#review-sheet-count").textContent);
   change("#review-book","B");
@@ -2040,6 +2049,9 @@ async function exerciseReviewSheets() {
   $("#review-settings-open").click(); mode("weak").click();
   check($("#review-sheet-start").disabled && $("#review-sheet-count").textContent.includes("未完成") && $("#review-action-title").textContent==="自訂複習","a second review is refused");
   mode("study").click(); check(!$("#review-sheet-start").disabled,"study during a review");
+  change("#review-limit","201","input");
+  check($("#review-sheet-start").disabled && $("#review-sheet-count").textContent.includes("1–200"),"study limit during a review");
+  change("#review-limit","3","input");
   $("#review-sheet-start").click(); await wait(()=>!$("#study-screen").hidden,"study opened");
   $("#study-close").click(); await idle("back from study"); await wait(()=>shown("#review-resume"),"still unfinished");
   check((await sense.activeSession())?.id===saved.id,"study touched the unfinished review");
@@ -2057,6 +2069,44 @@ async function exerciseReviewSheets() {
   $("#review-settings-open").click(); $("#review-sheet-start").click(); $("#review-settings-sheet").close();
   await pause(300);
   check($("#quiz-screen").hidden && $("#study-screen").hidden && !(await sense.activeSession()),"closed sheet still started");
+
+  // Closed and opened again before the check is done: that is a new opening, not the tapped one.
+  $("#review-settings-open").click(); $("#review-sheet-start").click(); $("#review-settings-sheet").close(); $("#review-settings-open").click();
+  await pause(400);
+  check($("#quiz-screen").hidden && open("settings") && !(await sense.activeSession()),"a reopened sheet started by itself");
+  $("#review-settings-sheet [data-close-sheet]").click();
+  // Another tab replaces the review while the confirmation is open. Only the asked one may end:
+  // whether this page notices by itself, on the tap, or is told by the engine.
+  for(const how of ["refresh","tap","late"]) {
+    const a=await sense.start(bank,{mode:"smart",limit:2});
+    $("#settings-tab").click(); $("#review-tab").click(); await wait(()=>shown("#review-resume"),how+" A"); await idle(how+" A");
+    $("#review-more-actions").click(); check(open("actions"),how+" asks");
+    let b;
+    const swap=async()=>{ await sense.abandon(a.id); b=await sense.start(bank,{mode:"smart",limit:3}); };
+    if(how==="refresh") {
+      await swap(); await pause(2100); win.dispatchEvent(new win.Event("focus"));
+      await wait(()=>!open("actions"),"refresh closes the old question");
+      check(shown("#review-quiz-error") && $("#review-resume-meta").textContent==="第 1 / 3 題","refresh explains");
+      $("#review-abandon").click(); await idle(how+" stray tap"); // nothing left to confirm
+    } else if(how==="tap") {
+      await swap(); $("#review-abandon").click();
+      await wait(()=>!open("actions") && shown("#review-quiz-error"),"tap closes the old question");
+    } else {
+      // Past the page's own check, the swap is already waiting for the lock.
+      $("#review-abandon").addEventListener("click",()=>{ b=swap(); },{once:true,capture:true});
+      $("#review-abandon").click();
+      await wait(()=>b,"late swap"); await b;
+      await wait(()=>!open("actions") && !$("#review-more-actions").disabled,"late settled");
+    }
+    await pause(200); await idle(how+" settled");
+    const left=await sense.activeSession();
+    check(left && left.id===b.id && left.questions.length===3,how+" ended the other review");
+    await wait(()=>shown("#review-resume") && $("#review-resume-meta").textContent==="第 1 / 3 題",how+" shows the other review");
+    // Asked again, now about this one, it does end.
+    $("#review-more-actions").click(); $("#review-abandon").click();
+    await wait(()=>shown("#start-review-quiz"),how+" ended on purpose"); await idle(how+" ended");
+    check(!(await sense.activeSession()),how+" is still there");
+  }
 
   // From a unit's mistake badge, both sides show that unit.
   metric("mastered").click();
