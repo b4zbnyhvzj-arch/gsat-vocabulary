@@ -1787,6 +1787,26 @@ async function exercise() {
       check((await saved()).plan.questions.length===3 && (await saved()).answers.length===2,"both answers still count");
       await wait(()=>!$(detailBox).hidden && $(detailBox+" .review-resume-meta").textContent.includes("第 3 / 3 題"),"round read again");
       await slots.abandonQuiz((await saved()).plan.id);
+      // Rows elsewhere that spell two of the options with the asked meaning leave too few
+      // options with one right answer. Counts, limits and the round all agree on that.
+      const twins=JSON.parse(original), home0=twins.words.filter(w=>w.unitId==="u");
+      check(home0.length===5,"unit of five");
+      twins.units.push({...twins.units[0],id:"twin",name:"Twin"});
+      for(const w of home0.slice(1,3)) twins.words.push({...w,id:w.id+"-twin",unitId:"twin",chineseMeanings:[...home0[0].chineseMeanings]});
+      localStorage[bankKey]=JSON.stringify(twins);
+      await load(); await openUnit(); direction("en");
+      check($("#quiz-left-out").hidden && $("#unit-limit option").textContent.includes("5 題"),"other direction asks every word");
+      direction("zh");
+      check($("#quiz-left-out").getClientRects().length && $("#quiz-left-out").textContent.includes("有 1 個單字") &&
+        $("#unit-limit option").textContent.includes("4 題") && $("#detail-count").textContent.includes("可出題 4") && !$("#start-quiz").disabled,"left out word explained");
+      check($('.unit-row[data-unit-id="u"]').textContent.includes("可出題 4") &&
+        $('.mix-check[value="u"]').dataset.count==="4" && $('.mix-check[value="twin"]').disabled,"home counts agree");
+      change("#unit-limit","all"); click("#start-quiz");
+      await wait(()=>!$("#quiz-screen").hidden && $("#question-count").textContent==="1 / 4","round without the left out word");
+      await wait(async()=>(await saved())?.plan.questions.length===4,"shorter round saved");
+      check($("#quiz-coverage").textContent.includes("可出題 4") && (await saved()).plan.questions.every(q=>q.wordId!==home0[0].id),"round count agrees");
+      click("#end-review-quiz"); await wait(()=>!$("#unit-detail").hidden,"left out round ended");
+      localStorage[bankKey]=original;
       localStorage[bankKey]=original;
     }
   }
