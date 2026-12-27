@@ -60,3 +60,21 @@ test("readEvent recovers spelling skill from 15-column legacy rows for permanent
     assert.equal(ev?.mode, mode);
   }
 });
+
+test("createSpellingQuiz disambiguation indexes unmapped chineseMeanings even when word.senses is non-empty (single & mixed)", () => {
+  const bike = makeWord("w-bike", "uA", "bike", "n.", ["腳踏車"]);
+  const bicycle = {
+    ...makeWord("w-bicycle", "uB", "bicycle", "n.", ["自行車", "腳踏車"]),
+    senses: [{partOfSpeech: "n.", meaning: "自行車"}],
+  };
+  const words = [bike, bicycle];
+  // Single unit A: bike's 「腳踏車」 collides with bicycle's unmapped chineseMeanings -> 0 questions
+  const singleA = createSpellingQuiz(words, ["uA"], {random: () => 0.1});
+  assert.equal(singleA.questions.length, 0);
+  assert.equal(singleA.skipped, 1);
+  // Mixed units A+B: only bicycle's unique 「自行車」 is buildable -> 1 question (consistent with A=0, B=1)
+  const mixedAB = createSpellingQuiz(words, ["uA", "uB"], {random: () => 0.1});
+  assert.equal(mixedAB.questions.length, 1);
+  assert.equal(mixedAB.questions[0].wordId, "w-bicycle");
+  assert.equal(mixedAB.questions[0].meaning, "自行車");
+});

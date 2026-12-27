@@ -635,13 +635,11 @@ function buildSpellingPool(bank, unitIds, catalog = senseCatalogCache.catalog, r
         else skipped++;
       }
     }
-    if (built.length) {
-      for (let i = built.length - 1; i > 0; i--) {
-        const j = Math.floor(random() * (i + 1));
-        [built[i], built[j]] = [built[j], built[i]];
-      }
-      return { questions: built, skipped, senseMode: true };
+    for (let i = built.length - 1; i > 0; i--) {
+      const j = Math.floor(random() * (i + 1));
+      [built[i], built[j]] = [built[j], built[i]];
     }
+    return { questions: built, skipped, senseMode: true };
   }
   const fallback = createSpellingQuiz(bank.words, unitIds, { quizSettings: bank.quizSettings, random });
   const source = questionSource(bank);

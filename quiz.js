@@ -165,19 +165,21 @@ function spellingSenses(word, setting) {
   };
   if (Array.isArray(word.senses) && word.senses.length) {
     for (const s of word.senses) push(s.partOfSpeech, s.meaning);
-  } else {
-    const basePos = entry.partOfSpeech ?? (entry.parts.length === 1 ? entry.parts[0] : "");
-    for (const raw of word.chineseMeanings ?? []) {
-      const segments = String(raw ?? "").split(/[;；\r\n]+/u).map(s => s.trim()).filter(Boolean);
-      let currentPos = basePos;
-      for (const seg of segments) {
-        const match = seg.match(posRe);
-        if (match) {
-          currentPos = match[1];
-          push(currentPos, match[2]);
-        } else {
-          push(currentPos, seg);
-        }
+  }
+  const basePos = entry.partOfSpeech ?? (entry.parts.length === 1 ? entry.parts[0] : "");
+  const fallbackParts = basePos ? [basePos] : entry.parts;
+  for (const raw of word.chineseMeanings ?? []) {
+    const segments = String(raw ?? "").split(/[;；\r\n]+/u).map(s => s.trim()).filter(Boolean);
+    let currentPos = basePos;
+    for (const seg of segments) {
+      const match = seg.match(posRe);
+      if (match) {
+        currentPos = match[1];
+        push(currentPos, match[2]);
+      } else if (currentPos) {
+        push(currentPos, seg);
+      } else {
+        for (const p of fallbackParts) push(p, seg);
       }
     }
   }
