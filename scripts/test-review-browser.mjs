@@ -682,8 +682,19 @@ async function exercise() {
     const scrubber = $("#study-progress");
     check(scrubber.tagName === "INPUT" && scrubber.type === "range", "study progress is range input");
     check($("#quiz-progress-bar").tagName === "PROGRESS", "quiz progress bar remains progress element");
-    check(scrubber.getBoundingClientRect().height >= 44, "study scrubber touch height >= 44px");
+    const sRect = scrubber.getBoundingClientRect();
+    check(sRect.height >= 44, "study scrubber touch height >= 44px");
     check(frame.contentWindow.getComputedStyle(scrubber).touchAction === "none", "study scrubber disables browser touch scrolling");
+    // Pixel-by-pixel elementFromPoint check across full 44px height (left under back button, center, right)
+    const yStart = Math.ceil(sRect.top);
+    const yEnd = Math.floor(sRect.bottom) - 1;
+    for (const x of [sRect.left + 12, sRect.left + sRect.width / 2, sRect.right - 12]) {
+      let hits = 0;
+      for (let y = yStart; y <= yEnd; y++) {
+        if (frame.contentDocument.elementFromPoint(x, y) === scrubber) hits++;
+      }
+      check(hits >= 44, `study scrubber elementFromPoint hit height >= 44px at x=${Math.round(x)} (got ${hits})`);
+    }
     const totalCards = Number(scrubber.max);
     check(totalCards >= 3, "study scrubber has multiple cards");
     // Ensure we start at card 1 and auto-speech is on
@@ -703,7 +714,8 @@ async function exercise() {
     };
     Object.defineProperty(frame.contentWindow, "speechSynthesis", {configurable: true, value: mockSynth});
     try {
-      // Drag across cards via input events: UI updates immediately, NO continuous speech
+      // 1. Pointer drag: pointerdown -> input (no speech) -> pointerup (speaks once) -> change (no duplicate)
+      scrubber.dispatchEvent(new Event("pointerdown", {bubbles: true}));
       scrubber.value = "2";
       scrubber.dispatchEvent(new Event("input", {bubbles: true}));
       check($("#study-counter").textContent === `2 / ${totalCards}`, "scrubber input updates counter to 2");
@@ -714,10 +726,30 @@ async function exercise() {
       check(!$("#study-end-actions").hidden, "end actions visible on last card");
       check($("#study-restart").textContent.includes("回到第一個單字") && $("#study-home").textContent.includes("回首頁"), "end action buttons labeled");
       check(spoken.length === 0, "dragging scrubber does not speak continuously");
-      // Release via change event: speaks current word once synchronously
       const lastWord = $("#study-word").textContent;
+      frame.contentWindow.dispatchEvent(new Event("pointerup", {bubbles: true}));
+      check(spoken.length === 1 && spoken[0] === lastWord, "scrubber pointerup speaks target word once");
       scrubber.dispatchEvent(new Event("change", {bubbles: true}));
-      check(spoken.length === 1 && spoken[0] === lastWord, "scrubber release speaks target word once");
+      check(spoken.length === 1, "trailing change after pointerup does not double-speak");
+      // 2. Touch drag (iOS): touchstart -> input -> touchend (speaks once) -> pointerup -> change (no duplicate)
+      spoken.length = 0;
+      scrubber.dispatchEvent(new Event("touchstart", {bubbles: true}));
+      scrubber.value = "2";
+      scrubber.dispatchEvent(new Event("input", {bubbles: true}));
+      check(spoken.length === 0, "touch drag input does not speak");
+      const secondWord = $("#study-word").textContent;
+      frame.contentWindow.dispatchEvent(new Event("touchend", {bubbles: true}));
+      check(spoken.length === 1 && spoken[0] === secondWord, "scrubber touchend speaks target word once");
+      frame.contentWindow.dispatchEvent(new Event("pointerup", {bubbles: true}));
+      scrubber.dispatchEvent(new Event("change", {bubbles: true}));
+      check(spoken.length === 1, "trailing pointerup and change after touchend do not double-speak");
+      // 3. Keyboard / non-pointer change still speaks once
+      spoken.length = 0;
+      scrubber.value = String(totalCards);
+      scrubber.dispatchEvent(new Event("input", {bubbles: true}));
+      check(spoken.length === 0, "keyboard input does not speak before change");
+      scrubber.dispatchEvent(new Event("change", {bubbles: true}));
+      check(spoken.length === 1 && spoken[0] === lastWord, "keyboard change speaks target word once");
       // Preserve hide-meaning state when restarting to first word
       if ($("#study-hide-toggle").getAttribute("aria-pressed") !== "true") click("#study-hide-toggle");
       spoken.length = 0;

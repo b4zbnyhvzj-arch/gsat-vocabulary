@@ -752,13 +752,9 @@ export async function openStudy({words, title, cursorId, aliases, settings, stor
     if (!Number.isFinite(raw)) return index;
     return Math.max(0, Math.min(cards.length - 1, Math.round(raw) - 1));
   };
-  const onScrubInput = () => {
-    const next = readScrubberIndex();
-    if (next === index) return;
-    index = next;
-    render({speakIfAuto: false, persist: false});
-  };
-  const onScrubChange = () => {
+  let pointerScrubbing = false;
+  let spokeOnRelease = false;
+  const finishScrubGesture = () => {
     const next = readScrubberIndex();
     if (next !== index) {
       index = next;
@@ -768,8 +764,45 @@ export async function openStudy({words, title, cursorId, aliases, settings, stor
     save();
     if (autoSpeech) speak(cards[index].english, el("speak"));
   };
+  const onScrubStart = () => {
+    if (scrubber.disabled) return;
+    pointerScrubbing = true;
+    spokeOnRelease = false;
+  };
+  const onScrubInput = () => {
+    spokeOnRelease = false;
+    const next = readScrubberIndex();
+    if (next === index) return;
+    index = next;
+    render({speakIfAuto: false, persist: false});
+  };
+  const onScrubRelease = () => {
+    if (!pointerScrubbing) return;
+    pointerScrubbing = false;
+    spokeOnRelease = true;
+    finishScrubGesture();
+  };
+  const onScrubCancel = () => {
+    pointerScrubbing = false;
+    spokeOnRelease = false;
+  };
+  const onScrubChange = () => {
+    const next = readScrubberIndex();
+    if (spokeOnRelease && next === index) {
+      spokeOnRelease = false;
+      return;
+    }
+    spokeOnRelease = false;
+    finishScrubGesture();
+  };
+  scrubber.addEventListener("pointerdown", onScrubStart);
+  scrubber.addEventListener("touchstart", onScrubStart, {passive: true});
   scrubber.addEventListener("input", onScrubInput);
   scrubber.addEventListener("change", onScrubChange);
+  window.addEventListener("pointerup", onScrubRelease);
+  window.addEventListener("touchend", onScrubRelease, {passive: true});
+  window.addEventListener("pointercancel", onScrubCancel);
+  window.addEventListener("touchcancel", onScrubCancel, {passive: true});
 
   if (el("restart")) {
     el("restart").onclick = () => {
@@ -861,8 +894,14 @@ export async function openStudy({words, title, cursorId, aliases, settings, stor
   document.addEventListener("keydown", onKeyDown);
   activeCleanup = () => {
     clearPlaying();
+    scrubber.removeEventListener("pointerdown", onScrubStart);
+    scrubber.removeEventListener("touchstart", onScrubStart);
     scrubber.removeEventListener("input", onScrubInput);
     scrubber.removeEventListener("change", onScrubChange);
+    window.removeEventListener("pointerup", onScrubRelease);
+    window.removeEventListener("touchend", onScrubRelease);
+    window.removeEventListener("pointercancel", onScrubCancel);
+    window.removeEventListener("touchcancel", onScrubCancel);
     if (el("restart")) el("restart").onclick = null;
     if (el("home")) el("home").onclick = null;
     document.removeEventListener("touchstart", onTouchStart);
