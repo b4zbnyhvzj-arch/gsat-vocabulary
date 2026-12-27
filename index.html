@@ -1113,7 +1113,7 @@
             </div>
             <div class="list-row list-row-static">
               <span class="row-label">版本</span>
-              <span class="row-value app-version">v0.19.18</span>
+              <span class="row-value app-version">v0.19.19</span>
             </div>
             <div class="list-row list-row-static">
               <span class="row-label">離線狀態</span>
@@ -1124,6 +1124,11 @@
             </button>
           </div>
           <p id="update-status" class="footnote group-footer" role="status"></p>
+          <details id="speech-log" class="disclosure-card settings-disclosure">
+            <summary>發音紀錄</summary>
+            <p class="footnote">聽不到發音時，可以把這裡截圖回報。只存在這台裝置，最多 20 筆，不含單字與作答，不會上傳。「引擎念完」表示系統回報已經念出，若仍沒聽到，請檢查音量、靜音開關，以及聲音是否送到耳機。</p>
+            <ol class="footnote"></ol>
+          </details>
           <details id="quiz-timings" class="disclosure-card settings-disclosure" hidden>
             <summary>換題計時（DEV）</summary>
             <p class="footnote">單位為毫秒，從點選答案起算，量到新題畫面出現。「發聲到新題」包含念字、語音結尾的靜音，以及等候結束通知的時間。瀏覽器不會回報聲音真正停止的時刻，所以無法單獨列出聽到的停頓。「開始通知」是語音引擎回報開始，「發聲」是念到第一個字，「狀態」是瀏覽器的朗讀旗標，不代表真的有聲音。「—」表示瀏覽器沒有回報。英選中答對固定停留 400 毫秒。只保留本頁最近 10 次答對，最新在上。</p>

@@ -3,7 +3,7 @@ import {openStudy, closeStudy} from "./study.js";
 import {attachMainTabSwipe} from "./tab-swipe.js";
 import {production, defaultSheet} from "./environment.js";
 import {deviceStore, registerDevice, syncService} from "./device-sync.js";
-import {play, replaySpeech, startSpeech, finishSpeech, stopSpeech, endPromptRetries} from "./pronunciation.js";
+import {play, replaySpeech, startSpeech, finishSpeech, stopSpeech, endPromptRetries, speechLog} from "./pronunciation.js";
 import {studyCard, completeStudyColumns, keepUnreadStudy, readSheets, readSenseExamples, parseStoredSenseExamples, verifySource, headers, prepareSheets, authorize, prepareIdentity, senseSource, writeSyncStorageAtomically} from "./sheets.js";
 import {questionSource, quizInProgress, quizPlan, resumeQuiz, missedQuestion, scoreId, reviewEngine, senseReviewEngine, senseView, selectReview, filterReview, recommendReview, REVIEW} from "./review.js";
 import {selectSenses, recommendSenses} from "./sense-review.js";
@@ -367,6 +367,7 @@ function prepareMainTabForSwipe(screen) {
         `${numberFormat.format(activeBank.units.length)} 單元 · ${formatWordCount(activeBank.words.length)}`;
     }
     renderQuizTimings();
+    renderSpeechLog();
   } else if (screen === reviewScreen) {
     if (reviewBundle?.bank === activeBank && (!reviewLoaded || !reviewReport || reviewBundle !== reviewReport?.bundle)) {
       keepReviewPlace(() => showReviewBundle(reviewBundle));
@@ -986,6 +987,7 @@ function showSettings({ preserveScroll = false } = {}) {
       `${numberFormat.format(activeBank.units.length)} 單元 · ${formatWordCount(activeBank.words.length)}`;
   }
   renderQuizTimings();
+  renderSpeechLog();
   showScreen(settingsScreen);
   window.scrollTo(0, preserveScroll ? (tabScrollY.get(settingsScreen) ?? 0) : 0);
   document.querySelector("#settings-title").focus({ preventScroll: true });
@@ -1881,6 +1883,36 @@ function showQuestion() {
   if (spellingInput) spellingInput.focus({ preventScroll: true });
   else questionMeaning.focus({ preventScroll: true });
   if (currentRound.reverse) void play(question.english, null);
+}
+
+// Local only, also in production: helps someone who heard nothing report why.
+function renderSpeechLog() {
+  const list = document.querySelector("#speech-log ol");
+  if (!list) return;
+  // iOS 26 and later keep "OS 18_x" in the user agent. Only Version/ is real.
+  const real = navigator.userAgent.match(/Version\/([\d.]+)/)?.[1];
+  const frozen = navigator.userAgent.match(/OS (\d+[_\d]*) like Mac/)?.[1].replaceAll("_", ".");
+  const system = !frozen ? "" : real ? " · iOS " + real : ` · 系統標示 ${frozen}`;
+  const mode = navigator.standalone || matchMedia("(display-mode: standalone)").matches ? "主畫面" : "瀏覽器";
+  const errors = {blocked: "系統未允許自動播放", "not-allowed": "系統未允許自動播放", silent: "引擎沒有開始",
+    "no-start": "引擎沒有開始", "queue-stalled": "引擎卡住"};
+  const rows = speechLog().map(row => {
+    const parts = [new Date(row.at).toLocaleString("zh-TW", {hour12: false}), row.kind,
+      row.reason === "timeout" ? (row.start == null && row.sound == null ? "沒有收到任何通知" : "沒有收到結束通知")
+        : row.ok ? "引擎念完" : row.reason === "cancel" ? "中途停止" : row.reason === "muted" ? "中途靜音" : errors[row.error] ?? "播放失敗"];
+    for (const [label, value] of [["開始", row.start], ["發聲", row.sound], ["結束", row.end]])
+      parts.push(`${label} ${value ?? "—"}`);
+    if (row.attempts > 1) parts.push(row.error ? `重試（${errors[row.error] ?? row.error}）` : "重試");
+    if (row.backup) parts.push("備用發音");
+    parts.push(row.tap ? "點擊時播放" : "自動播放");
+    if (row.voices != null) parts.push(`語音 ${row.voices} 種`);
+    return parts.join(" · ");
+  });
+  list.replaceChildren(...[`v${APP_VERSION} · ${mode}${system}`, ...rows].map(text => {
+    const li = document.createElement("li");
+    li.textContent = text;
+    return li;
+  }));
 }
 
 // DEV only. Keep timings in this page, without words, answers or identifiers.

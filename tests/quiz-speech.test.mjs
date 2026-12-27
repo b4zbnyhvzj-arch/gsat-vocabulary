@@ -750,3 +750,213 @@ test("going to the background leaves answer speech and its advance alone", async
   await result;
   assert.equal(advances, 1);
 });
+
+// iOS WebKit: speak() is dropped without a trace until one call per document
+// runs inside a tap, and an accepted word is "speaking" at once.
+async function iosSetup(t, {ios = true} = {}) {
+  const taps = {}, stored = new Map();
+  const old = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  if (ios) Object.defineProperty(globalThis, "navigator", {configurable:true,
+    value:{userAgent:"Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X)", platform:"iPhone", maxTouchPoints:5}});
+  globalThis.addEventListener = (name, fn) => { taps[name] = fn; };
+  t.after(() => {
+    delete globalThis.addEventListener;
+    delete globalThis.event;
+    Object.defineProperty(globalThis, "navigator", old);
+  });
+  const env = await setup(t);
+  Object.assign(globalThis.localStorage, {getItem: k => stored.get(k) ?? null, setItem: (k, v) => stored.set(k, v)});
+  const heard = [], cut = [];
+  let gesture = false, dead = false;
+  const engine = () => {
+    const synth = {unlocked:false, speaking:false, pending:false, paused:false, getVoices: () => [samantha],
+      cancel() {
+        const u = this.player;
+        if (this.speaking && u?.started && u.volume !== 0) cut.push(u.text);
+        this.speaking = false; this.player = null;
+        u?.onerror?.({error:"canceled"});
+      },
+      speak(u) {
+        if (gesture) this.unlocked = true;
+        else if (!this.unlocked) return;
+        this.speaking = true; this.player = u;
+        if (dead) return;
+        setTimeout(() => {
+          if (this.player !== u) return;
+          u.started = true;
+          if (u.volume !== 0) heard.push(u.text);
+          u.onstart?.(); u.onboundary?.();
+        }, 30);
+        setTimeout(() => {
+          if (this.player !== u) return;
+          this.speaking = false; this.player = null; u.onend?.();
+        }, 500);
+      }};
+    return synth;
+  };
+  const Utterance = globalThis.SpeechSynthesisUtterance = class { constructor(text) { this.text = text; } };
+  globalThis.speechSynthesis = engine();
+  const frames = [];
+  document.body = {append() {}};
+  document.createElement = () => {
+    const frame = {setAttribute() {}, remove() { this.removed = true; },
+      contentWindow:{speechSynthesis:engine(), SpeechSynthesisUtterance:Utterance}};
+    frames.push(frame);
+    return frame;
+  };
+  const tap = async (handler = () => {}) => {
+    gesture = true;
+    globalThis.event = {type:"click", isTrusted:true};
+    const result = handler();
+    taps.click?.(globalThis.event);
+    globalThis.event = undefined;
+    gesture = false;
+    await Promise.resolve();
+    return result;
+  };
+  const wait = async ms => { for (let i = 0; i < ms; i += 50) { await env.tick(50); await Promise.resolve(); await Promise.resolve(); } };
+  const module = await import("../pronunciation.js?" + encodeURIComponent(t.name));
+  return {...env, ...module, heard, cut, frames, tap, wait, kill: v => { dead = v; }, synth:globalThis.speechSynthesis};
+}
+
+test("iOS: prompts and the first study card speak after a tap that only loads them", async t => {
+  const {tap, wait, play, readEnglish, stopSpeech, endPromptRetries, heard, status, synth} = await iosSetup(t);
+  await tap(); // 開始測驗: the prompt comes only after storage reads.
+  assert.equal(synth.speaking, false, "nothing is left in the queue");
+  await wait(200);
+  for (const word of ["apple","pear"]) {
+    void play(word, null);
+    await wait(700);
+    await tap(endPromptRetries);
+    await wait(400);
+    stopSpeech();
+  }
+  const messages = [];
+  void readEnglish("teacher", false, m => messages.push(m));
+  await wait(700);
+  assert.deepEqual(heard, ["apple","pear","teacher"]);
+  assert.equal(status.textContent, "");
+  assert.deepEqual(messages, [""]);
+});
+
+test("iOS: a refused word is reported at once and the next tap says it once", async t => {
+  const {tap, wait, play, readEnglish, stopSpeech, endPromptRetries, heard, status} = await iosSetup(t);
+  void play("apple", null);
+  await wait(50);
+  assert.match(status.textContent, /再播一次/);
+  // Answering must not read the prompt.
+  await tap(endPromptRetries);
+  await wait(700);
+  assert.deepEqual(heard, []);
+  stopSpeech();
+  globalThis.speechSynthesis.unlocked = false;
+  const messages = [];
+  void readEnglish("pear", false, m => messages.push(m));
+  await wait(50);
+  assert.match(messages.at(-1), /發音/);
+  await tap();
+  await tap();
+  await wait(700);
+  await tap();
+  await wait(700);
+  assert.deepEqual(heard, ["pear"]);
+  assert.equal(messages.at(-1), "");
+});
+
+test("iOS: a tap never cuts a word that is already speaking", async t => {
+  const {tap, wait, startSpeech, finishSpeech, heard, cut} = await iosSetup(t);
+  let count = 0;
+  const handle = await tap(() => startSpeech("apple", false, true));
+  await wait(100);
+  await tap();
+  void finishSpeech(handle, () => count++);
+  await wait(500);
+  assert.deepEqual([heard, cut, count], [["apple"], [], 1]);
+});
+
+test("a dead engine that looks busy is retried, reported and rebuilt in the next tap", async t => {
+  const {tap, wait, play, stopSpeech, heard, frames, kill, status, speechLog, startSpeech, finishSpeech} = await iosSetup(t);
+  await tap();
+  void play("apple", null);
+  await wait(700);
+  kill(true);
+  void play("pear", null);
+  await wait(3300);
+  assert.match(status.textContent, /再播一次/);
+  assert.equal(frames.length, 0);
+  assert.deepEqual([speechLog()[0].error, speechLog()[0].attempts, speechLog()[0].ok], ["silent", 2, false]);
+  assert.doesNotMatch(JSON.stringify(speechLog()), /pear|apple/);
+  kill(false);
+  await tap();
+  await wait(700);
+  assert.equal(frames.length, 1);
+  assert.deepEqual(heard, ["apple","pear"]);
+  assert.equal(status.textContent, "");
+  // One silent word in between recovers on its own, once, and then advances.
+  let count = 0;
+  kill(true);
+  const handle = await tap(() => startSpeech("desk", false, true));
+  void finishSpeech(handle, () => { count++; stopSpeech(); });
+  await wait(1400);
+  kill(false);
+  await wait(200);
+  assert.equal(count, 0);
+  await wait(700);
+  assert.deepEqual([heard.at(-1), heard.length, count], ["desk", 3, 1]);
+});
+
+test("the study card recovers from a dead engine and never repeats a word it may have said", async t => {
+  const {tap, wait, readEnglish, heard, kill, listeners, synth} = await iosSetup(t);
+  await tap(() => void readEnglish("apple", false, () => {}));
+  await wait(700);
+  kill(true);
+  void readEnglish("pear", false, () => {});
+  await wait(1400);
+  kill(false);
+  await wait(900);
+  assert.deepEqual(heard, ["apple","pear"]);
+  // Back from the background the events may be gone although the word is heard.
+  listeners.visibilitychange();
+  kill(true);
+  let spoken = 0;
+  const speak = synth.speak;
+  synth.speak = function (u) { spoken++; speak.call(this, u); };
+  void readEnglish("desk", false, () => {});
+  await wait(5000);
+  assert.equal(spoken, 1);
+});
+
+test("the study card gets past a word that never ended, even before any event arrived", async t => {
+  const {tap, wait, readEnglish, synth, heard} = await iosSetup(t);
+  await tap();
+  const speak = synth.speak;
+  synth.speak = function (u) {
+    // iOS 27: queued behind a word whose end is lost, until cancel().
+    synth.speak = speak;
+    this.speaking = this.pending = true;
+    this.cancel = () => { delete this.cancel; this.cancel = () => {}; this.speaking = this.pending = false; };
+  };
+  void readEnglish("apple", false, () => {});
+  await wait(2300);
+  assert.deepEqual(heard, ["apple"]);
+});
+
+test("returning to the page clears a dead word but not one that is playing", async t => {
+  const {tap, wait, readEnglish, listeners, synth, cut, heard} = await iosSetup(t);
+  synth.speaking = true;
+  listeners.visibilitychange();
+  assert.equal(synth.speaking, false);
+  await tap(() => void readEnglish("apple", false, () => {}));
+  await wait(100);
+  listeners.visibilitychange();
+  await wait(600);
+  assert.deepEqual([heard, cut], [["apple"], []]);
+});
+
+test("other browsers get no silent unlock", async t => {
+  const {tap, synth} = await iosSetup(t, {ios:false});
+  let calls = 0;
+  synth.speak = () => calls++;
+  await tap();
+  assert.equal(calls, 0);
+});

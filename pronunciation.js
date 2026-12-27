@@ -17,22 +17,35 @@ if (auto) {
       localStorage.setItem("gsat:auto", String(autoEnabled));
     } catch {}
     // Mute the current utterance without invalidating an in-flight answer.
-    if (!autoEnabled) active?.abort("muted");
+    if (!autoEnabled) {
+      retryOnTap=null;
+      active?.abort("muted");
+    }
   };
 }
 
+// A word that stayed silent and is still on screen. The next tap that neither
+// speaks nor moves on says it once.
+let retryOnTap = null;
+
 export function stopSpeech() {
   generation++;
+  retryOnTap=null;
   active?.abort();
   status.textContent="";
 }
 
 export async function readEnglish(text, slow, report) {
   stopSpeech();
+  if (inTap()) replaceRealm();
   const current = generation;
   report("");
-  const ok = await speak(text, slow ? 0.72 : 1);
-  if (generation === current && !ok) report("無法朗讀，請確認英文語音可用後再點一次。");
+  const timing = {requested: performance.now(), kind: "學習卡"};
+  const ok = await speak(text, slow ? 0.72 : 1, timing);
+  if (generation === current && !ok) {
+    report(isSilent(timing.error) ? "剛才沒有發出聲音，請點「發音」再聽一次。" : "無法朗讀，請確認英文語音可用後再點一次。");
+    retryOnTap=()=>readEnglish(text, slow, report);
+  }
   return generation === current && ok;
 }
 
@@ -91,6 +104,52 @@ let eventless = false;
 let realm = globalThis, realmFrame = null, realmTried = false;
 const heardEvent = () => { eventless=false; realmTried=false; };
 
+// WebKit sets speaking as soon as a word is queued, so a dead engine looks busy.
+// Its start event always comes before the sound. Once this document has received
+// one, a word without it this long after speak() has made no sound and can be
+// said again. Without that proof the word may be audible, so it is left alone.
+const START_WAIT = 1500;
+let startSeen = false;
+const isSilent = error => ["blocked","silent","no-start","queue-stalled"].includes(error);
+
+// iOS drops speak() without any error or event until one speak() has run inside
+// a tap, separately for each document. Prompts and the first study card speak
+// after storage reads, outside the tap.
+const isIOS = () => {
+  const {userAgent = "", platform = "", maxTouchPoints = 0} = globalThis.navigator ?? {};
+  return /iP(hone|ad|od)/.test(userAgent) || (/Mac/.test(platform) && maxTouchPoints > 1);
+};
+const unlocked = new WeakSet();
+const inTap = () => {
+  const event = globalThis.event;
+  return event?.isTrusted === true && (event.type === "click" || event.type === "keydown");
+};
+
+// Runs after the page's own click handlers.
+function afterTap(event) {
+  if (!event.isTrusted) return;
+  const again = retryOnTap;
+  if (again && !document.hidden) {
+    retryOnTap=null;
+    replaceRealm();
+    void again();
+    return;
+  }
+  if (!active) replaceRealm();
+  const synth = realm.speechSynthesis;
+  if (!isIOS() || unlocked.has(realm) || !synth || !realm.SpeechSynthesisUtterance) return;
+  unlocked.add(realm);
+  // iOS accepted a word already. Never cancel it.
+  if (synth.speaking || synth.pending) return;
+  try {
+    const silent = new realm.SpeechSynthesisUtterance(" ");
+    silent.volume=0;
+    synth.speak(silent);
+    synth.cancel();
+  } catch { unlocked.delete(realm); }
+}
+globalThis.addEventListener?.("click", afterTap);
+
 // Call inside a tap: iOS lets a new document speak only after a gesture. It runs
 // only after a word already had its whole normal wait, so it never cuts speech.
 // If the new frame gets no events either, every word keeps the normal wait: the
@@ -111,7 +170,7 @@ function replaceRealm() {
     realmFrame?.remove();
     realmFrame=frame;
     realm=next;
-    eventless=false;
+    eventless=startSeen=false;
     // The lost events were not the voice's fault.
     failedVoices.clear();
   } catch { frame?.remove?.(); }
@@ -125,12 +184,32 @@ function leaveRealm() {
   realmFrame.remove();
   realmFrame=null;
   realmTried=true;
+  startSeen=false;
+}
+
+// Kept on this device only, without words or answers, so that someone who heard
+// nothing can still read it after reopening the app.
+const LOG_KEY = "gsat:speech-log";
+export function speechLog() {
+  try {
+    const rows = JSON.parse(localStorage.getItem(LOG_KEY) || "[]");
+    return Array.isArray(rows) ? rows : [];
+  } catch { return []; }
+}
+function recordSpeech(timing, ok) {
+  try {
+    const ms = value => value == null ? null : Math.round(value - timing.requested);
+    const row = {at:Date.now(), kind:timing.kind, ok, reason:timing.reason, error:timing.error ?? null,
+      start:ms(timing.started), sound:ms(timing.sound), end:ms(timing.end), attempts:timing.attempts ?? 0,
+      voices:timing.voices ?? null, backup:Boolean(timing.backup), tap:Boolean(timing.tap)};
+    localStorage.setItem(LOG_KEY, JSON.stringify([row, ...speechLog()].slice(0,20)));
+  } catch {}
 }
 
 function speak(word, rate, timing) {
   return new Promise(resolve=>{
     let monitor, retryTimer, started=false, finished=false, retried=false;
-    let retriesAllowed=true, attempt=0;
+    let retriesAllowed=true, attempt=0, spokenAt=null, startTimer;
     const requested=Date.now();
     let idleDeadline=requested+1200;
     const cancel=()=>{ try { realm.speechSynthesis?.cancel(); } catch {} };
@@ -139,15 +218,18 @@ function speak(word, rate, timing) {
       finished=true;
       clearTimeout(timer);
       clearTimeout(retryTimer);
+      clearTimeout(startTimer);
       clearInterval(monitor);
       active=null;
-      if (timing) {
-        timing.end = performance.now();
-        timing.reason = reason;
-      }
+      // A word that looked busy without a single event: use a new frame next time.
+      if (ok !== true && spokenAt != null && Date.now()-spokenAt >= START_WAIT && timing.started == null &&
+          timing.sound == null && realm.speechSynthesis?.speaking && !document.hidden) eventless=true;
+      timing.end = performance.now();
+      timing.reason = reason;
       if (ok === true && reason !== "timeout") heardEvent();
       if (ok !== true) cancel();
       resolve(ok);
+      recordSpeech(timing, ok === true);
     };
     let timer=setTimeout(()=>done(false),rate ? Math.max(10000, word.length * 180 / rate) : 7500);
     // Retain the actual utterance and its native event handlers until settlement.
@@ -165,24 +247,31 @@ function speak(word, rate, timing) {
       let voice, nativeStarted=false;
       function fail(error) {
         if (!current()) return;
-        if (timing) timing.error=error;
-        const refused=realmFrame && !nativeStarted && ["not-allowed","no-start","queue-stalled"].includes(error);
+        timing.error=error;
+        // Invalidate callbacks before cancel(), which can synchronously emit errors.
+        attempt++;
+        // A frame whose events have worked was not refused. Its engine is stuck.
+        const refused=realmFrame && !nativeStarted && error!=="silent" && (error==="not-allowed" || isSilent(error));
         if (refused) leaveRealm();
         // A policy denial needs another gesture. Never replay audible speech.
-        if (rate || retried || !retriesAllowed || nativeStarted || (error==="not-allowed" && !refused) ||
+        // The study card used to queue behind a stuck word. It now cancels that
+        // first, which can hit the new word, so it gets the same single retry.
+        const retryable=!rate || ["canceled","interrupted"].includes(error) || isSilent(error);
+        if (!retryable || retried || !retriesAllowed || nativeStarted ||
+            (["not-allowed","blocked"].includes(error) && !refused) ||
             error==="invalid-argument" || error==="text-too-long" || document.hidden) return done(false);
         if (error==="no-start" && Date.now()>=idleDeadline) return done(false);
         retried=true;
         if (error!=="no-start") idleDeadline=Date.now()+1200;
         if (voice?.localService && ["voice-unavailable","synthesis-failed"].includes(error))
           failedVoices.add(voiceId(voice));
-        // Invalidate callbacks before cancel(), which can synchronously emit errors.
-        attempt++;
         clearInterval(monitor);
+        clearTimeout(startTimer);
         clearTimeout(timer);
+        spokenAt=null;
         started=false;
         cancel();
-        timer=setTimeout(()=>done(false), Math.max(0,7500-(Date.now()-requested)));
+        timer=setTimeout(()=>done(false), rate ? Math.max(10000, word.length * 180 / rate) : Math.max(0,7500-(Date.now()-requested)));
         retryTimer=setTimeout(()=>{
           retryTimer=null;
           if (!finished && !document.hidden) begin();
@@ -190,7 +279,7 @@ function speak(word, rate, timing) {
         },100);
       }
       try {
-        if (!rate && !retried && (realm.speechSynthesis.pending || realm.speechSynthesis.speaking)) cancel();
+        if (!retried && (realm.speechSynthesis.pending || realm.speechSynthesis.speaking)) cancel();
         const voices = realm.speechSynthesis.getVoices();
         voice = rate ? pickEnglishVoice(voices) : quizVoice(voices);
         if (realm.speechSynthesis.paused) realm.speechSynthesis.resume();
@@ -199,10 +288,23 @@ function speak(word, rate, timing) {
         player.lang=voice?.lang || "en-US";
         player.rate=rate ?? 1;
         if (voice) player.voice=voice;
-        if (timing) Object.assign(timing, {voice:voice?.name, voices:voices.length,
+        if (inTap()) {
+          unlocked.add(realm);
+          timing.tap=true;
+        }
+        Object.assign(timing, {voice:voice?.name, voices:voices.length,
           backup:realm !== globalThis, attempts:retried ? 2 : 1, started:null, sound:null, flags:[]});
         player.onend=()=>{ if (current()) done(true); };
         player.onerror=e=>fail(e?.error);
+        const send=()=>{
+          spokenAt=Date.now();
+          realm.speechSynthesis.speak(player);
+          if (!current()) return false;
+          const {speaking, pending} = realm.speechSynthesis;
+          // iOS marks an accepted word as speaking at once. It ignored this one.
+          if (isIOS() && !speaking && !pending) fail("blocked");
+          return current() && Boolean(speaking || pending);
+        };
         if (!rate) {
           // Quiz speech can finish without an end event. Never infer success from idle alone.
           let observedSpeaking=false, quietTicks=0, startupTicks=0;
@@ -221,6 +323,7 @@ function speak(word, rate, timing) {
               cancel();
             }, ms);
           };
+          const stuck=()=>startSeen && !nativeStarted && Date.now()-spokenAt >= START_WAIT;
           const markStarted=(native=false)=>{
             if (!current() || nativeStarted || (started && !native)) return;
             nativeStarted=native;
@@ -241,6 +344,7 @@ function speak(word, rate, timing) {
           player.onstart=()=>{
             if (!current()) return;
             timing.started ??= performance.now();
+            startSeen=true;
             staleSpeaking=false;
             observedSpeaking ||= realm.speechSynthesis.speaking;
             markStarted(true);
@@ -256,6 +360,7 @@ function speak(word, rate, timing) {
               observedSpeaking=true;
               quietTicks=0;
               markStarted();
+              if (!paused && stuck()) fail("silent");
             } else if (!started) {
               // Share the original idle deadline across both startup attempts.
               if (pending || paused || staleSpeaking) {
@@ -276,18 +381,35 @@ function speak(word, rate, timing) {
             }
           };
           monitor=setInterval(sample,50);
-          realm.speechSynthesis.speak(player);
           // A short utterance can complete before the first timer is serviced.
-          if (!finished && realm.speechSynthesis.speaking) sample();
+          if (send() && realm.speechSynthesis.speaking) sample();
           return;
         }
-        realm.speechSynthesis.speak(player);
+        player.onstart=()=>{
+          if (!current()) return;
+          nativeStarted=startSeen=true;
+          timing.started ??= performance.now();
+        };
+        player.onboundary=()=>{
+          if (!current()) return;
+          nativeStarted=true;
+          timing.sound ??= performance.now();
+          heardEvent();
+        };
+        const accepted=send();
+        if (current()) startTimer=setTimeout(()=>{
+          if (!current() || nativeStarted) return;
+          const {speaking, pending, paused} = realm.speechSynthesis;
+          // Pending means it still waits behind a word that never ended (iOS 27).
+          if (accepted ? (startSeen || pending) && speaking && !paused : !speaking && !pending) fail(accepted ? "silent" : "no-start");
+        }, START_WAIT);
       } catch (error) {fail(error?.name==="NotAllowedError" ? "not-allowed" : error?.name);}
     }
     begin();
   });
 }
 export function endPromptRetries() {
+  retryOnTap=null;
   active?.endPromptRetries();
 }
 
@@ -304,7 +426,12 @@ function refreshSpeech() {
     synth?.getVoices();
     // Whatever took the events may be gone. Allow one more recovery.
     realmTried=false;
+    // Another document may have taken the events meanwhile, so a missing start
+    // proves nothing until one arrives again.
+    startSeen=false;
     if (active && synth?.paused) synth.resume();
+    // Nothing of ours is playing. Do not leave a dead word in front of the next.
+    else if (!active && (synth?.speaking || synth?.pending || synth?.paused)) synth.cancel();
   } catch {}
 }
 refreshSpeech();
@@ -317,7 +444,7 @@ export function startSpeech(text, force=false, tap=false) {
   if (tap && (force || autoEnabled)) replaceRealm();
   const current = generation;
   const speaking = Boolean((force || autoEnabled) && text);
-  const timing = {requested: performance.now(), reason: "muted"};
+  const timing = {requested: performance.now(), reason: "muted", kind: force ? "重播" : "測驗"};
   const promise = speaking ? speak(text, undefined, timing) : Promise.resolve(true);
   return { text, current, speaking, promise, timing };
 }
@@ -330,9 +457,13 @@ export async function finishSpeech(handle, advance) {
     const ok = await handle.promise;
     if (handle.current !== generation) return;
     if (ok === true) shouldDelay = false;
-    else if (ok === false) status.textContent = handle.timing.error === "not-allowed"
-      ? "無法播放，請點一下畫面後再試。"
-      : "暫時無法播放，請稍後再試。";
+    else if (ok === false) {
+      status.textContent = handle.timing.error === "not-allowed"
+        ? "無法播放，請點一下畫面後再試。"
+        : advance ? "暫時無法播放，請稍後再試。" : "暫時無法播放，請按「再播一次」。";
+      // The question stays on screen. Correct answers move on instead.
+      if (!advance && !document.hidden) retryOnTap=()=>replaySpeech(handle.text);
+    }
   }
   if (advance) {
     if (shouldDelay) {
