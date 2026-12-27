@@ -349,7 +349,9 @@ async function exercise() {
   check(optButtons1.length === 4, "adaptive quiz renders 4 options");
   const beforeWrongRects = optButtons1.map(b => b.getBoundingClientRect());
   const q1Meaning = $("#question-meaning").textContent;
-  const wrongIdx = optButtons1.findIndex(b => bank.words.some(w => !q1Meaning.includes(w.chineseMeanings[0]) && b.textContent.includes(w.english)));
+  // Smart practice may ask in either direction, so match both sides of a word.
+  const mentions = (text, w) => text.includes(w.chineseMeanings[0]) || text.includes(w.english);
+  const wrongIdx = optButtons1.findIndex(b => bank.words.some(w => !mentions(q1Meaning, w) && mentions(b.textContent, w)));
   check(wrongIdx >= 0, "found deterministic wrong option");
   optButtons1[wrongIdx].click();
   await wait(()=>!$("#next-question").hidden,"adaptive wrong answer stopped for manual advance");
@@ -365,7 +367,7 @@ async function exercise() {
   const optButtons2 = [...frame.contentDocument.querySelectorAll(".quiz-option")];
   const beforeRects = optButtons2.map(b => b.getBoundingClientRect());
   const q2Meaning = $("#question-meaning").textContent;
-  const okIdx = optButtons2.findIndex(b => bank.words.some(w => q2Meaning.includes(w.chineseMeanings[0]) && b.textContent.includes(w.english)));
+  const okIdx = optButtons2.findIndex(b => bank.words.some(w => mentions(q2Meaning, w) && mentions(b.textContent, w)));
   check(okIdx >= 0, "found deterministic correct option");
   optButtons2[okIdx].click();
   await wait(()=>optButtons2[okIdx].dataset.state === "correct","adaptive correct answer graded");
@@ -609,6 +611,79 @@ async function exercise() {
     await wait(() => !$("#unit-detail").hidden, "closed fallback study");
   } finally {
     frame.contentWindow.IDBObjectStore.prototype.get = origGet;
+  }
+  {
+    // Sense examples from Sheets: approvals load before the first migration, the
+    // sync write is all or nothing, and an older tab cannot restore an approval.
+    localStorage.clear();
+    localStorage["gsat-vocabulary:restore-revision:v1"]="examples";
+    localStorage["gsat-vocabulary:bank:v1"]=JSON.stringify(bank);
+    localStorage["gsat:sheet"]="private-sheet";
+    localStorage["gsat:sheets-client"]="1-test.apps.googleusercontent.com";
+    const exampleKey="gsat:sheets-sense-examples:v1";
+    const exampleRow=(state)=>["SX-1","w0","apple","n.","義0","I eat an apple every day.","我每天吃一顆蘋果。",state,"Reader"];
+    localStorage[exampleKey]=JSON.stringify([exampleRow("可出題")]);
+    const senseState=async()=>{
+      const rows=await readSenseMeta("examples",{includeBackups:true});
+      const head=rows.find(r=>r.id[2]==="head")?.value;
+      const catalog=rows.find(r=>r.id[2]==="generation" && r.id[3]===String(head?.generation))?.value;
+      return {backups:rows.filter(r=>r.id[2]==="backup").length,
+        approved:catalog?.words.find(w=>w.wordId==="w0").senses[0].examples.some(e=>e.exampleId==="sheet:SX-1" && e.quizAllowed)};
+    };
+    await load();
+    await wait(async()=>(await senseState()).approved!==undefined,"first migration");
+    check((await senseState()).approved,"startup migration already includes the approved example");
+    const staleTab=document.createElement("iframe");
+    document.body.append(staleTab);
+    await new Promise(resolve=>{staleTab.onload=resolve;staleTab.src="/";});
+    await wait(()=>staleTab.contentDocument.querySelector(".unit-row"),"second tab");
+    await load();
+    await new Promise(r=>setTimeout(r,300));
+    check((await senseState()).backups===1,"reopening makes no extra backup");
+
+    const app=frame.contentWindow, digest=app.crypto.subtle.digest.bind(app.crypto.subtle), realFetch=app.fetch.bind(app);
+    app.google={accounts:{oauth2:{initTokenClient:o=>({requestAccessToken:()=>o.callback({access_token:"test"})})}}};
+    app.crypto.subtle.digest=(name,bytes)=>new TextDecoder().decode(bytes)==="private-sheet"
+      ? Promise.resolve(Uint8Array.from("7f3aa9f3ffd82b0a4ffac45b3548cb32c216bdb0b1f840f7c6ccd7d71cf7c3bb".match(/../g),h=>parseInt(h,16)).buffer) : digest(name,bytes);
+    const {senseExampleHeaders}=await import("/sheets.js");
+    const sheetValues=[
+      [["教材類別","單元／來源","已收錄詞條","單字數"],["B","Unit",String(bank.words.length),"0"]],
+      [["單字 ID","教材類別","單元／來源","英文標準詞形","中文意思","詞性／三態／詞形","類別","基礎題分組","核對狀態","舊紀錄 ID","來源備註","英文例句","常用搭配詞","同義字","反義字","KK 音標","例句中文翻譯","搭配詞中文翻譯"],
+        ...bank.words.map(w=>[w.id,"B","Unit",w.english,w.chineseMeanings[0],"n.","單字"])],
+      [["英文標準詞形","題目／原圖連結","詞性／詞形變化","題目來源","現行掌握度","獨立作答","獨立答對","原始作答","正確答案","錯誤根因","新增日期","題目 ID"]]];
+    let exampleTab=true;
+    app.fetch=(url,options)=>{
+      if(!String(url).startsWith("https://sheets.googleapis.com/"))return realFetch(url,options);
+      const only=decodeURIComponent(url).includes("詞義例句");
+      if(only && !exampleTab)return Promise.resolve(new app.Response("{}",{status:400}));
+      return Promise.resolve(app.Response.json({valueRanges:(only?[[senseExampleHeaders,exampleRow("已核對")]]:sheetValues).map(values=>({values}))}));
+    };
+    const status=()=>$("#sync-status").textContent;
+    const setItem=app.Storage.prototype.setItem, beforeSync={...localStorage};
+    app.Storage.prototype.setItem=function(key,value){
+      if(key===exampleKey)throw new app.DOMException("full","QuotaExceededError");
+      return setItem.call(this,key,value);
+    };
+    click("#sync-now");
+    await wait(()=>/full|已核對/.test(status()),"failed sync settles: "+status());
+    check(status().includes("full") && !status().includes("已核對"),"failed example write is not reported as success: "+status());
+    const changedKeys=[...new Set([...Object.keys(beforeSync),...Object.keys(localStorage)])].filter(k=>beforeSync[k]!==localStorage[k]);
+    check(!changedKeys.length,"failed example write leaves every sync key unchanged: "+changedKeys);
+    app.Storage.prototype.setItem=setItem;
+    await new Promise(r=>setTimeout(r,50));
+    click("#sync-now");
+    await wait(()=>status().includes("已核對"),"sync after quota recovers: "+status());
+    check(JSON.parse(localStorage[exampleKey])[0][7]==="已核對","withdrawn approval is stored");
+    // The second tab still holds the approved row in memory.
+    staleTab.contentDocument.querySelector(".unit-row").click();
+    await wait(()=>!staleTab.contentDocument.querySelector("#unit-detail").hidden,"second tab unit");
+    staleTab.contentDocument.querySelector("#start-quiz").click();
+    await wait(async()=>(await senseState()).approved===false,"older tab drops the withdrawn approval");
+    exampleTab=false;
+    await new Promise(r=>setTimeout(r,50));
+    click("#sync-now");
+    await wait(()=>status().includes("沿用上次的詞義例句"),"an unreadable tab is reported: "+status());
+    staleTab.remove();
   }
   return timings.join(",");
 }

@@ -922,16 +922,6 @@ async function ensureSenseMigration(bank = activeBank, { forceEnable = false } =
     let migrated = false;
     try {
       const content = await loadStaticStudyContent();
-      const source = senseSource([], aliases, studyRows, {
-        sourceKey: localStorage.getItem("gsat:sheet") ?? "local",
-        complete: false,
-        kinds: sheetKinds,
-        content,
-        approved: [],
-      });
-      // Omitted when empty, so display-only examples never start a migration.
-      const quizExamples = quizSenseExamples(senseExampleRows);
-      if (quizExamples.length) source.senseExamples = quizExamples;
       const result = await learning().withSense(null, async tx => {
         if (tx.guard.revision !== revision) return null;
         const head = tx.getMeta ? await tx.getMeta("head") : null;
@@ -943,6 +933,19 @@ async function ensureSenseMigration(bank = activeBank, { forceEnable = false } =
         if ((await tx.load())?.status === "active") return null;
         const activeV2 = tx.getMeta ? await tx.getMeta("session") : null;
         if (activeV2?.status === "active") return null;
+        // Sync writes under this same lock. Another tab may have synced since this
+        // one opened, so its older rows must not bring back a withdrawn approval.
+        loadSyncCaches();
+        const source = senseSource([], aliases, studyRows, {
+          sourceKey: localStorage.getItem("gsat:sheet") ?? "local",
+          complete: false,
+          kinds: sheetKinds,
+          content,
+          approved: [],
+        });
+        // Omitted when empty, so display-only examples never start a migration.
+        const quizExamples = quizSenseExamples(senseExampleRows);
+        if (quizExamples.length) source.senseExamples = quizExamples;
         const res = await migrateSenses(tx, bank, source, { forceEnable });
         syncSenseEnableButton(Boolean(res?.paused));
         return res;
@@ -3503,6 +3506,8 @@ async function start() {
   try {
     const snapshot = await learning().open();
     revision = snapshot.revision;
+    // Before applyBank, which starts a migration that needs these rows.
+    loadSyncCaches();
     applyBank(snapshot.bank ?? await loadDefaultBank());
     loadStatus.hidden = true;
     home.hidden = false;
@@ -4364,6 +4369,15 @@ const senseExamplesKey = "gsat:sheets-sense-examples:v1";
 let senseExampleRows = [];
 let sheetKinds = new Map();
 const aliasKey = "gsat:sheets-aliases";
+function loadSyncCaches() {
+  const map = key => new Map(JSON.parse(localStorage.getItem(key) || "[]"));
+  try { aliases = map(aliasKey); } catch {}
+  try { studyRows = map(studyRowsKey); } catch {}
+  try { sheetKinds = map(kindsKey); } catch {}
+  // Damaged approvals count as none.
+  try { senseExampleRows = parseStoredSenseExamples(localStorage.getItem(senseExamplesKey)); }
+  catch { senseExampleRows = []; }
+}
 let nextPull = 0;
 const syncButton = document.querySelector("#sync-now");
 const syncButtonLabel = syncButton.querySelector(".row-label");
@@ -4482,7 +4496,7 @@ async function synchronize(snapshot = false, login = false, withStudy = false) {
     const result = prepareSheets(activeBank, data, baseline);
     const expected = JSON.stringify(activeBank);
     const bankChanged = JSON.stringify(result.bank) !== expected;
-    // Atomic 5-key sync write with two-pass shrink-first rollback on failure.
+    // Atomic sync write with two-pass shrink-first rollback on failure.
     const saved = await writeBank((_bankStorage, bank) => {
       let nextBank = bank;
       const entries = [];
@@ -4499,6 +4513,7 @@ async function synchronize(snapshot = false, login = false, withStudy = false) {
       entries.push([baselineKey, JSON.stringify([...result.imported])]);
       if (fullData) entries.push([studyRowsKey, JSON.stringify([...result.studyRows])]);
       if (result.kinds) entries.push([kindsKey, JSON.stringify([...result.kinds])]);
+      if (newExamples) entries.push([senseExamplesKey, JSON.stringify(newExamples)]);
       writeSyncStorageAtomically(localStorage, entries);
       return nextBank;
     }, {});
@@ -4509,14 +4524,12 @@ async function synchronize(snapshot = false, login = false, withStudy = false) {
     aliases = result.aliases;
     if (fullData) studyRows = result.studyRows;
     if (result.kinds) sheetKinds = result.kinds;
-    if (newExamples) {
-      senseExampleRows = newExamples;
-      try { localStorage.setItem(senseExamplesKey, JSON.stringify(newExamples)); } catch {}
-    }
+    if (newExamples) senseExampleRows = newExamples;
     if (bankChanged) applyBank(saved);
     if (!snapshot) nextPull = Date.now() + 300000;
     syncStatus.textContent = (snapshot ? "私人快照" : "Google 題庫") + "已核對 " + aliases.size + " 筆。" +
-      (fullData ? "其中含例句的單字有 " + [...studyRows.values()].filter(row => typeof row[1] === "string" && row[1].trim()).length + " 筆。" : "");
+      (fullData ? "其中含例句的單字有 " + [...studyRows.values()].filter(row => typeof row[1] === "string" && row[1].trim()).length + " 筆。" : "") +
+      (fullData && !newExamples ? "無法讀取「詞義例句」分頁，沿用上次的詞義例句。" : "");
   } catch (e) {
     syncStatus.textContent = production || snapshot ? e.message : syncStatus.textContent + " " + e.message;
     if (e.revoked) await forgetDevice(current);
@@ -4571,12 +4584,8 @@ async function setupSync() {
   };
   if (!activeBank) return;
   try {
-    aliases = new Map(JSON.parse(localStorage.getItem(aliasKey) || "[]"));
     clientField.value = localStorage.getItem(clientKey) || clientField.defaultValue;
   } catch {}
-  try { studyRows = new Map(JSON.parse(localStorage.getItem(studyRowsKey) || "[]")); } catch {}
-  try { senseExampleRows = parseStoredSenseExamples(localStorage.getItem(senseExamplesKey)); } catch {}
-  try { sheetKinds = new Map(JSON.parse(localStorage.getItem(kindsKey) || "[]")); } catch {}
   try { setDevice(production ? await deviceStore() : null); }
   catch { syncStatus.textContent = "無法讀取裝置授權，請檢查網站儲存空間。"; }
   const picker = document.querySelector("#snapshot-file");
