@@ -4,7 +4,7 @@ import {attachMainTabSwipe} from "./tab-swipe.js";
 import {production, defaultSheet} from "./environment.js";
 import {deviceStore, registerDevice, syncService} from "./device-sync.js";
 import {play, replaySpeech, startSpeech, finishSpeech, stopSpeech, endPromptRetries} from "./pronunciation.js";
-import {studyCard, readSheets, readSenseExamples, parseStoredSenseExamples, verifySource, headers, prepareSheets, authorize, prepareIdentity, senseSource, writeSyncStorageAtomically} from "./sheets.js";
+import {studyCard, hasStudyColumns, readSheets, readSenseExamples, parseStoredSenseExamples, verifySource, headers, prepareSheets, authorize, prepareIdentity, senseSource, writeSyncStorageAtomically} from "./sheets.js";
 import {questionSource, quizInProgress, quizPlan, resumeQuiz, missedQuestion, scoreId, reviewEngine, senseReviewEngine, senseView, selectReview, filterReview, recommendReview, REVIEW} from "./review.js";
 import {selectSenses, recommendSenses} from "./sense-review.js";
 import {migrateSenses, rollbackSenseMigration, restoreSenseBackup} from "./sense-migration.js";
@@ -5172,6 +5172,8 @@ function loadSyncCaches() {
   try { senseExampleRows = parseStoredSenseExamples(localStorage.getItem(senseExamplesKey)); }
   catch { senseExampleRows = []; }
 }
+const studyRowCount = column =>
+  [...studyRows.values()].filter(row => typeof row[column] === "string" && row[column].trim()).length;
 let nextPull = 0;
 const syncButton = document.querySelector("#sync-now");
 const syncButtonLabel = syncButton.querySelector(".row-label");
@@ -5191,7 +5193,7 @@ function setDevice(value) {
   syncButtonLabel.textContent = value ? "立即同步" : "連結並自動同步";
   disconnect.hidden = !value;
   connect.hidden = Boolean(value);
-  if (value) document.querySelector("#auto-state").textContent = "自動同步題庫與作答。按「立即同步」並授權 Google，即可一起更新例句與搭配詞。";
+  if (value) document.querySelector("#auto-state").textContent = "自動同步題庫與作答。按「立即同步」並授權 Google，即可一起更新 KK 音標、例句與搭配詞。";
   else document.querySelector("#auto-state").textContent = "首次連結後會記住此裝置，開啟時更新題庫並上傳待傳作答。僅限私人裝置使用。";
 }
 
@@ -5304,6 +5306,7 @@ async function synchronize(snapshot = false, login = false, withStudy = false) {
     const newExamples = fullData ? await readSenseExamples(access) : null;
     if (snapshot) await verifySource(snapshot.sheet);
     const data = snapshot ? snapshot.data : fullData ?? await syncService(token, "read");
+    const withRows = fullData || (!snapshot && hasStudyColumns(data[1]));
     if (generation !== connection) return;
     if (round || (home.hidden && settingsScreen.hidden) || editor || pendingBank || !recoveryPanel.hidden) {
       nextPull = 0;
@@ -5330,7 +5333,7 @@ async function synchronize(snapshot = false, login = false, withStudy = false) {
       }
       entries.push([aliasKey, JSON.stringify([...result.aliases])]);
       entries.push([baselineKey, JSON.stringify([...result.imported])]);
-      if (fullData) entries.push([studyRowsKey, JSON.stringify([...result.studyRows])]);
+      if (withRows) entries.push([studyRowsKey, JSON.stringify([...result.studyRows])]);
       if (result.kinds) entries.push([kindsKey, JSON.stringify([...result.kinds])]);
       if (newExamples) entries.push([senseExamplesKey, JSON.stringify(newExamples)]);
       writeSyncStorageAtomically(localStorage, entries);
@@ -5341,13 +5344,13 @@ async function synchronize(snapshot = false, login = false, withStudy = false) {
       document.querySelector("#pair-panel").hidden = true;
     }
     aliases = result.aliases;
-    if (fullData) studyRows = result.studyRows;
+    if (withRows) studyRows = result.studyRows;
     if (result.kinds) sheetKinds = result.kinds;
     if (newExamples) senseExampleRows = newExamples;
     if (bankChanged) applyBank(saved);
     if (!snapshot) nextPull = Date.now() + 300000;
     syncStatus.textContent = (snapshot ? "私人快照" : "Google 題庫") + "已核對 " + aliases.size + " 筆。" +
-      (fullData ? "其中含例句的單字有 " + [...studyRows.values()].filter(row => typeof row[1] === "string" && row[1].trim()).length + " 筆。" : "") +
+      (withRows ? `其中含例句的單字有 ${studyRowCount(1)} 筆，有 KK 音標的有 ${studyRowCount(7)} 筆。` : "") +
       (fullData && !newExamples ? "無法讀取「詞義例句」分頁，沿用上次的詞義例句。" : "");
   } catch (e) {
     syncStatus.textContent = production || snapshot ? e.message : syncStatus.textContent + " " + e.message;

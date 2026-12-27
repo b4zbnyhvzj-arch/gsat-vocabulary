@@ -111,6 +111,7 @@ async function browserRun(makeQuestion,serialized) {
   const {migrateSenses,restoreSenseBackup,rollbackSenseMigration}=await import("/sense-migration.js");
   const {historyRows,pendingCount,heldCount,loadReview,readSenseMeta,writeSenseMeta}=await import("/attempts.js");
   const {bank,source,input}=makeFixture();
+  const studyRows=JSON.stringify([["address",["address","","","","",null,null,"n. [ˈædrɛs]; v. [əˈdrɛs]"]]]);
   const data=createLearningData(localStorage,navigator.locks);
   const run=action=>data.withSense(null,action);
   const check=(v,n)=>{if(!v) throw Error(n);};
@@ -128,6 +129,7 @@ async function browserRun(makeQuestion,serialized) {
     check((await data.open()).revision===null && !(await historyRows()).length,"retry failed stage");
     const revision=await run(tx=>restoreSenseBackup(tx,serialized));
     check(JSON.parse(localStorage["gsat:sheets-kinds:v1"])[0][1]==="片語","restored G");
+    check(localStorage["gsat:sheets-study:v1"]===studyRows,"restored phonetics");
     check((await data.readCursor("u")).id==="address","reading cursor");
     check(revision && (await data.open()).revision===revision,"revision");
     check((await historyRows()).every(r=>r.revision===revision && r.pending===0),"no upload");
@@ -138,6 +140,7 @@ async function browserRun(makeQuestion,serialized) {
   localStorage["gsat-vocabulary:bank:v1"]=JSON.stringify(bank);
   localStorage["device"]="secret";
   localStorage["gsat:sheets-kinds:v1"]=JSON.stringify([["look up","片語"]]);
+  localStorage["gsat:sheets-study:v1"]=studyRows;
   await data.saveCursor(null,"u",{id:"address",hidden:true,auto:false});
   const schedule=()=>({due:123});
   await data.withRecords(null,store=>store.commit({event:input.events[1],upload:true,schedule}));

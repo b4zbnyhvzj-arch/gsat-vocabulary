@@ -225,6 +225,23 @@ async function exercise() {
   change("#review-mode","study"); click("#start-review-quiz");
   await wait(()=>!$("#study-screen").hidden,"study opened");
   check($("#study-kk").textContent==="[test]" && ($("#study-senses").textContent+$("#study-examples").textContent).includes("一句"),"enrichment");
+  {
+    // The phonetic stands beside a short word, wraps below a long one, and takes no room when absent.
+    const word=$("#study-word"), kk=$("#study-kk"), stack=word.parentElement, before=[word.textContent,kk.textContent,frame.width];
+    const box=e=>e.getBoundingClientRect();
+    frame.width=390; word.textContent="tuna"; kk.textContent="[ˈtunə]";
+    check(box(kk).left>=box(word).right && box(kk).bottom<=box(word).bottom+2 && box(kk).top>=box(word).top,"phonetic beside the word");
+    const alone=box(word).height;
+    check(Math.abs(box(stack).height-alone)<=2,"phonetic adds no line "+box(stack).height+"/"+alone);
+    for(const width of [320,390,430]) for(const [w,k] of [["intercontinental","[ˌɪntɚˌkɑntəˈnɛntəl]"],["torment","n. [ˈtɔrˌmɛnt]; v. [tɔrˈmɛnt]"],["realistic-looking","[ˌriəˈlɪstɪkˌlʊkɪŋ]"]]) {
+      frame.width=width; word.textContent=w; kk.textContent=k;
+      check(box(kk).right<=box(stack).right+1 && box(word).right<=box(stack).right+1 && box(stack).right<=box($("#study-speak")).left &&
+        frame.contentDocument.documentElement.scrollWidth<=width,"phonetic fits at "+width+" "+w);
+    }
+    kk.hidden=true; word.textContent="tuna";
+    check(Math.abs(box(stack).height-alone)<=2 && box(kk).width===0,"no phonetic leaves no gap");
+    kk.hidden=false; [word.textContent,kk.textContent,frame.width]=before;
+  }
   click("#study-close");
   await wait(()=>!$("#start-review-quiz").disabled,"return");
   check((await historyRows()).length===n,"study must not credit");
@@ -276,7 +293,7 @@ async function exercise() {
   let stale=false;
   try { await engine.resume(); } catch { stale=true; }
   check(stale,"stale tab permitted");
-  await wait(async()=> (await caches.keys()).some(k=>k.includes("v0.19.16")),"sw install");
+  await wait(async()=> (await caches.keys()).some(k=>k.includes("v0.19.17")),"sw install");
   for(const path of ["review","review-session","mastery","confusion","learning-record","review-scheduler","sense-model","sense-migration","sense-mastery-config","sense-mastery","adaptive-config","adaptive-quiz","sense-review"])
     await wait(async()=>!!await caches.match("/"+path+".js"),"offline "+path);
   await navigator.serviceWorker.ready;
@@ -1114,7 +1131,7 @@ async function exercise() {
     const sheetValues=[
       [["教材類別","單元／來源","已收錄詞條","單字數"],["B","Unit",String(bank.words.length),"0"]],
       [["單字 ID","教材類別","單元／來源","英文標準詞形","中文意思","詞性／三態／詞形","類別","基礎題分組","核對狀態","舊紀錄 ID","來源備註","英文例句","常用搭配詞","同義字","反義字","KK 音標","例句中文翻譯","搭配詞中文翻譯"],
-        ...bank.words.map(w=>[w.id,"B","Unit",w.english,w.chineseMeanings[0],"n.","單字"])],
+        ...bank.words.map(w=>[w.id,"B","Unit",w.english,w.chineseMeanings[0],"n.","單字",...(w.id==="w0"?["","","","","","","","","[ˈtunə]"]:[])])],
       [["英文標準詞形","題目／原圖連結","詞性／詞形變化","題目來源","現行掌握度","獨立作答","獨立答對","原始作答","正確答案","錯誤根因","新增日期","題目 ID"]]];
     let exampleTab=true;
     app.fetch=(url,options)=>{
@@ -1139,6 +1156,13 @@ async function exercise() {
     click("#sync-now");
     await wait(()=>status().includes("已核對"),"sync after quota recovers: "+status());
     check(JSON.parse(localStorage[exampleKey])[0][7]==="已核對","withdrawn approval is stored");
+    check(status().includes("有 KK 音標的有 1 筆"),"manual sync counts phonetics: "+status());
+    click(".unit-row"); await wait(()=>!$("#unit-detail").hidden,"unit after sync");
+    click("#start-study"); await wait(()=>!$("#study-screen").hidden,"cards after sync");
+    check($("#study-word").textContent===bank.words[0].english && $("#study-kk").textContent==="[ˈtunə]" && !$("#study-kk").hidden,"synced phonetic is shown");
+    frame.contentDocument.dispatchEvent(new app.KeyboardEvent("keydown",{key:"ArrowRight",bubbles:true}));
+    check($("#study-word").textContent===bank.words[1].english && $("#study-kk").hidden && !$("#study-kk").textContent,"no phonetic, nothing shown");
+    click("#study-close"); await wait(()=>!$("#unit-detail").hidden,"unit after cards"); click("#settings-tab");
     // The second tab still holds the approved row in memory.
     staleTab.contentDocument.querySelector(".unit-row").click();
     await wait(()=>!staleTab.contentDocument.querySelector("#unit-detail").hidden,"second tab unit");

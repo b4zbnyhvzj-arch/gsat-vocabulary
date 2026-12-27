@@ -82,6 +82,10 @@ export function prepareSheets(bank, [index, rows, legacy], baseline=new Map()) {
   return {bank:validateBank(next), aliases, imported, studyRows, kinds:extractKinds(rows,aliases)};
 }
 
+// The deployed sync service does not send the study columns yet. Without
+// them a device keeps the ones from its last manual sync.
+export const hasStudyColumns = rows => rows.some(row => row.length > 11);
+
 // Overlay the read-only Sheet on study cards only. Never persist it in the quiz bank.
 export function studyCard(word, row) {
   if (!Array.isArray(row) || typeof row[0] !== "string" || normal(row[0]) !== normal(word.english)) return word;
@@ -135,7 +139,7 @@ export async function readSheets(token) {
 }
 export function parseSheetRanges([[a,...index],[b,...rows],[c,...legacy]], requireStudy = false) {
   check(a[0]==="教材類別" && b[0]==="單字 ID" && b[9]==="舊紀錄 ID" && c[11]==="題目 ID");
-  if (requireStudy || b.length > 11 || rows.some(row => row.length > 11)) {
+  if (requireStudy || b.length > 11 || hasStudyColumns(rows)) {
     check(["英文例句","常用搭配詞","同義字","反義字"].every((name,i) => b[11+i] === name));
   }
   const kk = b.indexOf("KK 音標");

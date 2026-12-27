@@ -167,7 +167,7 @@ test("bank.js validates and preserves optional word.learning across merge, backu
 
 
 test("DEV Sheet columns L–O and Q–R follow local IDs and refresh independently of quiz data", async () => {
-  const {studyCard, prepareSheets, parseSheetRanges} = await import("../sheets.js");
+  const {studyCard, prepareSheets, parseSheetRanges, hasStudyColumns} = await import("../sheets.js");
   const {extensionsFor} = await import("../study.js");
   const {BANK_SCHEMA_VERSION} = await import("../bank.js");
   const header = ["單字 ID", ...Array(8), "舊紀錄 ID", "來源備註", "英文例句", "常用搭配詞", "同義字", "反義字"];
@@ -204,6 +204,15 @@ test("DEV Sheet columns L–O and Q–R follow local IDs and refresh independent
   assert.equal(examplesFor(translated(),null,extra)[0].translation,"第一句。");
   assert.equal(extensionsFor(translated(),null,extra).collocations[0].meaning,"一");
   assert.equal(extra.entries.local.examples.a.translation,undefined);
+  // The sync service sends the same columns without the header row.
+  const direct = prepareSheets(bank, [data[0].slice(1), [[...row]], []]);
+  assert.deepEqual(direct.studyRows, sync().studyRows);
+  assert.equal(studyCard(bank.words[0], direct.studyRows.get("local")).kk, "[x]");
+  assert.equal(hasStudyColumns([row]), true);
+  assert.equal(hasStudyColumns([row.slice(0,10)]), false);
+  // Rows cached before phonetics were read show none.
+  assert.equal(studyCard(bank.words[0], direct.studyRows.get("local").slice(0,7)).kk, "");
+  assert.equal(studyCard(bank.words[0], undefined).kk, undefined);
   row.length = 16;
   assert.equal(examplesFor(translated())[0].translation, undefined);
   assert.equal(extensionsFor(translated()).collocations[0].meaning, "");
