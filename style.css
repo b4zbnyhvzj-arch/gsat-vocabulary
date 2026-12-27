@@ -3258,11 +3258,25 @@ body.is-focus-mode .tab-bar { display: none; }
   gap: 0.75rem;
 }
 
+/* The phonetic sits beside the word and drops below it when the line is full. */
 .learn-word-stack {
   flex: 1;
   min-width: 0;
-  display: grid;
-  gap: 0.125rem;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.125rem 0.625rem;
+}
+
+.learn-word-stack > * { min-width: 0; }
+
+/* System fonts on iPhone and Mac cover every KK symbol. */
+.learn-kk {
+  font-family: -apple-system, "Helvetica Neue", "Segoe UI", "Noto Sans", Roboto, sans-serif;
+  font-size: 1.125rem;
+  line-height: 1.4;
+  color: var(--label-secondary);
+  overflow-wrap: anywhere;
 }
 
 .learn-word {

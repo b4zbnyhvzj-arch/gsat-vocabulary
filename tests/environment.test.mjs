@@ -27,7 +27,7 @@ test("DEV uses only read-only Sheets scope",async t=>{
 test("DEV ignores empty spacer rows but keeps incomplete entries for validation", async ()=>{
   const {parseSheetRanges}=await import("../sheets.js");
   const values=[[["教材類別"]],[["單字 ID",...Array(8),"舊紀錄 ID"],[],["incomplete"]],[[...Array(11),"題目 ID"],[]]];
-  assert.deepEqual(parseSheetRanges(values),[[],[["incomplete"]],[]]);
+  assert.deepEqual(parseSheetRanges(values),[[],[["incomplete"]],[],["KK 音標","例句中文翻譯","搭配詞中文翻譯"]]);
 });
 
 test("runtime, settings and offline worker agree on the release", async () => {
