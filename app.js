@@ -12,7 +12,8 @@ import {contrast} from "./confusion.js";
 import {randomId as newRoundId} from "./learning-record.js";
 import {pendingCount, pending as pendingEvents, markSent, historyRows} from "./attempts.js";
 import {isBaseOnlyVerb} from "./verb-lexicon.js";
-import {ADVANCED_QUESTION_TYPE, createAdvancedQuiz, createMixedQuiz, createQuiz, drawQuestions} from "./quiz.js";
+import {ADVANCED_QUESTION_TYPE, createAdvancedQuiz, createMixedQuiz, createQuiz, createSpellingQuiz, drawQuestions} from "./quiz.js";
+import {createSenseFactory} from "./adaptive-quiz.js";
 import {planOfficialImport} from "./official-bank.js";
 import {APP_VERSION, RESTORE_JOURNAL, RESTORE_REVISION, createLearningData, makeLearningBackup, parseLearningBackup} from "./learning-data.js";
 import {
@@ -986,29 +987,30 @@ async function startQuiz(advanced = false, retryLimit) {
   }
 }
 
-// Quiz direction (v0.12.0: zh→en / en→zh; v0.17.0: adaptive)
+// Quiz direction (v0.12.0: zh→en / en→zh; v0.17.0: adaptive; v0.19.0: spelling)
 let quizDirection = "zh";
 try {
   const savedDir = localStorage.getItem("gsat:direction");
-  if (["zh", "en", "adaptive"].includes(savedDir)) quizDirection = savedDir;
+  if (["zh", "en", "spelling", "adaptive"].includes(savedDir)) quizDirection = savedDir;
 } catch {}
 let reverseMode = quizDirection === "en";
 const DIRECTION_DESC = {
   zh: "看中文，選英文。",
   en: "看英文，選中文。",
+  spelling: "看中文，拼出英文單字。",
   adaptive: "依每個詞義的掌握度安排題目，沒練過和答錯的優先。",
 };
 const directions = document.querySelectorAll(".direction input");
 function syncDirections() {
   for (const radio of directions) {
     const isAdaptiveGroup = radio.closest(".direction-adaptive");
-    const target = !isAdaptiveGroup && quizDirection === "adaptive" ? "zh" : quizDirection;
+    const target = !isAdaptiveGroup && (quizDirection === "adaptive" || quizDirection === "spelling") ? "zh" : quizDirection;
     radio.checked = radio.value === target;
   }
   for (const group of document.querySelectorAll(".segmented.direction")) {
     const isAdaptiveGroup = group.classList.contains("direction-adaptive");
-    const target = !isAdaptiveGroup && quizDirection === "adaptive" ? "zh" : quizDirection;
-    group.dataset.active = target === "adaptive" ? "2" : target === "en" ? "1" : "0";
+    const target = !isAdaptiveGroup && (quizDirection === "adaptive" || quizDirection === "spelling") ? "zh" : quizDirection;
+    group.dataset.active = target === "adaptive" ? "3" : target === "spelling" ? "2" : target === "en" ? "1" : "0";
   }
   const descText = DIRECTION_DESC[quizDirection] ?? "";
   for (const id of ["#home-direction-desc", "#unit-direction-desc"]) {
@@ -1179,6 +1181,9 @@ async function launchQuiz(unitId, advanced, examples, mixed, limit) {
   if (!advanced && quizDirection === "adaptive") {
     return beginAdaptiveQuiz(unitId, mixed, limit);
   }
+  if (!advanced && quizDirection === "spelling") {
+    return beginSpellingQuiz(unitId, mixed, limit);
+  }
   if (limit == null) return beginQuiz(unitId, advanced, examples, mixed, null);
   const screen = [home, detail, resultScreen].find(el => !el.hidden);
   const bank = activeBank;
@@ -1186,6 +1191,95 @@ async function launchQuiz(unitId, advanced, examples, mixed, limit) {
     if (!screen || screen.hidden || bank !== activeBank || (screen === detail && selectedUnitId !== unitId)) return;
     beginQuiz(unitId, advanced, examples, mixed, limit, study);
   });
+}
+
+async function beginSpellingQuiz(unitId, mixed, mixLimitValue) {
+  if (round) return;
+  const screen = [home, detail, resultScreen].find(el => !el.hidden);
+  const bank = activeBank;
+  const unitIds = mixed ?? [unitId];
+  await ensureSenseMigration(bank);
+  const snap = await senseEngine().snapshot().catch(() => null);
+  if (snap) updateSenseCatalogCache(snap);
+  if (round || !screen || screen.hidden || bank !== activeBank || (screen === detail && selectedUnitId !== unitId)) return;
+
+  let questions = [];
+  let skipped = 0;
+  let senseMode = false;
+  if (snap?.catalog) {
+    const factory = createSenseFactory({ bank, catalog: snap.catalog });
+    const scope = new Set(unitIds);
+    const built = [];
+    for (const cw of snap.catalog.words ?? []) {
+      if (!scope.has(cw.unitId)) continue;
+      for (const s of cw.senses ?? []) {
+        const q = factory.build(s.senseId, "spelling");
+        if (q) built.push(q);
+        else skipped++;
+      }
+    }
+    if (built.length) {
+      for (let i = built.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [built[i], built[j]] = [built[j], built[i]];
+      }
+      questions = built;
+      senseMode = true;
+    }
+  }
+  if (!questions.length) {
+    const fallback = createSpellingQuiz(bank.words, unitIds, { quizSettings: bank.quizSettings });
+    skipped = fallback.skipped;
+    const source = questionSource(bank);
+    const seen = new Set();
+    questions = fallback.questions.map(q => {
+      const item = source(q, "spelling", Number(seen.has(q.wordId)));
+      seen.add(q.wordId);
+      return item;
+    });
+  }
+  if (!questions.length) {
+    const error = new Error("目前沒有可唯一作答的拼字題目（請確認單字中文釋義是否完整且不重複）。");
+    if (mixed) throw error;
+    showUnitDetail();
+    quizError.hidden = false;
+    quizError.textContent = error.message;
+    return;
+  }
+  const totalCount = questions.length;
+  if (mixLimitValue != null) {
+    try {
+      await learning().writeStudy(revision, study => {
+        questions = study.updateDraws(history => drawQuestions(questions, unitId, mixLimitValue, history));
+      });
+    } catch (error) {
+      console.warn("無法保存拼字抽題輪替紀錄：", error);
+      questions = questions.slice(0, mixLimitValue);
+    }
+  }
+  if (round || !screen || screen.hidden || bank !== activeBank || (screen === detail && selectedUnitId !== unitId)) return;
+  round = {
+    id: newRoundId(),
+    unitId, isReview: false, advanced: false, adaptive: false, spellingMode: true, senseMode,
+    mixed, mixLimit: mixLimitValue, reverse: false, scores: new Map(),
+    questions, index: 0, correctCount: 0, mistakes: [], events: [],
+    senseCatalog: snap?.catalog ?? null,
+    answer: null, timer: null,
+  };
+  document.querySelector("#quiz-title").textContent = mixed ? `${mixed.length} 單元拼字測驗` : unitNames.get(unitId);
+  const mode = document.querySelector("#quiz-mode");
+  mode.hidden = false;
+  mode.textContent = "拼字";
+  const coverageParts = [
+    mixLimitValue != null && questions.length < totalCount
+      ? `隨機抽取 ${questions.length} / ${totalCount} 題`
+      : `共 ${questions.length} 題`,
+  ];
+  if (skipped > 0) coverageParts.push(`已略過 ${skipped} 題不可唯一拼寫`);
+  document.querySelector("#quiz-coverage").textContent = coverageParts.join(" · ");
+  progressBar.max = questions.length;
+  showScreen(quizScreen);
+  showQuestion();
 }
 
 async function beginAdaptiveQuiz(unitId, mixed, mixLimitValue) {
@@ -1211,7 +1305,7 @@ async function beginAdaptiveQuiz(unitId, mixed, mixLimitValue) {
   if (snap) updateSenseCatalogCache(snap);
   if (round || !screen || screen.hidden || bank !== activeBank || (screen === detail && selectedUnitId !== unitId)) return;
   if (plan.status !== "active" || !plan.questions.length) {
-    const error = new Error("目前沒有可出智慧出題測驗的詞義，請確認單字數量與選項。");
+    const error = new Error("目前沒有可出智慧測驗的詞義，請確認單字數量與選項。");
     if (mixed) throw error;
     showUnitDetail();
     quizError.hidden = false;
@@ -1233,7 +1327,7 @@ async function beginAdaptiveQuiz(unitId, mixed, mixLimitValue) {
         });
       });
     } catch (error) {
-      console.warn("無法保存智慧出題抽題輪替紀錄：", error);
+      console.warn("無法保存智慧測驗抽題輪替紀錄：", error);
     }
   }
   round = {
@@ -1245,10 +1339,10 @@ async function beginAdaptiveQuiz(unitId, mixed, mixLimitValue) {
     senseCatalog: snap?.catalog ?? null,
     answer: null, timer: null,
   };
-  document.querySelector("#quiz-title").textContent = mixed ? `${mixed.length} 單元智慧出題` : unitNames.get(unitId);
+  document.querySelector("#quiz-title").textContent = mixed ? `${mixed.length} 單元智慧測驗` : unitNames.get(unitId);
   const mode = document.querySelector("#quiz-mode");
   mode.hidden = false;
-  mode.textContent = "智慧出題";
+  mode.textContent = "智慧測驗";
   document.querySelector("#quiz-coverage").textContent = `共 ${plan.questions.length} 題`;
   progressBar.max = plan.questions.length;
   showScreen(quizScreen);
@@ -1384,7 +1478,7 @@ function showQuestion() {
   } else if (currentRound.adaptive) {
     modeLabel.hidden = false;
     modeLabel.classList.remove("is-retest");
-    modeLabel.textContent = `智慧出題 · ${SKILL_LABELS[question.skill] ?? "測驗"}`;
+    modeLabel.textContent = `智慧測驗 · ${SKILL_LABELS[question.skill] ?? "測驗"}`;
     if (currentRound.mixed) {
       document.querySelector("#quiz-title").textContent = unitNames.get(question.unitId) ?? question.unitId;
     }
@@ -1557,7 +1651,9 @@ async function answerQuestion(currentRound, index, position) {
         upload: production && question.skill !== "context-sense",
         mode: round.adaptive
           ? "自適應"
-          : (round.advanced ? "進階" : round.mixed ? "多單元" : "基礎") + (round.reverse ? " · 英選中" : ""),
+          : round.spellingMode
+            ? (round.mixed ? "多單元 · 拼字" : "拼字")
+            : (round.advanced ? "進階" : round.mixed ? "多單元" : "基礎") + (round.reverse ? " · 英選中" : ""),
       }, {...score, id});
       currentRound.scores.set(unitId, result.snapshot);
       event = result.event;
@@ -1714,7 +1810,8 @@ function showResults(completed) {
     : [];
 
   document.querySelector("#result-title").textContent = isReview ? "智慧複習完成"
-    : completed.adaptive ? "智慧出題完成"
+    : completed.adaptive ? "智慧測驗完成"
+    : completed.spellingMode ? "拼字測驗完成"
     : advanced ? "進階學測型測驗完成" : "測驗完成";
 
   const scheduleSection = document.querySelector("#result-schedule-section");
@@ -3069,7 +3166,12 @@ function applyBank(bank) {
   unitQuizErrors.clear();
   for (const unit of bank.units) {
     try {
-      createQuiz(quizReadyWords(bank.words), unit.id, { quizSettings: bank.quizSettings, reverse: reverseMode, random: () => 0.5 });
+      if (quizDirection === "spelling") {
+        const { questions } = createSpellingQuiz(bank.words, [unit.id], { quizSettings: bank.quizSettings, random: () => 0.5 });
+        if (!questions.length) throw new Error("此單元目前沒有可唯一作答的拼字題目。");
+      } else {
+        createQuiz(quizReadyWords(bank.words), unit.id, { quizSettings: bank.quizSettings, reverse: reverseMode, random: () => 0.5 });
+      }
     } catch (error) {
       unitQuizErrors.set(unit.id, error.message);
     }

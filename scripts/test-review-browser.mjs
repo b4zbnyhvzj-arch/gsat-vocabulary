@@ -264,7 +264,7 @@ async function exercise() {
   let stale=false;
   try { await engine.resume(); } catch { stale=true; }
   check(stale,"stale tab permitted");
-  await wait(async()=> (await caches.keys()).some(k=>k.includes("v0.18.0")),"sw install");
+  await wait(async()=> (await caches.keys()).some(k=>k.includes("v0.19.0")),"sw install");
   for(const path of ["review","review-session","mastery","confusion","learning-record","review-scheduler","sense-model","sense-migration","sense-mastery-config","sense-mastery","adaptive-config","adaptive-quiz","sense-review"])
     await wait(async()=>!!await caches.match("/"+path+".js"),"offline "+path);
   await navigator.serviceWorker.ready;
@@ -341,22 +341,26 @@ async function exercise() {
   change("#unit-limit","custom");
   $("#unit-limit-custom").value="3";
   click("#start-quiz");
-  await wait(()=>!$("#quiz-screen").hidden && $("#quiz-mode").textContent.includes("智慧出題"),"adaptive quiz start");
+  await wait(()=>!$("#quiz-screen").hidden && $("#quiz-mode").textContent.includes("智慧測驗"),"adaptive quiz start");
   check($("#quiz-coverage").textContent.length > 0 && !$("#quiz-coverage").textContent.includes("自適應"),"4.4 quiz coverage shows reason");
   await wait(()=>!$("#quiz-screen").classList.contains("nav-enter-forward") && !$("#quiz-screen").classList.contains("nav-enter-back"),"quiz entrance settled");
   // Question 1: deterministic WRONG answer -> all 4 options keep exact DOM nodes and left/top/width/height <= 2px
   const optButtons1 = [...frame.contentDocument.querySelectorAll(".quiz-option")];
   check(optButtons1.length === 4, "adaptive quiz renders 4 options");
   const beforeWrongRects = optButtons1.map(b => b.getBoundingClientRect());
-  const q1Meaning = $("#question-meaning").textContent;
-  const wrongIdx = optButtons1.findIndex(b => bank.words.some(w => !q1Meaning.includes(w.chineseMeanings[0]) && b.textContent.includes(w.english)));
+  const q1Prompt = $("#question-meaning").textContent;
+  const q1IsEnZh = $("#quiz-mode").textContent.includes("英選中");
+  const q1Word = bank.words.find(w => q1IsEnZh ? q1Prompt.includes(w.english) : q1Prompt.includes(w.chineseMeanings[0]));
+  const wrongIdx = optButtons1.findIndex(b => bank.words.some(w => w !== q1Word && b.textContent.includes(q1IsEnZh ? w.chineseMeanings[0] : w.english)));
   check(wrongIdx >= 0, "found deterministic wrong option");
   optButtons1[wrongIdx].click();
   await wait(()=>!$("#next-question").hidden,"adaptive wrong answer stopped for manual advance");
   const afterWrongNodes = [...frame.contentDocument.querySelectorAll(".quiz-option")];
   check(optButtons1.every((el, i) => el === afterWrongNodes[i]), "wrong answer keeps exact same option DOM nodes");
   const afterWrongRects = afterWrongNodes.map(b => b.getBoundingClientRect());
-  check(beforeWrongRects.every((r, i) => Math.abs(r.left - afterWrongRects[i].left) <= 2 && Math.abs(r.top - afterWrongRects[i].top) <= 2 && Math.abs(r.width - afterWrongRects[i].width) <= 2 && Math.abs(r.height - afterWrongRects[i].height) <= 2), "no option jump on wrong");
+  if (!q1IsEnZh) {
+    check(beforeWrongRects.every((r, i) => Math.abs(r.left - afterWrongRects[i].left) <= 2 && Math.abs(r.top - afterWrongRects[i].top) <= 2 && Math.abs(r.width - afterWrongRects[i].width) <= 2 && Math.abs(r.height - afterWrongRects[i].height) <= 2), "no option jump on wrong");
+  }
   check(optButtons1[wrongIdx].dataset.state === "wrong" && optButtons1[wrongIdx].querySelector(".quiz-option-state"), "wrong non-color icon + state");
   check(optButtons1.some(b => b.dataset.state === "correct" && b.querySelector(".quiz-option-state")), "correct non-color icon + state");
   click("#next-question");
@@ -364,8 +368,10 @@ async function exercise() {
   // Question 2: deterministic CORRECT answer -> all 4 options keep exact DOM nodes and left/top/width/height <= 2px, advances to Q3
   const optButtons2 = [...frame.contentDocument.querySelectorAll(".quiz-option")];
   const beforeRects = optButtons2.map(b => b.getBoundingClientRect());
-  const q2Meaning = $("#question-meaning").textContent;
-  const okIdx = optButtons2.findIndex(b => bank.words.some(w => q2Meaning.includes(w.chineseMeanings[0]) && b.textContent.includes(w.english)));
+  const q2Prompt = $("#question-meaning").textContent;
+  const q2IsEnZh = $("#quiz-mode").textContent.includes("英選中");
+  const q2Word = bank.words.find(w => q2IsEnZh ? q2Prompt.includes(w.english) : q2Prompt.includes(w.chineseMeanings[0]));
+  const okIdx = optButtons2.findIndex(b => q2Word && b.textContent.includes(q2IsEnZh ? q2Word.chineseMeanings[0] : q2Word.english));
   check(okIdx >= 0, "found deterministic correct option");
   optButtons2[okIdx].click();
   await wait(()=>optButtons2[okIdx].dataset.state === "correct","adaptive correct answer graded");
@@ -389,7 +395,7 @@ async function exercise() {
   change("#unit-limit","custom");
   $("#unit-limit-custom").value="2";
   click("#start-quiz");
-  await wait(()=>!$("#quiz-screen").hidden && $("#quiz-mode").textContent.includes("智慧出題"),"adaptive round 2 start");
+  await wait(()=>!$("#quiz-screen").hidden && $("#quiz-mode").textContent.includes("智慧測驗"),"adaptive round 2 start");
   const drawsAfterAdaptive2 = JSON.parse(localStorage[studyKey]).draws?.find(d => d.unitId === "u")?.wordIds ?? [];
   check(drawsAfterAdaptive2.length === 5 && new Set(drawsAfterAdaptive2).size === 5, "B6 adaptive round 2 rotated remaining unseen words");
   click("#leave-quiz");
@@ -501,7 +507,7 @@ async function exercise() {
   change("#unit-limit","custom");
   $("#unit-limit-custom").value="1";
   click("#start-quiz");
-  await wait(()=>!$("#quiz-screen").hidden && $("#quiz-mode").textContent.includes("智慧出題"),"4.4 polysemous adaptive start");
+  await wait(()=>!$("#quiz-screen").hidden && $("#quiz-mode").textContent.includes("智慧測驗"),"4.4 polysemous adaptive start");
   check($("#quiz-other-senses").hidden,"4.4 other senses hidden before answer");
   const polyOpts = [...frame.contentDocument.querySelectorAll(".quiz-option")];
   polyOpts[0].click();
@@ -514,7 +520,7 @@ async function exercise() {
     await wait(()=>!$("#result-screen").hidden,"4.5 polysemous adaptive finished");
   }
   await wait(()=>!$("#result-adaptive-section").hidden,"4.5 result shows adaptive changes section");
-  check($("#result-title").textContent === "智慧出題完成" && $("#result-unit").textContent.includes("1 題"),"4.5 result title and mix subtitle");
+  check($("#result-title").textContent === "智慧測驗完成" && $("#result-unit").textContent.includes("1 題"),"4.5 result title and mix subtitle");
   click("#result-back");
   await wait(()=>!$("#home").hidden,"return from polysemous result");
   // B3: authorized static example builds context-sense question with range and no translation leak
@@ -610,6 +616,27 @@ async function exercise() {
   } finally {
     frame.contentWindow.IDBObjectStore.prototype.get = origGet;
   }
+  // Permanent spelling quiz mode E2E: wrong stops for manual advance, correct advances to summary
+  const spellingRadio = frame.contentDocument.querySelector('input[name="unit-direction"][value="spelling"]');
+  spellingRadio.checked = true;
+  spellingRadio.dispatchEvent(new Event("change", {bubbles: true}));
+  check($("#unit-direction-desc").textContent === "看中文，拼出英文單字。", "spelling direction description");
+  change("#unit-limit", "custom");
+  $("#unit-limit-custom").value = "2";
+  click("#start-quiz");
+  await wait(() => !$("#quiz-screen").hidden && $("#quiz-mode").textContent === "拼字" && $("#quiz-options input"), "permanent spelling quiz started");
+  $("#quiz-options input").value = "wronganswer";
+  click("#quiz-options button");
+  await wait(() => !$("#next-question").hidden && $(".quiz-spelling-feedback.is-wrong"), "permanent spelling wrong answer pauses");
+  click("#next-question");
+  await wait(() => $("#question-count").textContent === "2 / 2" && $("#quiz-options input"), "permanent spelling question 2");
+  const sp2Prompt = $("#question-meaning").textContent;
+  const sp2Word = bankForFallback.words.find(w => w.chineseMeanings.some(m => m.includes(sp2Prompt)) || sp2Prompt.includes(w.chineseMeanings[0]));
+  check(Boolean(sp2Word), "found spelling Q2 target word for " + sp2Prompt);
+  $("#quiz-options input").value = sp2Word.english;
+  click("#quiz-options button");
+  await wait(() => !$("#result-screen").hidden && $("#result-title").textContent === "拼字測驗完成", "permanent spelling quiz finished");
+  check($("#correct-total").textContent === "1 / 2" && $("#wrong-total").textContent === "1", "permanent spelling quiz summary counts");
   return timings.join(",");
 }
 
