@@ -1596,6 +1596,22 @@ async function exercise() {
       localStorage["gsat-vocabulary:bank:v1"]=JSON.stringify(edited);
       await load(); await wait(()=>!$(homeBox).hidden,"stale banner "+dir);
       click(homeBox+" .review-resume-banner");
+      if(dir==="spelling"||dir==="adaptive"){
+        // Sense rounds only leave the changed question out, and can be continued again.
+        await wait(()=>!$("#quiz-screen").hidden && !$("#quiz-skipped").hidden,"changed question left out on resume "+dir);
+        check($("#question-count").textContent==="2 / 2" && (await saved()).plan.questions.length===2 &&
+          (await historyRows()).length===count,"rest of the round is offered "+dir);
+        const rest=(await saved()).plan.questions[1];
+        if(dir==="spelling"){ $("#quiz-options input").value="nope"; click("#quiz-options button"); }
+        else click("#unsure-answer");
+        await wait(()=>!$("#next-question").hidden,"rest answered "+dir);
+        check($("#answer-error").hidden && (await historyRows()).some(r=>r.id===rest.id),"rest recorded "+dir);
+        click("#next-question"); await wait(()=>!$("#result-screen").hidden,"shorter round finishes "+dir);
+        check(!$("#result-skipped").hidden && $("#result-skipped").textContent.includes("略過 1 題") &&
+          $("#correct-total").textContent==="0 / 2","result explains the shorter round "+dir);
+        localStorage["gsat-vocabulary:bank:v1"]=original;
+        continue;
+      }
       await wait(()=>!$(homeBox+" .form-error").hidden,"stale round explained "+dir);
       check($("#quiz-screen").hidden && $(homeBox+" .form-error").textContent.includes("題庫已更新") &&
         (await historyRows()).length===count,"stale round stays closed "+dir);
@@ -1734,6 +1750,20 @@ async function exercise() {
       pick(second,false); await wait(()=>!$("#next-question").hidden,"quiz goes on");
       check($("#answer-error").hidden && await size()===total+1,"the rest of the quiz is recorded");
       await wait(async()=>{const s=await saved(); return s.plan.questions.length===2 && s.answers.length===1;},"shorter quiz can be continued");
+      // Ended elsewhere, it stays ended when this tab leaves out its last question.
+      localStorage[bankKey]=original; await load(); await openUnit(); await start("adaptive",3);
+      const ended=(await saved()).plan.questions;
+      pick(ended[0],false); await wait(()=>!$("#next-question").hidden,"answered before ending"); click("#next-question");
+      const slots=reviewEngine(data,(await data.open()).revision);
+      await slots.abandonQuiz((await saved()).plan.id);
+      const lastly=JSON.parse(original);
+      for(const q of ended.slice(1)) lastly.words.find(w=>w.id===q.wordId).chineseMeanings=["換了"+q.wordId];
+      localStorage[bankKey]=JSON.stringify(lastly); total=await size();
+      pick(ended[1],true); await wait(()=>!$("#quiz-skipped").hidden && !$("#quiz-unsaved").hidden,"ended round explained");
+      check((await saved())===null,"ended round came back");
+      pick(ended[2],true); await wait(()=>!$("#result-screen").hidden,"last question left out");
+      check((await saved())===null && await size()===total && $("#result-skipped").getClientRects().length &&
+        $("#result-skipped").textContent.includes("略過 2 題") && $("#correct-total").textContent==="0 / 1","result explains what was left out");
       localStorage[bankKey]=original;
     }
   }

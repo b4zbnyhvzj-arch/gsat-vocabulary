@@ -1453,6 +1453,10 @@ async function resumeSavedQuiz(box) {
     if (round || currentScreen !== screen) return;
     const next = resumeQuiz(saved, activeBank, catalog, sheetKinds);
     if (!next) throw Error("題庫已更新，這次測驗無法接續。請提前結束後重新開始，已作答的紀錄會保留。");
+    if (next.newSkips) {
+      if (!await engine().trimQuiz(next.plan)) return await refreshStaleResume(box);
+      if (round || currentScreen !== screen) return;
+    }
     const {labels, unitId} = saved.plan;
     if (labels.direction && labels.direction !== quizDirection) {
       quizDirection = labels.direction;
@@ -1462,7 +1466,6 @@ async function resumeSavedQuiz(box) {
     }
     selectedUnitId = unitId;
     round = next;
-    round.plan = saved.plan;
     round.held = true;
     quizUnsaved.hidden = true;
     document.querySelector("#quiz-title").textContent = labels.title;
@@ -2023,9 +2026,11 @@ function skipChanged(currentRound, next) {
     else round.questions = [];
   } else {
     round.newSkips = 1;
+    round.bankSkipped = (round.bankSkipped ?? 0) + 1;
     round.questions = round.questions.filter((_, i) => i !== index);
     round.plan = {...round.plan, questions: round.questions};
-    if (quizUnsaved.hidden) void engine().saveQuiz(round.plan, round.id)
+    engine().trimQuiz(round.plan)
+      .then(saved => { if (!saved && currentRound.held && round === currentRound) quizUnsaved.hidden = false; })
       .catch(error => console.warn("無法保存測驗進度：", error));
   }
   round.answer = null;
@@ -2275,6 +2280,11 @@ function showResults(completed) {
   const accuracy = correctCount / total;
   const passed = !isReview && !advanced && correctCount * 100 >= total * 96;
 
+  const left = isReview ? bankSkips(completed.skipped) : completed.bankSkipped ?? 0;
+  const leftOut = document.querySelector("#result-skipped");
+  leftOut.hidden = !left;
+  leftOut.textContent = left ? `題庫已更新，本輪略過 ${left} 題內容有變的題目。這些題目沒有記錄作答，也不計入本輪成績。` : "";
+
   lastMix = completed.mixed;
   lastMixLimit = completed.mixLimit ?? null;
   document.querySelector("#retry-quiz").hidden = completed.mode === "daily";
@@ -2318,8 +2328,7 @@ function showResults(completed) {
       unmasteredCount = [...bySense.values()].filter(lv => lv < 3).length;
     }
     document.querySelector("#result-unit").textContent =
-      `首次作答 · 重測 ${summary.retests} 次 · 尚未掌握 ${unmasteredCount} 個` +
-      (bankSkips(completed.skipped) ? ` · 題庫更新略過 ${bankSkips(completed.skipped)} 題` : "");
+      `首次作答 · 重測 ${summary.retests} 次 · 尚未掌握 ${unmasteredCount} 個`;
     if (summary.targets?.length) {
       const scheduleRows = summary.targets.map(target => {
         const li = document.createElement("li");

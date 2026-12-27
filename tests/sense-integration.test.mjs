@@ -697,3 +697,55 @@ test("a sense quiz during an unfinished review is recorded unless its question c
   await assert.rejects(engine.quiz(b, right(b), {sessionId: "q", mode: "自適應"}, score), {code: "bank-changed"});
   assert.equal(rows.length, count + 1);
 });
+
+test("choosing a word that is right by now is never recorded as wrong, even under a new ID", async () => {
+  const {rows, engine, setBank, bank, stored} = await reviewInProgress({answered: 0});
+  await engine.abandon();
+  const daily = await engine.start(bank, {mode: "daily", random: () => 0.3});
+  const q = daily.questions[0], wrong = q.options.findIndex(o => !o.isCorrect), option = q.options[wrong];
+  assert.equal(q.skill, "zh-en");
+  setBank({...bank, words: bank.words.map(w => w.id !== option.wordId ? w :
+    {...w, id: "replaced", partOfSpeech: q.partOfSpeech, chineseMeanings: [q.meaning], senses: undefined})});
+  const before = structuredClone(rows);
+  await assert.rejects(engine.quiz(q, wrong, {sessionId: "q", mode: "自適應", upload: true}, {id: "q", unitId: "u", totalQuestions: 0, correctCount: 0}), {code: "bank-changed"});
+  const next = await engine.submit(q.id, wrong);
+  assert.deepEqual(rows, before);
+  assert.equal(next.answers.length, 0);
+  assert.ok(stored().questions.every(x => x.id !== q.id));
+});
+
+test("a word may gain an unrelated meaning while its question waits", async () => {
+  const {data, source, rows, engine, session, right, setBank, edit} = await reviewInProgress();
+  const target = session.questions[1];
+  const changed = edit(target.wordId, w => ({chineseMeanings: [...w.chineseMeanings, "毫不相干"]}));
+  setBank(changed);
+  assert.deepEqual((await engine.resume()).questions, session.questions);
+  const next = await engine.submit(target.id, right(target)), last = rows.at(-1);
+  assert.equal(next.answers.length, 2);
+  assert.ok(last.event.isCorrect);
+  await engine.abandon(session.id);
+  await data.withSense(null, tx => migrateSenses(tx, changed, source));
+  const {bindings} = await data.withSense(null, tx => tx.read());
+  assert.equal(bindings.find(b => b.eventId === last.id)?.senseId, target.senseId);
+  // Not when the added meaning is one of the wrong options, or the asked one is no longer clear.
+  const choice = session.questions.find(q => q.skill === "zh-en") ?? session.questions.find(q => q.options.length);
+  const {senseQuestionCheck} = await import("../review-session.js");
+  const {catalog} = await engine.snapshot();
+  const reworded = edit(choice.wordId, w => ({chineseMeanings: w.chineseMeanings.map(m => m + "、毫不相干"), senses: undefined}));
+  assert.ok(!senseQuestionCheck(reworded, catalog)(choice));
+});
+
+test("a saved sense quiz goes on without the questions that changed", async () => {
+  const {engine, rows, bank, right, edit} = await reviewInProgress({answered: 0});
+  const {questions} = await engine.plan(bank, {unitIds: ["u"], limit: 3, random: () => 0.6});
+  const plan = quizPlan({id: "q", unitId: "u", advanced: false, adaptive: true, senseMode: true, mixed: null, mixLimit: null,
+    reverse: false, questions}, {title: "t"});
+  const {event} = await engine.quiz(questions[0], right(questions[0]), {sessionId: "q", mode: "自適應"}, {id: "q", unitId: "u", totalQuestions: 0, correctCount: 0});
+  const {catalog} = await engine.snapshot(), changed = edit(questions[1].wordId, () => ({chineseMeanings: ["完全不同"], senses: undefined}));
+  const next = resumeQuiz({plan, answers: [event]}, changed, catalog);
+  assert.deepEqual(next.questions.map(q => q.id), [questions[0].id, questions[2].id]);
+  assert.deepEqual([next.index, next.correctCount, next.newSkips, next.bankSkipped], [1, 1, 1, 1]);
+  assert.deepEqual(next.plan, {...plan, questions: [plan.questions[0], plan.questions[2]]});
+  assert.ok(quizInProgress({plan: next.plan, answers: [event]}));
+  assert.equal(rows.at(-1).id, event.id);
+});

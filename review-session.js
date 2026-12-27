@@ -1,5 +1,5 @@
 import {reviewQuestions, createSpellingQuiz, meaningKeys} from "./quiz.js";
-import {createOptionCheck, createSpellingCheck} from "./adaptive-quiz.js";
+import {createOptionCheck, createSpellingCheck, shownWords} from "./adaptive-quiz.js";
 import {previewSenseWord} from "./sense-model.js";
 import {quizReadyWords} from "./bank.js";
 import {randomId, skillKey, senseSkillKey, skills} from "./learning-record.js";
@@ -113,9 +113,10 @@ function oneAnswerCheck(bank) {
     own.set(name, (own.get(name) ?? []).concat(word.chineseMeanings.flatMap(meaningKeys)));
   }
   return q => {
-    const word = words.get(q.wordId), wrong = q.options.filter(o => !o.isCorrect);
+    const wrong = q.options.filter(o => !o.isCorrect);
     if (q.skill === "en-zh") {
-      const keys = new Set([...own.get(headword(word)) ?? [], ...word.chineseMeanings.flatMap(meaningKeys)]);
+      const keys = new Set([...own.get(headword(q)) ?? [],
+        ...words.get(q.wordId)?.chineseMeanings.flatMap(meaningKeys) ?? []]);
       return !wrong.some(o => meaningKeys(o.text).some(k => keys.has(k)));
     }
     const asked = new Set(meaningKeys(q.meaning));
@@ -123,16 +124,19 @@ function oneAnswerCheck(bank) {
       if (typeof o.translation !== "string") return false;
       // Overlaps the round already started with are the author's choice.
       const before = new Set(meaningKeys(o.translation));
-      return words.get(o.wordId)?.chineseMeanings.flatMap(meaningKeys).some(k => asked.has(k) && !before.has(k));
+      // The word on screen counts, even if its row was replaced under a new ID.
+      const shown = shownWords(o.text).map(text => text.toLowerCase()), row = words.get(o.wordId);
+      const rows = row && shown.includes(row.english.toLowerCase()) ? [row]
+        : bank.words.filter(w => shown.includes(w.english.toLowerCase()));
+      return rows.some(w => w.chineseMeanings.flatMap(meaningKeys).some(k => asked.has(k) && !before.has(k)));
     });
   };
 }
 
 // A review saved before sense tracking keeps its options too.
 export function reviewStillFits(session, bank) {
-  const words = new Set(bank.words.map(w => w.id)), oneAnswer = oneAnswerCheck(bank);
-  return session.questions.slice(session.index).every(q =>
-    q.skill === "spelling" || !words.has(q.wordId) || oneAnswer(q));
+  const oneAnswer = oneAnswerCheck(bank);
+  return session.questions.slice(session.index).every(q => q.skill === "spelling" || oneAnswer(q));
 }
 
 // Spelling in a sense round. The catalog can be older than the bank, so words
@@ -153,12 +157,18 @@ export function senseQuestionCheck(bank, catalog, kinds) {
     ? new Map(JSON.parse(catalog.bankToken).words.map(w => [w.id, w])) : words;
   const cells = w => JSON.stringify([w?.partOfSpeech, w?.chineseMeanings, w?.senses]);
   const unchanged = w => cells(built.get(w.id)) === cells(w);
+  // A word may gain other meanings, as long as exactly one is still the asked one.
+  const stillAsked = (word, sense) => {
+    if (unchanged(word)) return true;
+    const now = previewSenseWord(word, {kinds});
+    return now.kind === "word" && now.senses.filter(s => s.pos === sense.pos && s.meaningZh === sense.meaningZh).length === 1;
+  };
   const oneAnswer = createOptionCheck(bank.words);
   let canSpell;
   return q => {
     const word = words.get(q.wordId), sense = senses.get(q.senseId);
     return Boolean(word && word.unitId === q.unitId && word.english === q.english &&
-      sense && sense.pos === q.partOfSpeech && sense.meaningZh === q.meaning && unchanged(word) &&
+      sense && sense.pos === q.partOfSpeech && sense.meaningZh === q.meaning && stillAsked(word, sense) &&
       (q.skill === "spelling" ? (canSpell ??= senseSpellingCheck(bank, catalog, unchanged, kinds))(q, sense) : oneAnswer(q)) &&
       (q.skill !== "context-sense" || sense.examples.some(e => e.exampleId === q.exampleId &&
         e.quizAllowed && e.sentence === q.prompt)));
@@ -202,10 +212,15 @@ function quizChecker(plan, remaining, bank, catalog, kinds) {
   };
 }
 
-// Returns null when a remaining question no longer matches the word bank.
-export function resumeQuiz({plan, answers}, bank, catalog, kinds) {
-  const index = answers.length, remaining = plan.questions.slice(index);
-  if (!remaining.every(quizChecker(plan, remaining, bank, catalog, kinds))) return null;
+// A sense round leaves out the questions that no longer match the word bank. Its
+// shorter `plan` has to be stored before the next answer. Any other round, or one
+// with nothing left, returns null.
+export function resumeQuiz({plan: saved, answers}, bank, catalog, kinds) {
+  const index = answers.length, unanswered = saved.questions.slice(index);
+  const remaining = unanswered.filter(quizChecker(saved, unanswered, bank, catalog, kinds));
+  const newSkips = unanswered.length - remaining.length;
+  if (newSkips && (!saved.senseMode || !remaining.length)) return null;
+  const plan = newSkips ? {...saved, questions: saved.questions.slice(0, index).concat(remaining)} : saved;
   // Same sense after a sync: answer it against the current catalog.
   const questions = plan.questions.slice(0, index).concat(plan.senseMode
     ? remaining.map(q => ({...q, generation: catalog.map.generation})) : remaining);
@@ -218,7 +233,7 @@ export function resumeQuiz({plan, answers}, bank, catalog, kinds) {
     if (!event.isCorrect) mistakes.push(missedQuestion(plan.questions[i], event));
   });
   const {version, labels, ...round} = plan;
-  return {...round, isReview: false, questions, index, scores, mistakes, events: [...answers],
+  return {...round, plan, newSkips, bankSkipped: newSkips, isReview: false, questions, index, scores, mistakes, events: [...answers],
     correctCount: index - mistakes.length, senseCatalog: catalog ?? null, answer: null, timer: null};
 }
 

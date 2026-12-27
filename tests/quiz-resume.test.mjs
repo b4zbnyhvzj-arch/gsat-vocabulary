@@ -180,3 +180,27 @@ test("ending a quiz ends only the round named, and an ended round stays ended", 
   assert.equal(tabs.slot(), null);
   assert.equal(tabs.history.size, 3);
 });
+
+test("a wrong option whose row was replaced under a new ID still counts as the word shown", () => {
+  const bank = named(["bank", "shore", "apple", "dog"], ["銀行", "岸", "蘋果", "狗"]);
+  const saved = round(bank, createQuiz(bank.words, "u"), "zh-en");
+  const replaced = {...bank, words: bank.words.map(w => w.id === "w1" ? {...w, id: "new", chineseMeanings: ["銀行"]} : w)};
+  const only = {...saved, plan: {...saved.plan, questions: saved.plan.questions.filter(q => q.wordId === "w0")}};
+  assert.ok(resumeQuiz(only, bank, null));
+  assert.equal(resumeQuiz(only, replaced, null), null);
+  assert.ok(!reviewStillFits({...only.plan, index: 0}, replaced));
+});
+
+test("leaving out a changed question never brings back a round ended in another tab", async () => {
+  const tabs = sharedTabs(), a = tabs.open("a"), b = tabs.open("b");
+  const shorter = {...a.plan, questions: a.plan.questions.filter((_, i) => i !== 1)};
+  await a.start(); await a.answer();
+  assert.equal(await a.engine.trimQuiz(shorter), true);
+  assert.equal((await a.engine.loadQuiz()).plan.questions.length, 4);
+  assert.equal(await b.engine.abandonQuiz("a"), true);
+  assert.equal(await a.engine.trimQuiz(shorter), false);
+  assert.equal(tabs.slot(), null);
+  await b.start();
+  assert.equal(await a.engine.trimQuiz(shorter), false);
+  assert.equal(tabs.slot(), "b");
+});

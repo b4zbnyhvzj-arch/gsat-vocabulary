@@ -375,6 +375,13 @@ export function reviewEngine(data, revision, policy = schedule) {
       await store.saveQuiz(plan);
       return true;
     }),
+    // Stores a shorter plan for a round that still has its place. Never brings back
+    // one that was ended or replaced in another tab.
+    trimQuiz: plan => locked(async store => {
+      if (await store.savedQuizId() !== plan.id) return false;
+      await store.saveQuiz(plan);
+      return true;
+    }),
     loadQuiz: () => locked(store => store.loadQuiz()),
     abandonQuiz: id => locked(async store => {
       if ((await store.loadQuiz())?.plan.id !== id) return false;
