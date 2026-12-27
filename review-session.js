@@ -71,6 +71,65 @@ export function summary(session, events) {
     retests: session.answers.length - first.length, unmastered: [...unmastered.values()], targets};
 }
 
+// Ordinary quizzes never repeat a question, so the saved questions and the
+// answers so far describe the whole round.
+export const quizInProgress = saved => saved?.plan?.version === 1 && saved.answers.length > 0 &&
+  saved.answers.length < saved.plan.questions.length;
+
+export function quizPlan(round, labels) {
+  const {id, unitId, advanced, adaptive = false, spellingMode = false, senseMode = false, mixed, mixLimit,
+    reverse, questions, insights, mix, beforeStates} = round;
+  const levels = beforeStates && new Map(questions.map(q =>
+    [q.senseId, {mastery: beforeStates.get(q.senseId)?.mastery ?? 0}]));
+  return structuredClone({version: 1, id, unitId, advanced, adaptive, spellingMode, senseMode, mixed, mixLimit,
+    reverse, questions, insights, mix, beforeStates: levels, labels});
+}
+
+export const missedQuestion = (question, event) => ({
+  wordId: question.wordId,
+  senseId: event.evidence?.senseId ?? question.senseId ?? null,
+  event,
+  unsure: event.unsure === true,
+  english: question.english,
+  meaning: question.meaning,
+  partOfSpeech: question.partOfSpeech ?? "",
+});
+
+export const scoreId = (round, unitId) => round.mixed ? round.id + ":" + round.mixed.indexOf(unitId) : round.id;
+
+// Returns null when a remaining question no longer matches the word bank.
+export function resumeQuiz({plan, answers}, bank, catalog) {
+  const words = new Map(bank.words.map(w => [w.id, w]));
+  const senses = new Map((catalog?.words ?? []).flatMap(w => w.senses.map(s => [s.senseId, s])));
+  const index = answers.length, questions = plan.questions.slice(0, index);
+  for (const q of plan.questions.slice(index)) {
+    const word = words.get(q.wordId);
+    if (!word || word.unitId !== q.unitId || word.english !== q.english) return null;
+    if (!plan.senseMode) {
+      if (!word.chineseMeanings.some(m => m.includes(q.meaning))) return null;
+      questions.push(q);
+      continue;
+    }
+    const sense = senses.get(q.senseId);
+    if (!sense || sense.pos !== q.partOfSpeech || sense.meaningZh !== q.meaning ||
+        (q.skill === "context-sense" && !sense.examples.some(e => e.exampleId === q.exampleId &&
+          e.quizAllowed && e.sentence === q.prompt))) return null;
+    // Same sense after a sync: answer it against the current catalog.
+    questions.push({...q, generation: catalog.map.generation});
+  }
+  const scores = new Map(), mistakes = [];
+  answers.forEach((event, i) => {
+    const {unitId} = plan.questions[i];
+    const score = scores.get(unitId) ?? {id: scoreId(plan, unitId), unitId, totalQuestions: 0, correctCount: 0};
+    scores.set(unitId, {...score, completedAt: event.at, totalQuestions: score.totalQuestions + 1,
+      correctCount: score.correctCount + Number(event.isCorrect)});
+    if (!event.isCorrect) mistakes.push(missedQuestion(plan.questions[i], event));
+  });
+  const {version, labels, ...round} = plan;
+  return {...round, isReview: false, questions, index, scores, mistakes, events: [...answers],
+    correctCount: index - mistakes.length, senseCatalog: catalog ?? null, answer: null, timer: null};
+}
+
 const senseText = value => typeof value === "string" && !!value.trim();
 const validSenseId = id => typeof id === "string" && /^s_[0-9a-f]{32}$/.test(id);
 

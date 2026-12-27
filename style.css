@@ -2070,6 +2070,9 @@ body.is-selecting .unit-row .row-chevron { display: none; }
   margin-top: 0.75rem;
 }
 
+.quiz-resume { margin-bottom: 1rem; }
+.quiz-resume .review-resume-wrap { margin-top: 0; }
+
 .review-resume-banner {
   flex: 1 1 auto;
   display: flex;

@@ -4,7 +4,7 @@ import {production, defaultSheet} from "./environment.js";
 import {deviceStore, registerDevice, syncService} from "./device-sync.js";
 import {play, startSpeech, finishSpeech, stopSpeech, endPromptRetries} from "./pronunciation.js";
 import {studyCard, readSheets, readSenseExamples, parseStoredSenseExamples, verifySource, headers, prepareSheets, authorize, prepareIdentity, senseSource, writeSyncStorageAtomically} from "./sheets.js";
-import {questionSource, reviewEngine, senseReviewEngine, senseView, selectReview, filterReview, recommendReview, REVIEW} from "./review.js";
+import {questionSource, quizInProgress, quizPlan, resumeQuiz, missedQuestion, scoreId, reviewEngine, senseReviewEngine, senseView, selectReview, filterReview, recommendReview, REVIEW} from "./review.js";
 import {selectSenses, recommendSenses} from "./sense-review.js";
 import {migrateSenses, rollbackSenseMigration, restoreSenseBackup} from "./sense-migration.js";
 import {quizSenseExamples, resolveEvent, senseExamplesFor} from "./sense-model.js";
@@ -260,6 +260,8 @@ function showScreen(screen) {
     screen.classList.add(navClass);
     screen.addEventListener("animationend", () => screen.classList.remove(navClass), { once: true });
   }
+
+  if (screen === home || screen === detail) void renderQuizResume();
 
   const isFocus = screen === quizScreen || screen === studyScreen || screen === unitEditor || screen === wordEditor;
   document.body.classList.toggle("is-focus-mode", isFocus);
@@ -1287,7 +1289,124 @@ async function startMix(ids, limit = null) {
   }
 }
 
+// Ordinary quizzes: the same continue / end choices as an unfinished review.
+const quizResumes = [...document.querySelectorAll(".quiz-resume")];
+let quizResumeSeq = 0, startingQuiz = false;
+
+function quizResumeText({plan, answers}) {
+  const scope = plan.mixed ? `${plan.mixed.length} 單元` : unitNames.get(plan.unitId) ?? "已移除的單元";
+  return `${scope} · ${plan.labels.mode} · 第 ${answers.length + 1} / ${plan.questions.length} 題`;
+}
+
+async function unfinishedQuiz() {
+  try {
+    const saved = await engine().loadQuiz();
+    return quizInProgress(saved) ? saved : null;
+  } catch (error) {
+    console.warn("無法讀取未完成的測驗：", error);
+    return null;
+  }
+}
+
+async function renderQuizResume() {
+  if (!activeBank) return;
+  const seq = ++quizResumeSeq;
+  const saved = await unfinishedQuiz();
+  if (seq !== quizResumeSeq) return;
+  for (const box of quizResumes) {
+    box.hidden = !saved || (detail.contains(box) && saved.plan.unitId !== selectedUnitId);
+    box.querySelector(".form-error").hidden = true;
+    if (saved) box.querySelector(".review-resume-meta").textContent = quizResumeText(saved);
+  }
+}
+
+// Saved at the start of the round. The lock keeps this ahead of the first answer.
+function rememberQuiz() {
+  const labels = {title: document.querySelector("#quiz-title").textContent,
+    mode: document.querySelector("#quiz-mode").textContent.split(" · ")[0],
+    coverage: document.querySelector("#quiz-coverage").textContent,
+    direction: round.advanced ? null : quizDirection};
+  engine().saveQuiz(quizPlan(round, labels))
+    .catch(error => console.warn("無法保存測驗進度，離開後將無法接續：", error));
+}
+
+async function resumeSavedQuiz(box) {
+  if (round || startingQuiz) return;
+  startingQuiz = true;
+  const screen = currentScreen;
+  try {
+    const latest = await learning().bankSnapshot(activeBank);
+    requireRevision(latest.token[1]);
+    applyBank(latest.bank);
+    const saved = await unfinishedQuiz();
+    if (!saved) return void renderQuizResume();
+    let catalog = null;
+    if (saved.plan.senseMode) {
+      await ensureSenseMigration(activeBank);
+      const snap = await senseEngine().snapshot();
+      updateSenseCatalogCache(snap);
+      catalog = snap.catalog;
+    }
+    if (round || currentScreen !== screen) return;
+    const next = resumeQuiz(saved, activeBank, catalog);
+    if (!next) throw Error("題庫已更新，這次測驗無法接續。請提前結束後重新開始，已作答的紀錄會保留。");
+    const {labels, unitId} = saved.plan;
+    if (labels.direction && labels.direction !== quizDirection) {
+      quizDirection = labels.direction;
+      reverseMode = quizDirection === "en";
+      syncDirections();
+      recomputeUnitQuizState(activeBank);
+    }
+    selectedUnitId = unitId;
+    round = next;
+    document.querySelector("#quiz-title").textContent = labels.title;
+    const mode = document.querySelector("#quiz-mode");
+    mode.hidden = false;
+    mode.textContent = labels.mode;
+    document.querySelector("#quiz-coverage").textContent = labels.coverage;
+    showScreen(quizScreen);
+    showQuestion();
+  } catch (error) {
+    quizResumeSeq++;
+    const target = box.querySelector(".form-error");
+    target.textContent = error.message;
+    target.hidden = false;
+  } finally {
+    startingQuiz = false;
+  }
+}
+
+async function endSavedQuiz(box) {
+  const saved = await unfinishedQuiz();
+  try {
+    if (saved) await engine().abandonQuiz(saved.plan.id);
+    await renderQuizResume();
+  } catch (error) {
+    const target = box.querySelector(".form-error");
+    target.textContent = error.message;
+    target.hidden = false;
+  }
+}
+for (const box of quizResumes) {
+  box.querySelector(".review-resume-banner").addEventListener("click", () => void resumeSavedQuiz(box));
+  box.querySelector(".review-abandon-btn").addEventListener("click", () => void endSavedQuiz(box));
+}
+
 async function launchQuiz(unitId, advanced, examples, mixed, limit) {
+  if (startingQuiz) return;
+  startingQuiz = true;
+  try {
+    const screen = currentScreen;
+    const saved = await unfinishedQuiz();
+    if (round || currentScreen !== screen) return;
+    if (saved && !window.confirm(`上次的測驗還沒做完（${quizResumeText(saved)}）。要放棄進度、開始新的測驗嗎？已作答的紀錄會保留。`)) return;
+    await openQuiz(unitId, advanced, examples, mixed, limit);
+  } finally {
+    startingQuiz = false;
+  }
+}
+
+async function openQuiz(unitId, advanced, examples, mixed, limit) {
   if (!advanced && quizDirection === "adaptive") {
     return beginAdaptiveQuiz(unitId, mixed, limit);
   }
@@ -1353,6 +1472,7 @@ async function beginSpellingQuiz(unitId, mixed, mixLimitValue) {
   ];
   if (skipped > 0) coverageParts.push(`已略過 ${skipped} 題不可唯一拼寫`);
   document.querySelector("#quiz-coverage").textContent = coverageParts.join(" · ");
+  rememberQuiz();
   progressBar.max = questions.length;
   showScreen(quizScreen);
   showQuestion();
@@ -1420,6 +1540,7 @@ async function beginAdaptiveQuiz(unitId, mixed, mixLimitValue) {
   mode.hidden = false;
   mode.textContent = "智慧測驗";
   document.querySelector("#quiz-coverage").textContent = `共 ${plan.questions.length} 題`;
+  rememberQuiz();
   progressBar.max = plan.questions.length;
   showScreen(quizScreen);
   showQuestion();
@@ -1479,6 +1600,7 @@ function beginQuiz(unitId, advanced, examples, mixed, mixLimitValue, study) {
     : advanced
       ? `已發布例句 · 共 ${questions.length} 題`
       : unitWordCounts(unitWords.length, quizReadyWords(unitWords).length);
+  rememberQuiz();
   progressBar.max = questions.length;
   showScreen(quizScreen);
   showQuestion();
@@ -1598,7 +1720,8 @@ function showQuestion() {
   nextButton.hidden = true;
   const endReviewBtn = document.querySelector("#end-review-quiz");
   if (endReviewBtn) {
-    endReviewBtn.hidden = !currentRound.isReview;
+    endReviewBtn.hidden = false;
+    endReviewBtn.textContent = currentRound.isReview ? "提前結束複習" : "提前結束測驗";
     endReviewBtn.disabled = false;
   }
 
@@ -1758,7 +1881,7 @@ async function answerQuestion(currentRound, index, position) {
     } else {
       const unitId = question.unitId;
       const score = round.scores.get(unitId) ?? {unitId, totalQuestions: 0, correctCount: 0};
-      const id = round.mixed ? round.id + ":" + round.mixed.indexOf(unitId) : round.id;
+      const id = scoreId(round, unitId);
       const activeEngine = round.senseMode ? senseEngine() : engine();
       const result = await activeEngine.quiz(question, position, {
         sessionId: round.id, elapsedMs, alias: aliases.get(question.wordId),
@@ -1840,15 +1963,7 @@ async function answerQuestion(currentRound, index, position) {
     return;
   }
   if (event.first || !round.isReview) {
-    round.mistakes.push({
-      wordId: question.wordId,
-      senseId: event.evidence?.senseId ?? question.senseId ?? null,
-      event,
-      unsure: event.unsure === true,
-      english: question.english,
-      meaning: question.meaning,
-      partOfSpeech: question.partOfSpeech ?? "",
-    });
+    round.mistakes.push(missedQuestion(question, event));
   }
   if (!spelling) {
     if (event.unsure) {
@@ -3004,7 +3119,16 @@ async function abandonReviewSession({ sessionId = null, returnTo = null } = {}) 
 abandonButton?.addEventListener("click", () => void abandonReviewSession());
 homeReviewAbandon?.addEventListener("click", () => void abandonReviewSession());
 document.querySelector("#end-review-quiz")?.addEventListener("click", () => {
-  if (!round?.isReview || openingReview) return;
+  if (!round || openingReview) return;
+  if (!round.isReview) {
+    const {id, mixed} = round;
+    discardRound();
+    void engine().abandonQuiz(id).catch(error => console.warn("無法清除測驗進度：", error));
+    invalidateReviewReminder();
+    if (mixed) showHome();
+    else showUnitDetail();
+    return;
+  }
   const sessionId = round.id;
   const returnTo = round.fromHome ? "home" : "review";
   discardRound();
@@ -3355,6 +3479,7 @@ function applyBank(bank) {
   if (!settingsUnitsScreen.hidden) renderSettingsUnits();
   if (!home.hidden && !reviewTab.disabled) void refreshReviewReminder();
   if (bankChanged && bank.units.length) void ensureSenseMigration(bank);
+  if (!home.hidden || !detail.hidden) void renderQuizResume();
 }
 
 function formSnapshot(form) {
@@ -3798,6 +3923,7 @@ async function start() {
     applyBank(snapshot.bank ?? await loadDefaultBank());
     loadStatus.hidden = true;
     home.hidden = false;
+    void renderQuizResume();
     reviewTab.disabled = false;
     settingsTab.disabled = false;
     try {

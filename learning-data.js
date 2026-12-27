@@ -3,10 +3,10 @@ import {randomId} from "./learning-record.js";
 import {BANK_STORAGE_KEY, createBankStorage, validateBank} from "./bank.js";
 import {readSenseRecord, hasSenseRecord, readDecisions, decisionCount, readAttempt, extendBindings,
   historyRows, readReviewMeta, readSenseMeta, readSenseHead, stageSenseBackup, finishSenseStage,
-  writeSenseMeta, commitAnswer, finishAnswer, marker, eventSequence, eventsFor, loadReview, saveReview} from "./attempts.js";
+  writeSenseMeta, commitAnswer, finishAnswer, marker, eventSequence, eventsFor, loadReview, saveReview, loadQuiz, saveQuiz} from "./attempts.js";
 import {STORAGE_KEY, createStudyStorage} from "./storage.js";
 
-export const APP_VERSION = "0.19.7";
+export const APP_VERSION = "0.19.8";
 export const RESTORE_JOURNAL = "gsat-vocabulary:restore-undo:v1";
 export const RESTORE_REVISION = "gsat-vocabulary:restore-revision:v1";
 const keys = [BANK_STORAGE_KEY, STORAGE_KEY, RESTORE_REVISION];
@@ -218,6 +218,8 @@ export function createLearningData(storage, locks) {
       load: () => loadReview(revision),
       senseSession: async () => (await readSenseRecord(revision,"session"))?.value,
       save: session => saveReview(revision, session),
+      loadQuiz: () => loadQuiz(revision),
+      saveQuiz: plan => saveQuiz(revision, plan),
       commit: ({event, snapshot, alias, upload, session, schedule, sense}) => {
         if (sense && (sense.guard.revision!==revision ||
             sense.guard.bankToken!==JSON.stringify(bank.read()))) fail("作答題庫已變更。");

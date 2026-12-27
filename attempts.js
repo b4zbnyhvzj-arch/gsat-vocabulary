@@ -53,6 +53,33 @@ export const eventSequence = async revision => (await get(meta(revision, "sequen
 export const loadReview = async revision => (await get(sessionKey(revision)))?.value ?? null;
 export const saveReview = (revision, value) => transaction(s => s.put({id: sessionKey(revision), value}));
 
+// An unfinished ordinary quiz. Only its questions are stored: each answer already
+// has a row whose ID is the question ID, so position and score come from the
+// history and cannot disagree with it. The key stays outside review-v1/sense-v1
+// because older versions refuse a backup with unknown keys there.
+const quizKey = revision => ["quiz-v1", revision ?? ""];
+export const saveQuiz = (revision, value) => transaction(s => s.put({id: quizKey(revision), value}));
+export async function loadQuiz(revision) {
+  const plan = (await get(quizKey(revision)))?.value;
+  if (!plan) return null;
+  const answers = [];
+  await transaction(s => {
+    const next = () => {
+      const question = plan.questions[answers.length];
+      if (!question) return;
+      const request = s.get(question.id);
+      request.onsuccess = () => {
+        const row = request.result, event = row && (row.revision ?? null) === revision ? readEvent(row) : null;
+        if (event?.sessionId !== plan.id) return;
+        answers.push(event);
+        next();
+      };
+    };
+    next();
+  }, "readonly");
+  return {plan, answers};
+}
+
 export async function eventsFor(revision) {
   return (await historyRows()).filter(row => (row.revision ?? null) === revision)
     .map(readEvent).filter(Boolean).sort((a,b) => (a.order ?? 0) - (b.order ?? 0) || Date.parse(a.at) - Date.parse(b.at));

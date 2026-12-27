@@ -1,6 +1,6 @@
 import {buildSession, current, nextSession, summary,
   startSenseSession, currentSense, nextSenseSession, senseSummary} from "./review-session.js";
-export {questionSource} from "./review-session.js";
+export {questionSource, quizInProgress, quizPlan, resumeQuiz, missedQuestion, scoreId} from "./review-session.js";
 import {recordAnswer, randomId, skillKey, senseKey, senseSkillKey, independentRecall} from "./learning-record.js";
 import {masteryIndex, mastery, overall, masteryRatio, schoolDay, DAY, MASTERY} from "./mastery.js";
 import {schedule} from "./review-scheduler.js";
@@ -349,6 +349,11 @@ export function reviewEngine(data, revision, policy = schedule) {
       const session = await store.load();
       if (session?.id !== id || session.status !== "completed") throw Error("工作階段未完成或已變更。");
       return summary(session, await store.history());
+    }),
+    saveQuiz: plan => locked(store => store.saveQuiz(plan)),
+    loadQuiz: () => locked(store => store.loadQuiz()),
+    abandonQuiz: id => locked(async store => {
+      if ((await store.loadQuiz())?.plan.id === id) await store.saveQuiz(null);
     }),
     // Ordinary and authored quizzes share exactly the same scoring/journal boundary.
     quiz: (q, response, context, progress) => {

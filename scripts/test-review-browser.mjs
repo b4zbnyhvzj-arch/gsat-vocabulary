@@ -26,10 +26,14 @@ async function exercise() {
       .map(id=>$(id)?.textContent).join("/"));
   };
   const click=q=>$(q).click();
+  const asked=[];
+  let allowRestart=true;
   const change=(q,value)=>{ $(q).value=value; $(q).dispatchEvent(new Event("change",{bubbles:true})); };
   const load=async ()=>{
     await new Promise(resolve=>{frame.onload=resolve;frame.src="/";});
     await wait(()=>$(".unit-row"),"startup");
+    // Starting over an unfinished quiz asks first.
+    frame.contentWindow.confirm=text=>{asked.push(text);return allowRestart;};
   };
   const mistakes=()=>JSON.parse(localStorage[studyKey]).mistakes;
   localStorage["gsat-vocabulary:bank:v1"]=JSON.stringify(bank);
@@ -264,7 +268,7 @@ async function exercise() {
   let stale=false;
   try { await engine.resume(); } catch { stale=true; }
   check(stale,"stale tab permitted");
-  await wait(async()=> (await caches.keys()).some(k=>k.includes("v0.19.7")),"sw install");
+  await wait(async()=> (await caches.keys()).some(k=>k.includes("v0.19.8")),"sw install");
   for(const path of ["review","review-session","mastery","confusion","learning-record","review-scheduler","sense-model","sense-migration","sense-mastery-config","sense-mastery","adaptive-config","adaptive-quiz","sense-review"])
     await wait(async()=>!!await caches.match("/"+path+".js"),"offline "+path);
   await navigator.serviceWorker.ready;
@@ -1122,6 +1126,102 @@ async function exercise() {
     }
     check(await heldCount()===held+1,"unsure row is kept, not dropped");
     frame.style.width=oldWidth;
+  }
+  {
+    // An ordinary quiz continues after leaving or reloading, like a review.
+    const {UNSURE}=await import("/learning-record.js");
+    const detailBox="#unit-detail .quiz-resume", homeBox="#home .quiz-resume";
+    const results=()=>JSON.parse(localStorage[studyKey]).quizResults;
+    const openUnit=async()=>{click(".unit-row");await wait(()=>!$("#unit-detail").hidden,"resume unit");};
+    const direction=v=>{const r=frame.contentDocument.querySelector(`input[name="unit-direction"][value="${v}"]`);
+      r.checked=true;r.dispatchEvent(new Event("change",{bubbles:true}));};
+    const saved=async()=>reviewEngine(data,(await data.open()).revision).loadQuiz();
+    const start=async (dir,n)=>{direction(dir);change("#unit-limit","custom");$("#unit-limit-custom").value=String(n);click("#start-quiz");
+      await wait(()=>!$("#quiz-screen").hidden && $("#question-count").textContent==="1 / "+n,"resume quiz "+dir);
+      await wait(async()=>(await saved())?.plan.questions.length===n && !(await saved()).answers.length,"round saved at start");};
+    const miss=async()=>{
+      const s=await saved(), q=s.plan.questions[s.answers.length];
+      frame.contentDocument.querySelectorAll(".quiz-option")[q.options.findIndex(o=>!o.isCorrect)].click();
+      await wait(()=>!$("#next-question").hidden,"resume wrong");
+    };
+    for(const dir of ["adaptive","zh","en","spelling"]){
+      await load(); await openUnit();
+      check($(detailBox).hidden,"no banner without an unfinished quiz");
+      const rows=(await historyRows()).length, rounds=results().length;
+      await start(dir,3);
+      const plan=(await saved()).plan;
+      if(dir==="spelling"){ $("#quiz-options input").value="nope"; click("#quiz-options button"); await wait(()=>!$("#next-question").hidden,"resume spelling"); }
+      else await miss();
+      if(dir==="adaptive"){ click("#next-question"); await wait(()=>$("#question-count").textContent==="2 / 3","second"); click("#leave-quiz"); }
+      else await load();
+      if(dir!=="adaptive"){
+        await wait(()=>!$(homeBox).hidden,"home banner "+dir);
+        check($(homeBox+" .review-resume-meta").textContent.includes("第 2 / 3 題"),"home banner text");
+        // Continuing brings back the direction the round used, whatever is selected now.
+        await openUnit(); direction(dir==="zh"?"en":"zh");
+      }
+      await wait(()=>!$(detailBox).hidden,"detail banner "+dir);
+      const box=$(detailBox).getBoundingClientRect();
+      check(box.height>=44 && box.right<=frame.contentDocument.documentElement.clientWidth,"banner fits");
+      click(detailBox+" .review-resume-banner");
+      await wait(()=>!$("#quiz-screen").hidden && $("#question-count").textContent==="2 / 3","continued at the next question "+dir);
+      check($(`input[name="unit-direction"][value="${dir}"]`).checked,"direction restored");
+      check((await saved()).plan.id===plan.id && (await historyRows()).length===rows+1,"continuing adds no answer");
+      if(dir==="spelling"){ $("#quiz-options input").value="nope"; click("#quiz-options button"); }
+      else click("#unsure-answer");
+      await wait(()=>!$("#next-question").hidden,"second answer");
+      // Leave with the feedback still open: that answer must not be asked again.
+      await load(); await openUnit();
+      await wait(()=>!$(detailBox).hidden && $(detailBox+" .review-resume-meta").textContent.includes("第 3 / 3 題"),"second resume");
+      click(detailBox+" .review-resume-banner");
+      await wait(()=>!$("#quiz-screen").hidden,"continued twice");
+      if(dir==="spelling"){ $("#quiz-options input").value=plan.questions[2].english; click("#quiz-options button"); }
+      else frame.contentDocument.querySelectorAll(".quiz-option")[plan.questions[2].options.findIndex(o=>o.isCorrect)].click();
+      await wait(()=>!$("#result-screen").hidden,"resumed result "+dir);
+      const unsures=dir==="spelling"?0:1;
+      check($("#correct-total").textContent==="1 / 3" && $("#wrong-total").textContent===String(2-unsures) &&
+        $("#unsure-total").textContent===String(unsures) && $("#mistake-list").children.length===2,"resumed totals "+dir);
+      if(dir==="adaptive") await wait(()=>!$("#result-adaptive-section").hidden,"resumed level changes");
+      const mine=results().filter(r=>r.id===plan.id);
+      check((await historyRows()).length===rows+3 && results().length===rounds+1 && mine.length===1 &&
+        mine[0].totalQuestions===3 && mine[0].correctCount===1,"one record per answer, one result per round "+dir);
+      click("#result-back");
+      await wait(()=>!$("#home").hidden && $(homeBox).hidden,"finished quiz leaves no banner");
+    }
+    // Starting over asks once, keeps progress when declined, and never loses answers.
+    await openUnit(); await start("zh",3); await miss();
+    click("#leave-quiz"); await wait(()=>!$(detailBox).hidden,"banner before restart");
+    const old=(await saved()).plan.id, kept=(await historyRows()).length;
+    asked.length=0; allowRestart=false;
+    click("#start-quiz"); await wait(()=>asked.length===1,"restart asks");
+    await new Promise(r=>setTimeout(r,60));
+    check(!$("#unit-detail").hidden && (await saved()).plan.id===old && asked[0].includes("第 2 / 3 題"),"declined restart keeps progress");
+    allowRestart=true; click("#start-quiz"); click("#start-quiz");
+    await wait(()=>!$("#quiz-screen").hidden,"restarted");
+    await wait(async()=>(await saved()).plan.id!==old,"new round saved");
+    check(asked.length===2 && (await historyRows()).length===kept,"one question per restart");
+    click("#leave-quiz"); await wait(()=>!$("#unit-detail").hidden,"left unanswered");
+    click("#start-quiz"); await wait(()=>!$("#quiz-screen").hidden,"unanswered round restarts");
+    check(asked.length===2,"an unanswered round needs no question");
+    await wait(async()=>!(await saved()).answers.length,"fresh round");
+    await miss(); click("#end-review-quiz");
+    await wait(async()=>!$("#unit-detail").hidden && (await saved())===null && $(detailBox).hidden,"ended from the quiz");
+    await start("zh",3); await miss(); click("#leave-quiz");
+    await wait(()=>!$(detailBox).hidden,"banner before end");
+    click(detailBox+" .review-abandon-btn");
+    await wait(()=>$(detailBox).hidden,"ended from the banner");
+    check((await historyRows()).length===kept+2 && (await saved())===null,"ending keeps the answers");
+    // A round whose words changed says so instead of asking a stale question.
+    await start("zh",3); await miss(); click("#leave-quiz");
+    const stale=(await saved()).plan.questions[2].wordId, edited=JSON.parse(localStorage["gsat-vocabulary:bank:v1"]);
+    edited.words.find(w=>w.id===stale).chineseMeanings=["改過的意思"];
+    localStorage["gsat-vocabulary:bank:v1"]=JSON.stringify(edited);
+    await load(); await wait(()=>!$(homeBox).hidden,"stale banner");
+    click(homeBox+" .review-resume-banner");
+    await wait(()=>!$(homeBox+" .form-error").hidden,"stale round explained");
+    check($("#quiz-screen").hidden && $(homeBox+" .form-error").textContent.includes("題庫已更新"),"stale round stays closed");
+    click(homeBox+" .review-abandon-btn");
+    await wait(()=>$(homeBox).hidden,"stale round ended");
   }
   return timings.join(",");
 }

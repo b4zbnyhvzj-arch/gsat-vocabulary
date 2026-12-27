@@ -6,7 +6,7 @@ import {STORAGE_KEY, createStudyStorage} from "../storage.js";
 import {RESTORE_REVISION} from "../learning-data.js";
 import {UNSURE, exportRow, senseSkillKey} from "../learning-record.js";
 import {migrateSenses, readProjection, rollbackSenseMigration, parseSenseBackup} from "../sense-migration.js";
-import {reviewEngine,senseReviewEngine,senseView,adaptiveSummary} from "../review.js";
+import {reviewEngine,senseReviewEngine,senseView,adaptiveSummary,quizPlan,resumeQuiz,quizInProgress} from "../review.js";
 import {writeSyncStorageAtomically} from "../sheets.js";
 
 function addressFixture() {
@@ -563,4 +563,40 @@ test("an unsure answer enters sense review, survives migration and backup, and n
     const restored = parseSenseBackup(JSON.stringify(backup), tx.scope);
     assert.equal(readProjection(restored).events.filter(e => e.unsure).length, 2);
   });
+});
+
+test("a saved quiz rebuilds its score from the answers and follows an unchanged sense to a new catalog", async () => {
+  const {bank, source, data} = createMockSenseData();
+  await data.withSense(null, tx => migrateSenses(tx, bank, source));
+  const engine = senseReviewEngine(data, null);
+  const {questions, insights, mix, beforeStates} = await engine.plan(bank, {unitIds: ["u"], limit: 4, random: () => 0});
+  const round = {id: "r", unitId: null, advanced: false, adaptive: true, senseMode: true, mixed: ["x", "u"], mixLimit: 4,
+    reverse: false, questions, insights, mix, beforeStates};
+  const plan = quizPlan(round, {title: "t"}), answers = [];
+  assert.equal(plan.beforeStates.size, new Set(questions.map(q => q.senseId)).size);
+  assert.equal(quizInProgress({plan, answers}), false);
+  let score = {id: "r:1", unitId: "u", totalQuestions: 0, correctCount: 0};
+  for (const [i, pick] of [o => !o.isCorrect, null, o => o.isCorrect].entries()) {
+    const q = questions[i];
+    const result = await engine.quiz(q, pick ? q.options.findIndex(pick) : UNSURE, {sessionId: "r", mode: "自適應"}, score);
+    answers.push(result.event); score = result.snapshot;
+  }
+  assert.ok(quizInProgress({plan, answers}));
+  const {catalog} = await engine.snapshot();
+  const newer = {...catalog, map: {...catalog.map, generation: catalog.map.generation + 1}};
+  const next = resumeQuiz({plan, answers}, bank, newer);
+  assert.deepEqual([next.index, next.correctCount, next.mistakes.map(m => m.unsure)], [3, 1, [false, true]]);
+  assert.deepEqual(next.scores.get("u"), score);
+  assert.equal(next.questions[3].generation, newer.map.generation);
+  assert.deepEqual({...next.questions[3], generation: 0}, {...questions[3], generation: 0});
+  assert.deepEqual(next.events, answers);
+  const wordId = questions[3].wordId;
+  const without = words => ({...bank, words: words(bank.words)});
+  assert.equal(resumeQuiz({plan, answers}, without(w => w.filter(x => x.id !== wordId)), catalog), null);
+  assert.equal(resumeQuiz({plan, answers}, without(w => w.map(x => x.id === wordId ? {...x, unitId: "v"} : x)), catalog), null);
+  const gone = {...catalog, words: catalog.words.map(w => ({...w, senses: w.senses.filter(s => s.senseId !== questions[3].senseId)}))};
+  assert.equal(resumeQuiz({plan, answers}, bank, gone), null);
+  // Changes to questions already answered do not matter.
+  if (questions[0].wordId !== wordId) assert.ok(resumeQuiz({plan, answers}, without(w => w.filter(x => x.id !== questions[0].wordId)), catalog));
+  assert.equal(quizInProgress({plan, answers: [...answers, answers[0]]}), false);
 });

@@ -1,8 +1,8 @@
-const VERSION = "v0.19.7";
+const VERSION = "v0.19.8";
 const CONTENT_REVISION = "unpublished";
 const scope = new URL(self.registration.scope);
 const cachePrefix = `gsat-vocabulary:${scope.href}:`;
-const cacheName = cachePrefix + VERSION + ":shell-r68:official:" + CONTENT_REVISION;
+const cacheName = cachePrefix + VERSION + ":shell-r69:official:" + CONTENT_REVISION;
 const index = new URL("./index.html", scope);
 const assets = [
   "./index.html",
