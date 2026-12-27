@@ -415,6 +415,35 @@ test("attachMainTabSwipe tracks finger interactively, shows neighbor, rubber-ban
   listeners.get("touchmove")({ touches: [{ clientX: 50, clientY: 200 }], cancelable: true, preventDefault() {} });
   assert.equal(review.style.transform, "translate3d(110px, 12px, 0)");
   listeners.get("touchcancel")();
+  // 7. A banner that shows or hides while the page is settling ends the animation at once
+  let notify = null;
+  win.MutationObserver = class {
+    constructor(callback) { notify = callback; }
+    observe() {}
+    disconnect() { notify = null; }
+  };
+  for (const [hiddenBefore, endX, landsOn] of [[true, 100, review], [false, 100, review], [true, 310, home], [false, 310, home]]) {
+    current = home; home.hidden = false; review.hidden = true;
+    banner.hidden = hiddenBefore;
+    listeners.get("touchstart")({ touches: [{ clientX: 330, clientY: 200 }], target });
+    listeners.get("touchmove")({ touches: [{ clientX: endX, clientY: 200 }], cancelable: true, preventDefault() {} });
+    listeners.get("touchend")({ changedTouches: [{ clientX: endX, clientY: 200 }] });
+    notify(); // a class or style change alone leaves the animation running
+    assert.equal(review.classList.contains("tab-swipe-neighbor"), true);
+    assert.equal(current, home);
+    banner.hidden = !hiddenBefore;
+    notify();
+    assert.equal(current, landsOn);
+    assert.equal(review.hidden, landsOn !== review);
+    assert.equal(home.hidden, landsOn !== home);
+    for (const el of [home, review]) {
+      assert.equal(el.style.transform, "");
+      assert.equal(el.style.transition, "");
+      assert.equal(el.classList.contains("tab-swipe-neighbor"), false);
+    }
+    assert.equal(notify, null);
+  }
+  delete win.MutationObserver;
   detachBanner();
 
   detach();

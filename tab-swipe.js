@@ -178,8 +178,9 @@ export function attachMainTabSwipe({
       if (gesture && gesture.locked === "x" && gesture.neighbor) {
         const neighborX = gesture.neighborDirection > 0 ? gesture.width + gesture.offset : -gesture.width + gesture.offset;
         applyNeighborVertical(gesture, neighborX);
-      } else if (settling && settling.neighbor) {
-        applyNeighborVertical(settling, settling.targetNeighborX);
+      } else if (settling && bannerVisibilityKey() !== settling.bannerKey) {
+        // Moving the target would still animate the old gap or overlap away, so end here.
+        finalizeSettling({ invokeCommit: true });
       }
     });
     for (const el of targets) {
@@ -486,9 +487,6 @@ export function attachMainTabSwipe({
       neighborTab: g.neighborTab,
       neighborScrollY: g.neighborScrollY,
       neighborY: g.neighborY,
-      targetNeighborX,
-      contentTop: g.contentTop,
-      bannerBottom: g.bannerBottom,
       bannerKey: g.bannerKey,
       direction,
       commit,

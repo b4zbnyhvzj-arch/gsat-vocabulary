@@ -1042,6 +1042,36 @@ async function exercise() {
           check(Math.abs(rrHidden2.top - hrHidden2.top) <= 2, "dynamic banner hide mid-drag removes stale top gap");
           $("#home").dispatchEvent(new Event("touchcancel", {bubbles: true, cancelable: true}));
           check($("#review-screen").hidden && $("#home").style.transform === "", "dynamic banner test cleaned up");
+          // 5. Banner shows or hides during the settle animation: the very next frame is already in place
+          frame.style.height = "480px";
+          for (const [hiddenBefore, distance, landsOn] of [[true, 230, "#review-screen"], [false, 230, "#review-screen"], [true, 40, "#home"], [false, 40, "#home"]]) {
+            const label = (hiddenBefore ? "show" : "hide") + " mid-settle to " + landsOn;
+            banner.hidden = hiddenBefore;
+            await new Promise(r => requestAnimationFrame(r));
+            const rest = $("#home").getBoundingClientRect().left;
+            const touch = (type, list, x) => {
+              const ev = new Event(type, {bubbles: true, cancelable: true});
+              Object.defineProperty(ev, list, {value: [{clientX: x, clientY: 300}]});
+              $("#home").dispatchEvent(ev);
+            };
+            touch("touchstart", "touches", rightStart);
+            touch("touchmove", "touches", rightStart - distance);
+            await new Promise(r => setTimeout(r, 65));
+            touch("touchend", "changedTouches", rightStart - distance);
+            await new Promise(r => setTimeout(r, 40));
+            const x = $("#home").getBoundingClientRect().left - rest;
+            check($("#review-screen").classList.contains("tab-swipe-neighbor") && x < -1 && x > -frame.clientWidth + 1, label + " starts mid-animation " + x);
+            banner.hidden = !hiddenBefore;
+            await new Promise(r => requestAnimationFrame(r));
+            const shown = $(landsOn), other = $(landsOn === "#home" ? "#review-screen" : "#home"), box = shown.getBoundingClientRect();
+            check(!shown.hidden && other.hidden && shown.style.transform === "" && !shown.classList.contains("tab-swipe-neighbor"), label + " ends at once");
+            check(Math.abs(box.left - rest) <= 1, label + " is in place " + box.left);
+            check(hiddenBefore ? box.top >= bannerRect().bottom - 1 : box.top < 60, label + " has no overlap or gap " + box.top);
+            if (hiddenBefore) checkBannerClickable(label);
+            click("#units-tab");
+            await wait(() => !$("#home").hidden && $("#review-screen").hidden, "home after " + label);
+          }
+          frame.style.height = "600px";
         } finally {
           banner.hidden = prevBannerHidden;
           frame.style.height = prevFrameHeight;
@@ -1181,6 +1211,8 @@ async function exercise() {
   spRadio2.checked = true;
   spRadio2.dispatchEvent(new Event("change", {bubbles: true}));
   change("#unit-limit", "all");
+  // The catalog of the restored bank is still being built, so the button may be off for a moment.
+  await wait(() => !$("#start-quiz").disabled, "spelling ready after bank restore");
   click("#start-quiz");
   await wait(() => !$("#quiz-screen").hidden && $("#quiz-options input"), "spelling started for sense example feedback check");
   let verifiedSchemeExample = false;
