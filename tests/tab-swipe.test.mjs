@@ -325,5 +325,39 @@ test("attachMainTabSwipe tracks finger interactively, shows neighbor, rubber-ban
   assert.equal(current, settings);
   assert.equal(settings.style.transform, "");
 
+  // 4. Multi-touch mid-drag resets transform and hides neighbor cleanly
+  reducedMotion = false;
+  current = home;
+  home.hidden = false;
+  review.hidden = true;
+  settings.hidden = true;
+  listeners.get("touchstart")({ touches: [{ clientX: 300, clientY: 200 }], target });
+  listeners.get("touchmove")({ touches: [{ clientX: 120, clientY: 200 }], cancelable: true, preventDefault() {} });
+  assert.equal(home.style.transform, "translate3d(-180px, 0px, 0)");
+  assert.equal(review.hidden, false);
+  // Second finger touches down mid-drag -> must immediately clean up and hide neighbor
+  listeners.get("touchstart")({ touches: [{ clientX: 120, clientY: 200 }, { clientX: 200, clientY: 250 }], target });
+  assert.equal(home.style.transform, "");
+  assert.equal(review.hidden, true);
+  assert.equal(review.classList.contains("tab-swipe-neighbor"), false);
+  assert.equal(bodyClasses.has("is-tab-swiping"), false);
+  listeners.get("touchend")({ changedTouches: [{ clientX: 120, clientY: 200 }] });
+  assert.equal(current, home);
+
+  // 5. Blur / resize / visibilitychange mid-settle cleanly hides neighbor and restores tab bar preview
+  previewed.length = 0;
+  listeners.get("touchstart")({ touches: [{ clientX: 300, clientY: 200 }], target });
+  listeners.get("touchmove")({ touches: [{ clientX: 120, clientY: 200 }], cancelable: true, preventDefault() {} });
+  listeners.get("touchend")({ changedTouches: [{ clientX: 120, clientY: 200 }] });
+  assert.deepEqual(previewed, ["review"]);
+  // Interrupt via blur while settling
+  winListeners.get("blur")();
+  assert.equal(home.hidden, false);
+  assert.equal(review.hidden, true);
+  assert.equal(home.style.transform, "");
+  assert.equal(review.style.transform, "");
+  assert.equal(bodyClasses.has("is-tab-swiping"), false);
+  assert.equal(previewed.at(-1), "home");
+
   detach();
 });

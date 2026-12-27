@@ -879,9 +879,37 @@ async function exercise() {
       // Tab bar syncs immediately on release
       check($("#review-tab").classList.contains("tab-active"), "tab bar syncs immediately on drag release");
       await wait(() => $("#home").hidden && !$("#review-screen").hidden && !$("#review-screen").classList.contains("tab-swipe-neighbor"), "interactive drag settles cleanly on review");
-      // Return to home cleanly for subsequent tests
+      // Return to home cleanly and test multi-touch + blur interrupt regressions
       click("#units-tab");
       await wait(() => !$("#home").hidden, "returned to home after interactive drag test");
+      // Regression (1): second finger mid-drag resets transform and hides neighbor
+      {
+        const s1 = new Event("touchstart", {bubbles: true, cancelable: true});
+        Object.defineProperty(s1, "touches", {value: [{clientX: rightStart, clientY: 200}]});
+        $("#home").dispatchEvent(s1);
+        const m1 = new Event("touchmove", {bubbles: true, cancelable: true});
+        Object.defineProperty(m1, "touches", {value: [{clientX: rightStart - 100, clientY: 200}]});
+        $("#home").dispatchEvent(m1);
+        check($("#home").style.transform.includes("-100px") && !$("#review-screen").hidden, "multi-touch setup dragged home");
+        const s2 = new Event("touchstart", {bubbles: true, cancelable: true});
+        Object.defineProperty(s2, "touches", {value: [{clientX: rightStart - 100, clientY: 200}, {clientX: rightStart - 40, clientY: 240}]});
+        $("#home").dispatchEvent(s2);
+        check($("#home").style.transform === "" && $("#review-screen").hidden && !$("#review-screen").classList.contains("tab-swipe-neighbor") && !frame.contentDocument.body.classList.contains("is-tab-swiping"), "second finger mid-drag cleanly resets home and hides neighbor");
+      }
+      // Regression (2): blur mid-settle hides neighbor and restores tab bar active state
+      {
+        const s1 = new Event("touchstart", {bubbles: true, cancelable: true});
+        Object.defineProperty(s1, "touches", {value: [{clientX: rightStart, clientY: 200}]});
+        $("#home").dispatchEvent(s1);
+        const m1 = new Event("touchmove", {bubbles: true, cancelable: true});
+        Object.defineProperty(m1, "touches", {value: [{clientX: rightStart - 110, clientY: 200}]});
+        $("#home").dispatchEvent(m1);
+        const e1 = new Event("touchend", {bubbles: true, cancelable: true});
+        Object.defineProperty(e1, "changedTouches", {value: [{clientX: rightStart - 110, clientY: 200}]});
+        $("#home").dispatchEvent(e1);
+        frame.contentWindow.dispatchEvent(new Event("blur"));
+        check(!$("#home").hidden && $("#review-screen").hidden && $("#units-tab").classList.contains("tab-active") && $("#home").style.transform === "", "blur mid-settle leaves only home visible with units tab active");
+      }
     }
     // Re-open unit detail for subsequent 320px quiz test
     click(".unit-row");
@@ -1586,6 +1614,27 @@ async function exerciseReviewRefresh() {
   await wait(()=>$("#review-resume-wrap").hidden,"ended session removed");
   await idle("ended session checked"); await new Promise(r=>setTimeout(r,60));
   check($("#quiz-screen").hidden,"ended session did not resume");
+
+  // Regression (3): staying on Home while another tab adds the 101st mistake -> mid-drag preview already shows 101
+  $("#units-tab").click();
+  await wait(() => !$("#home").hidden, "on home before 101st cross-tab miss");
+  const prevMistakeCount = Number($(".unit-mistake-tag")?.textContent.match(/\d+/)?.[0] ?? 0);
+  await miss(100);
+  await wait(() => Number($(".unit-mistake-tag")?.textContent.match(/\d+/)?.[0] ?? 0) === prevMistakeCount + 1, "home background refresh picked up 101st cross-tab miss");
+  {
+    const homeEl = $("#home");
+    const fire = (type, list, x) => {
+      const ev = new win.Event(type, {bubbles: true, cancelable: true});
+      Object.defineProperty(ev, list, {value: [{clientX: x, clientY: 200}]});
+      homeEl.dispatchEvent(ev);
+    };
+    fire("touchstart", "touches", 300);
+    fire("touchmove", "touches", 160);
+    check(!$("#review-screen").hidden && $("#review-screen").classList.contains("tab-swipe-neighbor") && $("#review-tracked-count").textContent === "101", "mid-drag preview already shows 101st cross-tab mistake");
+    fire("touchcancel", "touches", 160);
+    check($("#review-screen").hidden && homeEl.style.transform === "", "touchcancel cleanly resets mid-drag preview");
+  }
+  await enter("before new day");
 
   // A new day is checked again before acting.
   const realNow=win.Date.now;

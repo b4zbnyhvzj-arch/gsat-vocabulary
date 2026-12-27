@@ -145,18 +145,20 @@ export function attachMainTabSwipe({
     if (s.onEnd && s.active?.removeEventListener) {
       s.active.removeEventListener("transitionend", s.onEnd);
     }
+    const didCommit = Boolean(s.commit && invokeCommit);
     doc.body?.classList?.remove?.("is-tab-swiping");
     clearScreenStyles(s.active);
     if (s.neighbor) {
       clearScreenStyles(s.neighbor);
-      if (!s.commit) s.neighbor.hidden = true;
+      if (!didCommit) s.neighbor.hidden = true;
     }
-    if (s.commit && invokeCommit) {
+    if (didCommit) {
       onSwitch(s.neighborTab, s.direction, { interactive: true });
-    } else if (!s.commit) {
+    } else {
+      if (s.active) s.active.hidden = false;
       onPreviewTab?.(s.activeTab);
     }
-    onDragEnd?.({ committed: Boolean(s.commit && invokeCommit) });
+    onDragEnd?.({ committed: didCommit });
   };
 
   const cancelActiveDrag = () => {
@@ -226,27 +228,31 @@ export function attachMainTabSwipe({
   };
 
   const onTouchStart = event => {
+    if (event.touches.length !== 1) {
+      onInterrupt();
+      return;
+    }
     if (settling) finalizeSettling({ invokeCommit: true });
     const screen = getCurrentScreen();
     const currentIndex = tabs.findIndex(tab => tab.screen === screen);
-    if (currentIndex < 0 || !screen || screen.hidden || !canSwipe() || event.touches.length !== 1) {
-      gesture = null;
+    if (currentIndex < 0 || !screen || screen.hidden || !canSwipe()) {
+      cancelActiveDrag();
       return;
     }
     if (doc.querySelector("dialog[open]")) {
-      gesture = null;
+      cancelActiveDrag();
       return;
     }
     const target = event.target?.nodeType === 1 ? event.target : event.target?.parentElement ?? null;
     const readStyle = typeof win.getComputedStyle === "function" ? node => win.getComputedStyle(node) : null;
     if (target?.closest?.(TAB_SWIPE_IGNORE) || hasHorizontalScrollAncestor(target, screen, readStyle)) {
-      gesture = null;
+      cancelActiveDrag();
       return;
     }
     const touch = event.touches[0];
     const width = Number.isFinite(win.innerWidth) && win.innerWidth > 0 ? win.innerWidth : 390;
     if (isEdgeTouch(touch.clientX, width, cfg.edgeGuardPx)) {
-      gesture = null;
+      cancelActiveDrag();
       return;
     }
     const now = Date.now();
@@ -410,12 +416,18 @@ export function attachMainTabSwipe({
     finalizeSettling({ invokeCommit: false });
   };
 
+  const onVisibilityChange = () => {
+    if (doc.visibilityState === "hidden") onInterrupt();
+  };
+
   doc.addEventListener("touchstart", onTouchStart, { passive: true });
   doc.addEventListener("touchmove", onTouchMove, { passive: false });
   doc.addEventListener("touchend", onTouchEnd, { passive: true });
   doc.addEventListener("touchcancel", onInterrupt, { passive: true });
+  doc.addEventListener("visibilitychange", onVisibilityChange);
   win.addEventListener("scroll", onScroll, { passive: true });
   win.addEventListener("blur", onInterrupt);
+  win.addEventListener("resize", onInterrupt);
 
   const detach = () => {
     onInterrupt();
@@ -423,8 +435,10 @@ export function attachMainTabSwipe({
     doc.removeEventListener("touchmove", onTouchMove);
     doc.removeEventListener("touchend", onTouchEnd);
     doc.removeEventListener("touchcancel", onInterrupt);
+    doc.removeEventListener("visibilitychange", onVisibilityChange);
     win.removeEventListener("scroll", onScroll);
     win.removeEventListener("blur", onInterrupt);
+    win.removeEventListener("resize", onInterrupt);
   };
 
   detach.finishSettling = () => finalizeSettling({ invokeCommit: true });

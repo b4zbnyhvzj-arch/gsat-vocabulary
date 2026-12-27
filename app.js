@@ -4477,7 +4477,16 @@ restoreApply.addEventListener("click", async () => {
 
 let checkingRevision = false;
 window.addEventListener("storage", async event => {
-  if ((event.key === BANK_STORAGE_KEY || event.key === STORAGE_KEY) && !reviewScreen.hidden && !openingReview) void renderReview();
+  if (event.key === BANK_STORAGE_KEY || event.key === STORAGE_KEY) {
+    if (!reviewScreen.hidden && !openingReview) {
+      void renderReview();
+    } else if (activeBank && !round) {
+      senseSyncDue = true;
+      void refreshStudyCache();
+      invalidateReviewReminder();
+      void refreshReviewReminder({ force: true });
+    }
+  }
   if (event.key !== RESTORE_REVISION && event.key !== RESTORE_JOURNAL) return;
   if (checkingRevision || !activeBank) return;
   checkingRevision = true;
