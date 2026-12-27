@@ -1600,7 +1600,6 @@ function showQuestion() {
     endReviewBtn.disabled = false;
   }
 
-  const translationReservations = [];
   const buttons = (question.options ?? []).map((option, position) => {
     const button = document.createElement("button");
     button.type = "button";
@@ -1612,16 +1611,6 @@ function showQuestion() {
     text.className = "quiz-option-text";
     text.lang = currentRound.reverse ? "zh-Hant" : "en";
     renderOptionText(text, option.text, !currentRound.reverse);
-    const reserveTranslation = option.translation ?? (currentRound.reverse ? wordsById.get(option.wordId)?.english : null);
-    if (reserveTranslation) {
-      const slot = document.createElement("span");
-      slot.className = "quiz-option-translation is-placeholder";
-      slot.lang = currentRound.reverse ? "en" : "zh-Hant";
-      slot.setAttribute("aria-hidden", "true");
-      slot.textContent = "\u00a0";
-      text.append(slot);
-      translationReservations.push({ slot, text: reserveTranslation });
-    }
     const spacer = document.createElement("span");
     spacer.className = "quiz-option-state-slot";
     button.append(letter, text, spacer);
@@ -1657,13 +1646,6 @@ function showQuestion() {
     spellingInput = input;
   }
   optionList.replaceChildren(...buttons);
-  // Measure exact wrapped height of each post-answer translation at the rendered width, then clear text before paint.
-  for (const { slot, text } of translationReservations) {
-    slot.textContent = text;
-    const h = Math.ceil(slot.getBoundingClientRect().height);
-    slot.textContent = "";
-    if (h > 0) slot.style.minHeight = `${h}px`;
-  }
   currentRound.started = performance.now();
   window.scrollTo(0, 0);
   if (spellingInput) spellingInput.focus({ preventScroll: true });
@@ -1843,18 +1825,12 @@ async function answerQuestion(currentRound, index, position) {
     question.options.forEach((option, i) => {
       const extra = option.translation ?? (currentRound.reverse ? wordsById.get(option.wordId)?.english : null);
       if (!extra) return;
-      const existing = buttons[i].querySelector(".quiz-option-translation");
-      if (existing) {
-        existing.textContent = extra;
-        existing.classList.remove("is-placeholder");
-        existing.removeAttribute("aria-hidden");
-      } else {
-        const translation = document.createElement("span");
-        translation.className = "quiz-option-translation";
-        translation.lang = currentRound.reverse ? "en" : "zh-Hant";
-        translation.textContent = extra;
-        buttons[i].querySelector(".quiz-option-text").append(translation);
-      }
+      buttons[i].classList.add("has-translation");
+      const translation = document.createElement("span");
+      translation.className = "quiz-option-translation";
+      translation.lang = currentRound.reverse ? "en" : "zh-Hant";
+      translation.textContent = extra;
+      buttons[i].querySelector(".quiz-option-text").append(translation);
     });
   }
   const otherSensesEl = document.querySelector("#quiz-other-senses");

@@ -488,14 +488,12 @@ export async function openStudy({words, title, cursorId, aliases, settings, stor
     }
 
     const allExamples = examplesFor(word, aliases, content, questions);
-    const examples = boundKeys.size
-      ? allExamples.filter(row => !boundKeys.has(row.sentence.trim().toLowerCase()))
-      : allExamples;
+    const examples = boundKeys.size ? [] : allExamples;
     const list = el("examples");
     list.replaceChildren();
     el("examples-section").hidden = examples.length === 0;
     const exHeader = el("examples-section")?.querySelector(".group-header");
-    if (exHeader) exHeader.textContent = boundKeys.size ? "其他例句（未指定詞義）" : "例句";
+    if (exHeader) exHeader.textContent = "例句";
 
     for (const row of examples) {
       list.append(renderExampleRow(row, word, forms));

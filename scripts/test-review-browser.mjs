@@ -264,7 +264,7 @@ async function exercise() {
   let stale=false;
   try { await engine.resume(); } catch { stale=true; }
   check(stale,"stale tab permitted");
-  await wait(async()=> (await caches.keys()).some(k=>k.includes("v0.19.2")),"sw install");
+  await wait(async()=> (await caches.keys()).some(k=>k.includes("v0.19.3")),"sw install");
   for(const path of ["review","review-session","mastery","confusion","learning-record","review-scheduler","sense-model","sense-migration","sense-mastery-config","sense-mastery","adaptive-config","adaptive-quiz","sense-review"])
     await wait(async()=>!!await caches.match("/"+path+".js"),"offline "+path);
   await navigator.serviceWorker.ready;
@@ -676,9 +676,10 @@ async function exercise() {
   }
   await wait(() => $("#study-senses").textContent.includes("The new scheme helps students."), "study card renders sense example");
   check($("#study-senses").textContent.includes("例句未核對"), "study card shows unreviewed badge");
+  check($("#study-examples-section").hidden, "study card hides 其他例句（未指定詞義） when sense examples exist");
   click("#study-close");
   await wait(() => !$("#unit-detail").hidden, "closed study card");
-  // Narrow 320px en-zh test: long English translation wraps to 2+ lines without leaking before answer or jumping on wrong answer
+  // Narrow 320px en-zh test: compact height & letter-text centerline alignment before answer, zero jump on wrong answer
   const prevWidth = frame.style.width;
   frame.style.width = "320px";
   const enRadio320 = frame.contentDocument.querySelector('input[name="unit-direction"][value="en"]');
@@ -694,6 +695,12 @@ async function exercise() {
     const hasLong = opts.some(b => b.textContent.includes("超長測試字詞"));
     if (hasLong) {
       check(!opts.some(b => b.textContent.includes("counterrevolutionary")), "320px en-zh does not leak long English before answer");
+      check(opts.every(b => {
+        const lr = b.querySelector(".quiz-option-letter").getBoundingClientRect();
+        const tr = b.querySelector(".quiz-option-text").getBoundingClientRect();
+        const br = b.getBoundingClientRect();
+        return br.height <= 60 && Math.abs((lr.top + lr.height / 2) - (tr.top + tr.height / 2)) <= 2;
+      }), "320px compact option height and letter-text vertical centerline alignment");
       const before320 = opts.map(b => b.getBoundingClientRect());
       const prompt320 = $("#question-meaning").textContent;
       const wrong320 = opts.findIndex(b => bankWithEx.words.some(w => w.english !== prompt320 && w.chineseMeanings.some(m => b.textContent.includes(m))));

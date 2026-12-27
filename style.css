@@ -1490,17 +1490,22 @@ body.is-selecting .unit-row .row-chevron { display: none; }
   overflow-wrap: anywhere;
 }
 
-.quiz-option-translation {
-  display: block;
-  margin-top: 0.1875rem;
-  font-size: 0.9375rem;
-  line-height: 1.4;
-  color: var(--label-secondary);
+.quiz-option.has-translation {
+  padding-top: 0.25rem;
+  padding-bottom: 0.25rem;
 }
 
-.quiz-option-translation.is-placeholder {
-  visibility: hidden;
-  user-select: none;
+.quiz-option.has-translation .quiz-option-text {
+  font-size: 0.9375rem;
+  line-height: 1.15;
+}
+
+.quiz-option-translation {
+  display: block;
+  margin-top: 0.0625rem;
+  font-size: 0.75rem;
+  line-height: 1.15;
+  color: var(--label-secondary);
 }
 
 .verb-primary { font-weight: 600; }
