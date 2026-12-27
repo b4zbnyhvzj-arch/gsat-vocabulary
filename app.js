@@ -1646,6 +1646,27 @@ function showQuestion() {
     spellingInput = input;
   }
   optionList.replaceChildren(...buttons);
+  // Keep compact 56px cards by default; only reserve extra card minHeight when a post-answer translation would exceed it.
+  if (!spelling && question.options?.length) {
+    question.options.forEach((option, i) => {
+      const extra = option.translation ?? (currentRound.reverse ? wordsById.get(option.wordId)?.english : null);
+      if (!extra) return;
+      const btn = buttons[i];
+      const textEl = btn?.querySelector(".quiz-option-text");
+      if (!btn || !textEl) return;
+      const baseH = btn.getBoundingClientRect().height;
+      const probe = document.createElement("span");
+      probe.className = "quiz-option-translation";
+      probe.lang = currentRound.reverse ? "en" : "zh-Hant";
+      probe.textContent = extra;
+      btn.classList.add("has-translation");
+      textEl.append(probe);
+      const neededH = Math.ceil(btn.getBoundingClientRect().height);
+      probe.remove();
+      btn.classList.remove("has-translation");
+      if (neededH > Math.ceil(baseH)) btn.style.minHeight = `${neededH}px`;
+    });
+  }
   currentRound.started = performance.now();
   window.scrollTo(0, 0);
   if (spellingInput) spellingInput.focus({ preventScroll: true });

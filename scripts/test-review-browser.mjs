@@ -718,9 +718,58 @@ async function exercise() {
     if (!$("#next-question").hidden) click("#next-question");
   }
   check(testedLongEnZh, "320px long en-zh option jump test executed");
-  frame.style.width = prevWidth;
   click("#leave-quiz");
   await wait(() => !$("#unit-detail").hidden, "returned from 320px en-zh quiz");
+  // Narrow 320px zh-en test with 3+ line Chinese translation: letter-text centerline aligned before answer, 0 jump on wrong across all 4 options
+  const bank3Line = JSON.parse(localStorage["gsat-vocabulary:bank:v1"]);
+  bank3Line.words.push({
+    id: "w7", unitId: "u", english: "charge", partOfSpeech: "n.",
+    chineseMeanings: ["費用、收費；指控、控告；責任、掌管；充電、負荷；衝鋒、攻擊"],
+    source: {material: "sample", page: null}, verificationStatus: "unverified",
+  });
+  localStorage["gsat-vocabulary:bank:v1"] = JSON.stringify(bank3Line);
+  await load();
+  frame.style.width = "320px";
+  click(".unit-row");
+  await wait(() => !$("#unit-detail").hidden, "open unit detail for 320px 3-line zh-en");
+  const zhRadio320 = frame.contentDocument.querySelector('input[name="unit-direction"][value="zh"]');
+  zhRadio320.checked = true;
+  zhRadio320.dispatchEvent(new Event("change", {bubbles: true}));
+  change("#unit-limit", "all");
+  click("#start-quiz");
+  await wait(() => !$("#quiz-screen").hidden && frame.contentDocument.querySelectorAll(".quiz-option").length === 4, "320px 3-line zh-en started");
+  await wait(() => !$("#quiz-screen").classList.contains("nav-enter-forward") && !$("#quiz-screen").classList.contains("nav-enter-back"), "320px 3-line quiz settled");
+  let testedThreeLine = false;
+  for (let step = 0; step < 8 && !testedThreeLine; step++) {
+    const opts = [...frame.contentDocument.querySelectorAll(".quiz-option")];
+    const hasCharge = opts.some(b => b.textContent.includes("charge"));
+    if (hasCharge) {
+      check(!opts.some(b => b.textContent.includes("費用、收費")), "320px zh-en does not leak 3-line translation before answer");
+      check(opts.every(b => {
+        const lr = b.querySelector(".quiz-option-letter").getBoundingClientRect();
+        const tr = b.querySelector(".quiz-option-text").getBoundingClientRect();
+        return Math.abs((lr.top + lr.height / 2) - (tr.top + tr.height / 2)) <= 2;
+      }), "320px zh-en 3-line option keeps letter-text vertical centerline");
+      const before3 = opts.map(b => b.getBoundingClientRect());
+      const prompt3 = $("#question-meaning").textContent;
+      const wrong3 = opts.findIndex(b => bank3Line.words.some(w => !w.chineseMeanings.some(m => m.includes(prompt3)) && b.textContent.includes(w.english)));
+      opts[wrong3 >= 0 ? wrong3 : 0].click();
+      await wait(() => !$("#next-question").hidden, "320px 3-line zh-en wrong shown");
+      const after3 = opts.map(b => b.getBoundingClientRect());
+      check(before3.every((r, i) => Math.abs(r.left - after3[i].left) <= 2 && Math.abs(r.top - after3[i].top) <= 2 && Math.abs(r.width - after3[i].width) <= 2 && Math.abs(r.height - after3[i].height) <= 2), "320px 3-line translation causes zero option jump across all 4 options");
+      testedThreeLine = true;
+      break;
+    }
+    const prompt3 = $("#question-meaning").textContent;
+    const ok3 = opts.findIndex(b => bank3Line.words.some(w => w.chineseMeanings.some(m => m.includes(prompt3)) && b.textContent.includes(w.english)));
+    opts[ok3 >= 0 ? ok3 : 0].click();
+    await wait(() => !$("#next-question").hidden || $("#question-count").textContent.startsWith((step + 2) + " /") || !$("#result-screen").hidden, "advance 320px 3-line zh-en");
+    if (!$("#next-question").hidden) click("#next-question");
+  }
+  check(testedThreeLine, "320px 3-line translation test executed");
+  frame.style.width = prevWidth;
+  click("#leave-quiz");
+  await wait(() => !$("#unit-detail").hidden, "returned from 320px 3-line zh-en quiz");
   // Sense example in quiz wrong feedback: hidden before answer -> shown after wrong on scheme -> cleared on next question
   const spRadio2 = frame.contentDocument.querySelector('input[name="unit-direction"][value="spelling"]');
   spRadio2.checked = true;
