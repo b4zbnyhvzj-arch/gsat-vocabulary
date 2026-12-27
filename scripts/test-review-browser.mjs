@@ -95,7 +95,12 @@ async function exercise() {
   Object.defineProperty(win,"speechSynthesis",{configurable:true,value:voice});
   click("#auto-speech");
   const timings=[];
-  let bankReads=0;
+  let bankReads=0, bankParses=0;
+  const parse=win.JSON.parse, bankText=localStorage["gsat-vocabulary:bank:v1"];
+  win.JSON.parse=function(text,...rest){
+    if(text===bankText) bankParses++;
+    return parse.call(this,text,...rest);
+  };
   const getItem=win.Storage.prototype.getItem;
   win.Storage.prototype.getItem=function(key){
     if(key==="gsat-vocabulary:bank:v1") bankReads++;
@@ -119,7 +124,9 @@ async function exercise() {
     utterance.onend();
   }
   win.Storage.prototype.getItem=getItem;
-  check(bankReads===0,"answer path reloaded the entire vocabulary bank "+bankReads+" times");
+  win.JSON.parse=parse;
+  // Each answer compares the stored bank once, in the lock that saves it. It must not parse it again.
+  check(bankReads<=2 && bankParses===0,"two answers read the vocabulary bank "+bankReads+" times and parsed it "+bankParses+" times");
   delete win.speechSynthesis;
   click("#auto-speech");
   click("#leave-quiz");
