@@ -3,7 +3,7 @@ import {openStudy, closeStudy} from "./study.js";
 import {attachMainTabSwipe} from "./tab-swipe.js";
 import {production, defaultSheet} from "./environment.js";
 import {deviceStore, registerDevice, syncService} from "./device-sync.js";
-import {play, startSpeech, finishSpeech, stopSpeech, endPromptRetries} from "./pronunciation.js";
+import {play, replaySpeech, startSpeech, finishSpeech, stopSpeech, endPromptRetries} from "./pronunciation.js";
 import {studyCard, readSheets, readSenseExamples, parseStoredSenseExamples, verifySource, headers, prepareSheets, authorize, prepareIdentity, senseSource, writeSyncStorageAtomically} from "./sheets.js";
 import {questionSource, quizInProgress, quizPlan, resumeQuiz, missedQuestion, scoreId, reviewEngine, senseReviewEngine, senseView, selectReview, filterReview, recommendReview, REVIEW} from "./review.js";
 import {selectSenses, recommendSenses} from "./sense-review.js";
@@ -104,6 +104,7 @@ const questionMeaning = document.querySelector("#question-meaning");
 const progressBar = document.querySelector("#quiz-progress-bar");
 const optionList = document.querySelector("#quiz-options");
 const nextButton = document.querySelector("#next-question");
+const replayButton = document.querySelector("#replay-question");
 const unsureButton = document.querySelector("#unsure-answer");
 const letters = ["A", "B", "C", "D"];
 
@@ -1792,6 +1793,9 @@ function showQuestion() {
   }
   questionMeaning.lang = currentRound.advanced || currentRound.reverse ? "en" : "zh-Hant";
   nextButton.hidden = true;
+  // Any other type would say the answer before it is given.
+  replayButton.hidden = !currentRound.reverse;
+  replayButton.disabled = false;
   const endReviewBtn = document.querySelector("#end-review-quiz");
   if (endReviewBtn) {
     endReviewBtn.hidden = false;
@@ -1934,6 +1938,7 @@ async function answerQuestion(currentRound, index, position) {
   round.answer = "saving";
   for (const control of controls) control.disabled = true;
   unsureButton.disabled = true;
+  replayButton.disabled = true;
   let event;
   try {
     if (round.isReview) {
@@ -2104,8 +2109,15 @@ async function answerQuestion(currentRound, index, position) {
       }
     }
   }
+  replayButton.hidden = replayButton.disabled = false;
   nextButton.hidden = false;
   nextButton.focus({ preventScroll: true });
+}
+
+// Only a question that waits for the user can be replayed.
+function replayQuestion() {
+  if (!round || !(round.answer === "wrong" || (round.answer === null && round.reverse))) return;
+  void replaySpeech(round.questions[round.index].english);
 }
 
 function advanceQuestion() {
@@ -4998,6 +5010,7 @@ document.querySelector("#leave-quiz").addEventListener("click", async () => {
 unsureButton.addEventListener("click", () => {
   if (round) answerQuestion(round, round.index, UNSURE);
 });
+replayButton.addEventListener("click", replayQuestion);
 nextButton.addEventListener("click", () => {
   if (round?.answer === "wrong") advanceQuestion();
 });
@@ -5010,6 +5023,7 @@ document.addEventListener("keydown", event => {
   if (event.metaKey || event.ctrlKey || event.altKey) return;
 
   const key = event.key.toLowerCase();
+  if (event.target === replayButton && (key === "enter" || key === " ")) return;
   if (round.answer === null && round.questions[round.index].skill !== "spelling") {
     const map = { "1": 0, "2": 1, "3": 2, "4": 3, a: 0, b: 1, c: 2, d: 3 };
     if (Object.hasOwn(map, key)) {

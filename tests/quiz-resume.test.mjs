@@ -27,7 +27,9 @@ test("a saved question continues only while the whole meaning is unchanged", () 
     assert.equal(resume(() => ({partOfSpeech: "v."})), null, skill + " part of speech");
     assert.equal(resume(() => ({english: "apples"})), null, skill + " spelling");
     // Another word now shares the meaning, so the question has two right answers.
-    assert.equal(resumeQuiz(saved, edit(bank, "w1", () => ({chineseMeanings: ["義1", "義0"]})), null), null, skill + " ambiguous");
+    // Options are drawn at random, so take a word this question really offers.
+    const other = saved.plan.questions.find(q => q.wordId === "w0").options?.find(o => !o.isCorrect)?.wordId ?? "w1";
+    assert.equal(resumeQuiz(saved, edit(bank, other, w => ({chineseMeanings: [...w.chineseMeanings, "義0"]})), null), null, skill + " ambiguous");
     assert.ok(resume(w => ({chineseMeanings: [...w.chineseMeanings, "另一個意思"]})), skill + " extra meaning");
   }
 });

@@ -574,7 +574,16 @@
         </div>
 
         <p id="answer-error" class="inline-alert is-error" role="alert" hidden></p>
-        <button id="next-question" type="button" class="btn btn-primary btn-lg btn-block" hidden>下一題</button>
+        <div class="quiz-actions">
+          <button id="replay-question" type="button" class="btn btn-tinted btn-lg" hidden>
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M11 5L6 9H2v6h4l5 4V5z"></path>
+              <path d="M15.5 8.5a5 5 0 0 1 0 7"></path>
+            </svg>
+            <span>再播一次</span>
+          </button>
+          <button id="next-question" type="button" class="btn btn-primary btn-lg" hidden>下一題</button>
+        </div>
       </section>
 
       <!-- 測驗結果 -->

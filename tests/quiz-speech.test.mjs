@@ -19,9 +19,9 @@ async function setup(t) {
     delete globalThis.speechSynthesis;
   });
   t.mock.timers.enable({apis:["Date","setTimeout","setInterval"]});
-  const {play, stopSpeech, startSpeech, finishSpeech, speechLimit} = await import("../pronunciation.js?" + encodeURIComponent(t.name));
+  const {play, replaySpeech, stopSpeech, startSpeech, finishSpeech, speechLimit} = await import("../pronunciation.js?" + encodeURIComponent(t.name));
   const tick = async ms => { t.mock.timers.tick(ms); await Promise.resolve(); };
-  return {play, stopSpeech, startSpeech, finishSpeech, speechLimit, synth, tick, listeners, status:controls["#speech-status"]};
+  return {play, replaySpeech, stopSpeech, startSpeech, finishSpeech, speechLimit, synth, tick, listeners, status:controls["#speech-status"]};
 }
 
 test("quiz advances once immediately after speech goes idle without end notification", async t => {
@@ -700,4 +700,53 @@ test("a refusal on the page itself is still not replayed", async t => {
   await item.done;
   assert.equal(spoken.length, 1);
   assert.equal(item.handle.timing.error, "not-allowed");
+});
+
+test("going to the background stops a manual replay, also while it is retried", async t => {
+  const {replaySpeech, synth, tick, listeners, status} = await setup(t);
+  let cancels = 0, spoken = 0;
+  synth.cancel = () => { cancels++; synth.speaking = false; };
+  synth.speak = function (u) { spoken++; this.player = u; };
+  const playing = replaySpeech("apple");
+  synth.speaking = true;
+  synth.player.onstart();
+  await tick(200);
+  document.hidden = true;
+  listeners.visibilitychange();
+  assert.ok(cancels > 0 && !synth.speaking);
+  await playing;
+  document.hidden = false;
+  listeners.visibilitychange();
+  // A replay still waiting for its second attempt must not start later.
+  const retrying = replaySpeech("apple");
+  synth.player.onerror({error: "interrupted"});
+  document.hidden = true;
+  listeners.visibilitychange();
+  document.hidden = false;
+  await tick(8000);
+  await retrying;
+  assert.equal(spoken, 2);
+  assert.equal(status.textContent, "");
+});
+
+test("going to the background leaves answer speech and its advance alone", async t => {
+  const {replaySpeech, startSpeech, finishSpeech, synth, tick, listeners} = await setup(t);
+  let cancels = 0, advances = 0;
+  synth.cancel = () => { cancels++; synth.speaking = false; };
+  const replay = replaySpeech("apple");
+  const handle = startSpeech("pear", false, true);
+  await replay;
+  synth.speaking = true;
+  synth.player.onstart();
+  const before = cancels;
+  const result = finishSpeech(handle, () => advances++);
+  document.hidden = true;
+  listeners.visibilitychange();
+  await tick(100);
+  assert.equal(cancels, before);
+  assert.equal(advances, 0);
+  synth.speaking = false;
+  synth.player.onend();
+  await result;
+  assert.equal(advances, 1);
 });

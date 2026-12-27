@@ -291,8 +291,14 @@ export function endPromptRetries() {
   active?.endPromptRetries();
 }
 
+let replayed; // generation of the last manual replay
 function refreshSpeech() {
-  if (document.hidden) return;
+  if (document.hidden) {
+    // Only a manual replay stops here. Speech after an answer also decides when
+    // the next question comes, so it has to finish on its own.
+    if (active && replayed === generation) stopSpeech();
+    return;
+  }
   try {
     const synth=realm.speechSynthesis;
     synth?.getVoices();
@@ -336,6 +342,13 @@ export async function finishSpeech(handle, advance) {
     }
     if (generation === handle.current) advance();
   }
+}
+
+// Call inside the tap on the replay button. It never moves on to the next question.
+export function replaySpeech(text) {
+  const handle = startSpeech(text, true, true);
+  replayed = handle.current;
+  return finishSpeech(handle, null);
 }
 
 export function play(text, advance, force=false) {
