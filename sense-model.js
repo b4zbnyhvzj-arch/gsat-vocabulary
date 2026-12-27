@@ -111,6 +111,27 @@ function approvals(src, c) {
     normalizeGloss(a.meaningZh) === normalizeGloss(c.meaningZh) && text(a.source));
 }
 
+// Only a second reader's sign-off lets an example enter a quiz.
+const quizReady = row => row[7] === "可出題" && !!row[8];
+export const quizSenseExamples = rows => rows.filter(quizReady);
+const describes = (row,wordId,english,sense) => row[1] === wordId && head(row[2]) === head(english) &&
+  row[3] === sense.pos && normalizeGloss(row[4]) === normalizeGloss(sense.meaningZh);
+
+// Examples from the 詞義例句 tab for one catalog word, keyed by sense ID. A row
+// that no longer names exactly one current sense is left out, never reassigned.
+export function senseExamplesFor(word,rows,aliases) {
+  const wordId = aliases?.get(word.wordId) ?? word.wordId;
+  const result = new Map(word.senses.map(s=>[s.senseId,[]]));
+  for (const row of rows) {
+    if (row[1] !== wordId) continue;
+    const matches = word.senses.filter(s=>describes(row,wordId,word.english,s));
+    if (matches.length !== 1) continue;
+    result.get(matches[0].senseId).push({exampleId:"sheet:"+row[0],sentence:row[5],translation:row[6],
+      reviewed:row[7] !== "待核對" && !!row[8],quizAllowed:quizReady(row)});
+  }
+  return result;
+}
+
 function examples(word,source,c,only,senseId) {
   const rows = new Map();
   const approved = new Set(approvals(source,c).flatMap(a => a.exampleIds ?? []));
@@ -123,6 +144,12 @@ function examples(word,source,c,only,senseId) {
     rows.set(exampleId,{exampleId,sentence:e.sentence,translation:text(e.translation)?e.translation:null,
       quizAllowed:e.quizAllowed!==false && Boolean(approved.has(exampleId) || linked || (only && e.quizAllowed===true)) &&
         !/[_＿\p{Script=Han}]|\(\s*\)|\[\s*\]/u.test(e.sentence) && /[.!?]["'”’)]*\s*$/.test(e.sentence)});
+  }
+  const sheetId = source.aliases?.get(word.id) ?? word.id;
+  for (const row of source.senseExamples ?? []) {
+    if (!quizReady(row) || !describes(row,sheetId,word.english,c)) continue;
+    const exampleId = "sheet:"+row[0];
+    rows.set(exampleId,{exampleId,sentence:row[5],translation:row[6],quizAllowed:true});
   }
   // Position in private content never identifies a sense or grants quiz rights.
   if (only) {
