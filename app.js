@@ -65,11 +65,6 @@ const accuracyFormat = new Intl.NumberFormat("zh-TW", { style: "percent", maximu
 const dateFormat = new Intl.DateTimeFormat("zh-TW", { year: "numeric", month: "2-digit", day: "2-digit" });
 
 const reviewContent = document.querySelector("#review-content");
-const reviewUnitsList = document.querySelector("#review-units-list");
-const reviewUnitsHint = document.querySelector("#review-units-hint");
-const reviewUnitsSelected = document.querySelector("#review-units-selected");
-const reviewUnitsAll = document.querySelector("#review-units-all");
-const reviewUnitsClear = document.querySelector("#review-units-clear");
 const reviewList = document.querySelector("#review-list");
 const reviewEmpty = document.querySelector("#review-empty");
 const reviewStart = document.querySelector("#start-review-quiz");
@@ -129,7 +124,8 @@ const wordsById = new Map();
 const unitQuizErrors = new Map();
 const writeWarnings = new Map();
 const selectedUnits = new Set();
-const selectedReviewUnits = new Set();
+const selectedReviewUnits = new Set(); // what a review may ask
+const listUnits = new Set(); // what the word list shows
 
 let activeBank = null;
 let studyCache = { mistakes: [], quizResults: [] };
@@ -271,7 +267,10 @@ function showScreen(screen) {
   ];
   clearPressed();
   if (screen !== studyScreen) closeStudy();
-  if (screen !== reviewScreen) reviewVisit++;
+  if (screen !== reviewScreen) {
+    reviewVisit++;
+    closeReviewSheets();
+  }
 
   const previous = currentScreen;
   if (previous && (previous === home || previous === reviewScreen || previous === settingsScreen) && previous !== screen) {
@@ -942,13 +941,16 @@ function showUnitDetail() {
   mistakeBadge.className = "badge badge-miss badge-action";
   applyUnitMistakeBadge(mistakeBadge, unitId, unitMistakeCount);
   mistakeBadge.addEventListener("click", () => {
+    // Both the review and the list start from this unit's mistakes.
     selectedReviewUnits.clear();
     selectedReviewUnits.add(unitId);
     control("mode").value = "smart";
-    control("history").value = "mistakes";
     for (const key of ["book", "category", "level"]) control(key).value = "";
     control("skill").value = "auto";
     control("rate").value = control("errors").value = "0";
+    control("history").value = "mistakes";
+    resetReviewFilter();
+    listUnits.add(unitId);
     renderReviewUnitsPicker();
     showReview();
   });
@@ -2625,35 +2627,120 @@ let reviewReport, openingReview = false;
 const resumeButton = control("resume");
 const resumeWrap = control("resume-wrap");
 const abandonButton = control("abandon");
-const reviewModeBar = document.querySelector("#review-mode-bar");
-const reviewModeDesc = document.querySelector("#review-mode-desc");
-const reviewDirectionWrap = document.querySelector("#review-direction-wrap");
-const reviewOptionsHint = document.querySelector("#review-options-hint");
-const reviewModeButtons = [...document.querySelectorAll(".review-mode-btn:not(.review-history-btn)")];
+const reviewModeBar = control("mode-bar");
+const reviewModeButtons = [...document.querySelectorAll(".review-mode-btn")];
 const reviewMetricButtons = [...document.querySelectorAll(".review-metric-btn")];
-const reviewHistoryBar = document.querySelector("#review-history-bar");
-const reviewHistoryButtons = [...document.querySelectorAll(".review-history-btn")];
-const REVIEW_HISTORY_INDEX = { mistakes: "0", all: "1", untested: "2" };
+const sheetStart = control("sheet-start");
+let listCategory = ""; // chosen on the statistics card, only for the word list
 
-function syncReviewUnitsUI() {
-  const total = activeBank?.units?.length ?? 0;
-  const count = selectedReviewUnits.size;
-  if (reviewUnitsHint) {
-    if (count === 0) reviewUnitsHint.textContent = "全部單元";
-    else if (count === 1) {
-      const [onlyId] = selectedReviewUnits;
-      reviewUnitsHint.textContent = unitNames.get(onlyId) ?? "已選 1 個單元";
-    } else {
-      reviewUnitsHint.textContent = `已選 ${numberFormat.format(count)} 個單元`;
-    }
-  }
-  if (reviewUnitsSelected) {
-    reviewUnitsSelected.textContent = count
+// Sheets are modal dialogs: the page behind is inert, Escape closes them, and the
+// browser gives the focus back to the button that opened them.
+function syncSheetLock() {
+  document.documentElement.classList.toggle("is-sheet-open", Boolean(reviewScreen.querySelector("dialog[open]")));
+}
+function openReviewSheet(name, opener) {
+  const sheet = control(name + "-sheet");
+  if (sheet.open || reviewScreen.hidden) return;
+  // Safari does not focus a tapped button, and this is where the focus returns to.
+  opener.focus({preventScroll: true});
+  sheet.showModal();
+  syncSheetLock();
+  const body = sheet.querySelector(".bottom-sheet-body");
+  body.scrollTop = 0;
+  sheet.querySelector("h2").focus({preventScroll: true});
+}
+function closeReviewSheets() {
+  for (const sheet of reviewScreen.querySelectorAll("dialog[open]")) sheet.close();
+  syncSheetLock();
+}
+for (const sheet of reviewScreen.querySelectorAll("dialog")) {
+  sheet.addEventListener("close", syncSheetLock);
+  sheet.addEventListener("click", event => {
+    if (event.target === sheet || event.target.closest("[data-close-sheet]")) sheet.close();
+  });
+}
+control("settings-open").addEventListener("click", event => openReviewSheet("settings", event.currentTarget));
+control("filter-open").addEventListener("click", event => openReviewSheet("filter", event.currentTarget));
+control("more-actions").addEventListener("click", event => openReviewSheet("actions", event.currentTarget));
+
+const unitScopeText = selected => selected.size === 0 ? "全部單元"
+  : selected.size === 1 ? unitNames.get([...selected][0]) ?? "已選 1 個單元"
+  : `已選 ${numberFormat.format(selected.size)} 個單元`;
+
+// The review and the word list each choose their own units with the same picker.
+function createUnitPicker(prefix, selected, onChange) {
+  const part = name => document.querySelector(`#${prefix}-${name}`);
+  const list = part("list");
+  function sync() {
+    const total = activeBank?.units?.length ?? 0, count = selected.size;
+    part("hint").textContent = unitScopeText(selected);
+    part("selected").textContent = count
       ? `已選 ${numberFormat.format(count)} / ${numberFormat.format(total)} 個單元`
       : "未勾選時包含全部單元";
+    part("all").disabled = total === 0 || count === total;
+    part("clear").disabled = count === 0;
+    for (const input of list.querySelectorAll("input")) {
+      input.checked = selected.has(input.value);
+      input.closest(".review-unit-option").classList.toggle("is-checked", input.checked);
+    }
   }
-  if (reviewUnitsAll) reviewUnitsAll.disabled = total === 0 || count === total;
-  if (reviewUnitsClear) reviewUnitsClear.disabled = count === 0;
+  function change() {
+    sync();
+    onChange();
+  }
+  function render() {
+    if (!activeBank) return;
+    const mistakeCounts = new Map();
+    for (const record of studyCache.mistakes) {
+      mistakeCounts.set(record.unitId, (mistakeCounts.get(record.unitId) ?? 0) + 1);
+    }
+    const rows = activeBank.units.map(unit => {
+      const label = document.createElement("label");
+      label.className = "review-unit-option";
+      const input = document.createElement("input");
+      input.type = "checkbox";
+      input.value = unit.id;
+      input.addEventListener("change", () => {
+        if (input.checked) selected.add(unit.id);
+        else selected.delete(unit.id);
+        change();
+      });
+      const name = document.createElement("span");
+      name.className = "review-unit-name";
+      name.textContent = unit.name;
+      label.append(input, name);
+      const missCount = mistakeCounts.get(unit.id) ?? 0;
+      if (missCount > 0) {
+        const badge = document.createElement("span");
+        badge.className = "review-unit-count";
+        badge.textContent = `${numberFormat.format(missCount)} 錯題`;
+        label.append(badge);
+      }
+      return [unit.id, label];
+    });
+    if (!rows.length) {
+      const empty = document.createElement("p");
+      empty.className = "empty-inline-row";
+      empty.textContent = "目前尚無單元。";
+      list.replaceChildren(empty);
+    } else patchRows(list, rows);
+    sync();
+  }
+  part("all").addEventListener("click", () => {
+    for (const unit of activeBank?.units ?? []) selected.add(unit.id);
+    change();
+  });
+  part("clear").addEventListener("click", () => {
+    selected.clear();
+    change();
+  });
+  return render;
+}
+const renderScopePicker = createUnitPicker("review-units", selectedReviewUnits, () => updateReviewStart());
+const renderListPicker = createUnitPicker("review-filter-units", listUnits, () => updateReviewWords());
+function renderReviewUnitsPicker() {
+  renderScopePicker();
+  renderListPicker();
 }
 
 // Reuse every row whose content is unchanged, so its focus, open details and place
@@ -2706,127 +2793,53 @@ function keepReviewPlace(update) {
     .focus({preventScroll: true});
 }
 
-function renderReviewUnitsPicker() {
-  if (!reviewUnitsList || !activeBank) return;
-  const mistakeCounts = new Map();
-  for (const record of studyCache.mistakes) {
-    mistakeCounts.set(record.unitId, (mistakeCounts.get(record.unitId) ?? 0) + 1);
-  }
-  const rows = activeBank.units.map(unit => {
-    const label = document.createElement("label");
-    label.className = "review-unit-option";
-
-    const input = document.createElement("input");
-    input.type = "checkbox";
-    input.value = unit.id;
-    input.addEventListener("change", () => {
-      if (input.checked) selectedReviewUnits.add(unit.id);
-      else selectedReviewUnits.delete(unit.id);
-      label.classList.toggle("is-checked", input.checked);
-      syncReviewUnitsUI();
-      if (reviewLoaded && reviewReport) updateReviewPractice();
-      else renderReview();
-    });
-
-    const name = document.createElement("span");
-    name.className = "review-unit-name";
-    name.textContent = unit.name;
-
-    label.append(input, name);
-    const missCount = mistakeCounts.get(unit.id) ?? 0;
-    if (missCount > 0) {
-      const badge = document.createElement("span");
-      badge.className = "review-unit-count";
-      badge.textContent = `${numberFormat.format(missCount)} 錯題`;
-      label.append(badge);
-    }
-    return [unit.id, label];
-  });
-  if (!rows.length) {
-    const empty = document.createElement("p");
-    empty.className = "empty-inline-row";
-    empty.textContent = "目前尚無單元。";
-    reviewUnitsList.replaceChildren(empty);
-  } else {
-    patchRows(reviewUnitsList, rows);
-    for (const input of reviewUnitsList.querySelectorAll("input")) {
-      input.checked = selectedReviewUnits.has(input.value);
-      input.closest(".review-unit-option").classList.toggle("is-checked", input.checked);
-    }
-  }
-  syncReviewUnitsUI();
-}
-
-function setAllReviewUnits(checked) {
-  selectedReviewUnits.clear();
-  if (checked && activeBank) {
-    for (const unit of activeBank.units) selectedReviewUnits.add(unit.id);
-  }
-  if (reviewUnitsList) {
-    for (const input of reviewUnitsList.querySelectorAll('input[type="checkbox"]')) {
-      input.checked = checked;
-      input.closest(".review-unit-option")?.classList.toggle("is-checked", checked);
-    }
-  }
-  syncReviewUnitsUI();
-  if (reviewLoaded && reviewReport) updateReviewPractice();
-  else renderReview();
-}
-
-reviewUnitsAll?.addEventListener("click", () => setAllReviewUnits(true));
-reviewUnitsClear?.addEventListener("click", () => setAllReviewUnits(false));
-
+const reviewDirection = () => reverseMode ? "英選中" : "中選英";
+// Settings that do nothing in the current mode are not shown.
 function syncReviewModeUI() {
   const mode = control("mode").value;
   const meta = REVIEW_MODES[mode] ?? REVIEW_MODES.smart;
-  if (reviewModeBar) reviewModeBar.dataset.active = meta.index;
   for (const btn of reviewModeButtons) {
     const active = btn.dataset.mode === mode;
     btn.setAttribute("aria-checked", String(active));
     btn.tabIndex = active ? 0 : -1;
   }
-  if (reviewModeDesc) reviewModeDesc.textContent = meta.desc;
-  reviewStart.textContent = meta.cta;
+  const study = mode === "study", skill = control("skill").value;
+  control("skill-row").hidden = study;
+  control("direction-wrap").hidden = study || skill === "spelling";
+  // Picks by meaning have no recent error rate. The word list can still filter by it.
+  const rateRow = control("rate").closest(".field-row");
+  rateRow.hidden = Boolean(reviewReport?.senseReport?.enabled);
+  sheetStart.textContent = meta.cta;
 
-  const activeCategory = control("category").value;
-  for (const btn of reviewMetricButtons) {
-    const active = btn.dataset.category === activeCategory;
-    btn.classList.toggle("is-active", active);
-    btn.setAttribute("aria-pressed", String(active));
-  }
+  const conditions = [control("book").value, control("level").value, control("category").value,
+    !rateRow.hidden && Number(control("rate").value) > 0, control("errors").valueAsNumber > 0].filter(Boolean).length;
+  control("options-hint").textContent = conditions ? `${conditions} 項` : "不限";
+  const limit = control("limit").valueAsNumber;
+  control("settings-hint").textContent = [
+    study ? "" : skill === "auto" ? "自動弱項" : skill === "spelling" ? "拼寫" : reviewDirection(),
+    unitScopeText(selectedReviewUnits),
+    Number.isInteger(limit) && limit > 0 ? `${limit} 題` : "",
+    conditions ? `${conditions} 項條件` : "",
+  ].filter(Boolean).join(" · ");
+}
 
-  const activeHistory = control("history").value;
-  if (reviewHistoryBar) reviewHistoryBar.dataset.active = REVIEW_HISTORY_INDEX[activeHistory] ?? "0";
-  for (const btn of reviewHistoryButtons) {
-    const active = btn.dataset.history === activeHistory;
-    btn.setAttribute("aria-checked", String(active));
-    btn.tabIndex = active ? 0 : -1;
-  }
-
-  const skillVal = control("skill").value;
-  if (reviewDirectionWrap) {
-    reviewDirectionWrap.hidden = mode === "study" || skillVal === "spelling";
-  }
-
-  if (reviewOptionsHint) {
-    const parts = [];
-    if (mode !== "study") {
-      if (skillVal === "auto") parts.push("自動弱項");
-      else if (skillVal === "spelling") parts.push("拼寫");
-      else parts.push(reverseMode ? "英選中" : "中選英");
-    }
-    let filterCount = 0;
-    if (control("book").value) filterCount++;
-    if (control("level").value !== "") filterCount++;
-    if (activeCategory) filterCount++;
-    if (activeHistory) filterCount++;
-    if (Number(control("rate").value) > 0) filterCount++;
-    if (control("errors").valueAsNumber > 0) filterCount++;
-    if (filterCount > 0) parts.push(`${filterCount} 項篩選`);
-    const limitVal = control("limit").valueAsNumber;
-    if (Number.isInteger(limitVal) && limitVal > 0) parts.push(`${limitVal} 題`);
-    reviewOptionsHint.textContent = parts.join(" · ");
-  }
+// The card offers exactly one thing to do: go on with an unfinished review, or start.
+function syncReviewAction() {
+  const saved = reviewReport?.active, incompatible = Boolean(reviewReport?.incompatible);
+  const mode = saved ? saved.mode : control("mode").value;
+  control("action-title").textContent = incompatible ? "未結束的舊版複習"
+    : REVIEW_MODES[mode]?.label ?? REVIEW_MODES.smart.label;
+  const meta = control("resume-meta");
+  meta.hidden = !saved && !incompatible;
+  meta.textContent = saved ? `第 ${saved.index + 1} / ${saved.questions.length} 題` : "已作答的紀錄會保留";
+  resumeButton.hidden = !saved;
+  resumeWrap.hidden = !saved && !incompatible;
+  reviewQuizCount.hidden = !resumeWrap.hidden;
+  reviewStart.hidden = !resumeWrap.hidden;
+  // Flash cards never touch the unfinished review, so they stay available.
+  const blocked = Boolean(saved) && control("mode").value !== "study";
+  sheetStart.disabled = blocked || openingReview || !reviewReport?.canStart;
+  control("sheet-count").textContent = blocked ? "有未完成的複習，請先繼續或提前結束。" : reviewQuizCount.textContent;
 }
 
 for (const btn of reviewModeButtons) {
@@ -2834,57 +2847,57 @@ for (const btn of reviewModeButtons) {
     const nextMode = btn.dataset.mode;
     if (control("mode").value === nextMode) return;
     control("mode").value = nextMode;
+    if (nextMode === "custom") control("options").open = true;
     control("mode").dispatchEvent(new Event("change", { bubbles: true }));
   });
 }
-if (reviewModeBar) {
-  reviewModeBar.addEventListener("keydown", event => {
-    if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
-    const idx = reviewModeButtons.indexOf(document.activeElement);
-    if (idx < 0) return;
-    event.preventDefault();
-    const next = reviewModeButtons[(idx + (event.key === "ArrowRight" ? 1 : -1) + reviewModeButtons.length) % reviewModeButtons.length];
-    next.focus();
-    next.click();
-  });
-}
+reviewModeBar.addEventListener("keydown", event => {
+  const step = {ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1}[event.key];
+  const idx = reviewModeButtons.indexOf(document.activeElement);
+  if (!step || idx < 0) return;
+  event.preventDefault();
+  const next = reviewModeButtons[(idx + step + reviewModeButtons.length) % reviewModeButtons.length];
+  next.focus();
+  next.click();
+});
 
 for (const btn of reviewMetricButtons) {
   btn.addEventListener("click", () => {
-    const target = btn.dataset.category;
-    const select = control("category");
-    select.value = select.value === target ? "" : target;
-    select.dispatchEvent(new Event("change", { bubbles: true }));
+    listCategory = listCategory === btn.dataset.category ? "" : btn.dataset.category;
+    updateReviewWords();
   });
 }
+control("history").addEventListener("change", () => updateReviewWords());
+for (const type of ["change", "input"]) control("filter-sheet").addEventListener(type, () => updateReviewWords());
+function resetReviewFilter() {
+  listCategory = "";
+  listUnits.clear();
+  for (const key of ["book", "level"]) control("filter-" + key).value = "";
+  control("filter-rate").value = control("filter-errors").value = "0";
+}
+control("filter-reset").addEventListener("click", () => {
+  resetReviewFilter();
+  renderListPicker();
+  updateReviewWords();
+});
 
-for (const btn of reviewHistoryButtons) {
-  btn.addEventListener("click", () => {
-    const nextHistory = btn.dataset.history;
-    const select = control("history");
-    if (select.value === nextHistory) return;
-    select.value = nextHistory;
-    select.dispatchEvent(new Event("change", { bubbles: true }));
-  });
-}
-if (reviewHistoryBar) {
-  reviewHistoryBar.addEventListener("keydown", event => {
-    if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
-    const idx = reviewHistoryButtons.indexOf(document.activeElement);
-    if (idx < 0) return;
-    event.preventDefault();
-    const next = reviewHistoryButtons[(idx + (event.key === "ArrowRight" ? 1 : -1) + reviewHistoryButtons.length) % reviewHistoryButtons.length];
-    next.focus();
-    next.click();
-  });
+// The word list. Nothing here reaches the review, and no review setting reaches this.
+function listOptions() {
+  const view = control("history").value;
+  const errors = control("filter-errors").valueAsNumber, level = control("filter-level").value;
+  return {view, category: listCategory, unitIds: listUnits.size ? [...listUnits] : undefined,
+    textbook: control("filter-book").value,
+    ...(view === "mistakes" ? {level: level === "" ? null : Number(level),
+      minErrors: Number.isInteger(errors) && errors > 0 ? errors : 0,
+      minErrorRate: Number(control("filter-rate").value)} : {})};
 }
 
 function reviewOptions() {
-  const fallback = reverseMode ? "en-zh" : "zh-en";
-  return {mode: control("mode").value,
+  const fallback = reverseMode ? "en-zh" : "zh-en", mode = control("mode").value, skill = control("skill").value;
+  return {mode,
     unitIds: selectedReviewUnits.size ? [...selectedReviewUnits] : undefined,
     textbook: control("book").value,
-    skill: control("skill").value === "direction" ? fallback : control("skill").value, fallback,
+    skill: mode === "study" ? "auto" : skill === "direction" ? fallback : skill, fallback,
     level: control("level").value === "" ? null : Number(control("level").value),
     category: control("category").value, limit: control("limit").valueAsNumber,
     minErrors: control("errors").valueAsNumber, minErrorRate: Number(control("rate").value)};
@@ -2902,71 +2915,79 @@ function reviewFailure(error) {
   reviewQuizError.hidden = false;
   reviewQuizError.textContent = error.message;
 }
-function updateReviewPractice() {
+// What the next review will ask.
+function updateReviewStart() {
   syncReviewModeUI();
-  if (control("mode").value === "custom") control("options").open = true;
   if (!reviewReport) return;
   reviewQuizError.hidden = true;
   try {
-    const options = reviewOptions();
     const senseRep = reviewReport.senseReport;
     if (senseRep?.readError) {
       reviewReport.canStart = false;
-      reviewStart.disabled = true;
       reviewQuizCount.textContent = "";
-      renderReviewList([]);
-      control("metrics").hidden = control("confusions-section").hidden = reviewQuizNote.hidden = true;
-      control("tracked-count").textContent = control("progress").textContent = "";
-      const legacySection = document.querySelector("#review-legacy-section");
-      if (legacySection) legacySection.hidden = true;
-      reviewFailure(new Error("暫時無法讀取詞義學習紀錄，請重新整理或稍後再試：" + (senseRep.readError.message ?? senseRep.readError)));
-      return;
+      reviewQuizNote.hidden = true;
+      control("legacy-section").hidden = true;
+      throw Error("暫時無法讀取詞義學習紀錄，請重新整理或稍後再試：" + (senseRep.readError.message ?? senseRep.readError));
     }
-    const useSense = Boolean(senseRep?.enabled);
-    const sensePicks = useSense ? selectSenses(senseRep, senseReviewOptions(options)) : [];
-    const legacyPicks = useSense ? [] : selectReview(reviewReport, options);
-    const picks = useSense ? sensePicks : legacyPicks;
-    const view = control("history").value;
-    const listOptions = view === "mistakes" ? {...options, view} :
-      {view, category: options.category, unitIds: options.unitIds, textbook: options.textbook};
-    const filtered = filterReview(reviewReport, listOptions);
-    const displayItems = useSense && view === "mistakes"
-      ? filtered.items.filter(item => reviewReport.senseCards?.has(item.wordId))
-      : filtered.items;
-    const metricStats = options.category
-      ? filterReview(reviewReport, {...listOptions, category: ""}).stats
-      : filtered.stats;
-    renderReviewMetrics(metricStats);
-    renderReviewList(displayItems, JSON.stringify(listOptions));
-    renderReviewConfusions(new Set(displayItems.map(item => item.wordId)));
-    const legacySection = document.querySelector("#review-legacy-section");
-    const legacyDesc = document.querySelector("#review-legacy-desc");
-    const legacyBuckets = (reviewReport.senseLegacy ?? []).filter(b => b.missCount > 0 && wordsById.has(b.wordId));
-    if (legacySection) {
-      legacySection.hidden = !useSense || !legacyBuckets.length;
-      if (legacyDesc && legacyBuckets.length) {
-        legacyDesc.textContent = "這些紀錄無法判斷是哪個意思，仍可在這裡練習。";
-      }
-    }
-    reviewReport.canStart = !!picks.length && !reviewReport.incompatible;
-    reviewStart.disabled = openingReview || !reviewReport.canStart;
-    if (reviewReport.incompatible) reviewFailure(Error("請先結束舊版混合複習，已作答紀錄會保留。"));
-    reviewQuizCount.textContent = picks.length
-      ? (useSense
-        ? `本輪只練習 ${numberFormat.format(sensePicks.length)} 個曾答錯的詞義`
-        : `本輪只練習 ${numberFormat.format(picks.length)} 個曾答錯的單字`)
-      : "目前沒有符合條件且可出題的錯題。";
+    const useSense = Boolean(senseRep?.enabled), options = reviewOptions();
+    const legacy = (reviewReport.senseLegacy ?? []).filter(b => b.missCount > 0 && wordsById.has(b.wordId));
+    control("legacy-section").hidden = !useSense || !legacy.length;
+    control("legacy-count").textContent = `${numberFormat.format(new Set(legacy.map(b => b.wordId)).size)} 字`;
+    control("legacy-desc").textContent = "這些紀錄無法判斷是哪個意思，仍可在這裡練習。";
     reviewQuizNote.hidden = !reviewReport.missing.length;
     reviewQuizNote.textContent = `${reviewReport.missing.length} 個單字已不在題庫，保留紀錄並略過。`;
+    reviewReport.canStart = false;
+    reviewQuizCount.textContent = "";
+    const picks = useSense ? selectSenses(senseRep, senseReviewOptions(options)) : selectReview(reviewReport, options);
+    reviewReport.canStart = !!picks.length && !reviewReport.incompatible;
+    reviewQuizCount.textContent = picks.length
+      ? `${numberFormat.format(picks.length)} 個曾答錯的${useSense ? "詞義" : "單字"}`
+      : "目前沒有符合條件且可出題的錯題";
+    if (reviewReport.incompatible) reviewFailure(Error("請從「⋯」提前結束舊版混合複習，已作答紀錄會保留。"));
   } catch (error) {
-    reviewStart.disabled = true;
+    reviewReport.canStart = false;
     reviewFailure(error);
   }
+  reviewStart.disabled = openingReview || !reviewReport.canStart;
+  syncReviewAction();
+  // The page behind an open sheet cannot be read, so say it there too.
+  if (!reviewQuizError.hidden && !reviewReport.active) control("sheet-count").textContent = reviewQuizError.textContent;
 }
-for (const name of ["mode", "options"]) control(name).addEventListener("change", updateReviewPractice);
-control("options").addEventListener("input", updateReviewPractice);
+
+// Which words the list shows.
+function updateReviewWords() {
+  const options = listOptions(), mistakes = options.view === "mistakes";
+  for (const btn of reviewMetricButtons) btn.setAttribute("aria-pressed", String(btn.dataset.category === listCategory));
+  for (const row of control("filter-sheet").querySelectorAll("[data-mistakes-only]")) row.hidden = !mistakes;
+  const filters = [listUnits.size, options.textbook, options.level != null, options.minErrorRate, options.minErrors].filter(Boolean).length;
+  const filterButton = control("filter-open");
+  filterButton.textContent = filters ? `篩選 · ${filters}` : "篩選";
+  filterButton.classList.toggle("is-active", filters > 0);
+  if (!reviewReport) return;
+  if (reviewReport.senseReport?.readError) {
+    renderReviewList([]);
+    control("metrics").hidden = control("confusions-section").hidden = true;
+    control("tracked-count").textContent = control("progress").textContent = control("filter-count").textContent = "";
+    return;
+  }
+  const filtered = filterReview(reviewReport, options);
+  const items = reviewReport.senseReport?.enabled && mistakes
+    ? filtered.items.filter(item => reviewReport.senseCards?.has(item.wordId)) : filtered.items;
+  renderReviewMetrics(listCategory ? filterReview(reviewReport, {...options, category: ""}).stats : filtered.stats);
+  renderReviewList(items, JSON.stringify(options));
+  control("filter-count").textContent = `符合條件的單字：${numberFormat.format(items.length)} 個`;
+  // Follows the units and textbook only, so switching ranges does not move the page.
+  renderReviewConfusions(new Set(filterReview(reviewReport,
+    {view: "all", unitIds: options.unitIds, textbook: options.textbook}).items.map(item => item.wordId)));
+}
+
+function updateReviewPractice() {
+  updateReviewStart();
+  updateReviewWords();
+}
+for (const type of ["change", "input"]) control("settings-sheet").addEventListener(type, () => updateReviewStart());
 for (const radio of document.querySelectorAll('[name="review-direction"]')) {
-  radio.addEventListener("click", () => { control("skill").value = "direction"; updateReviewPractice(); });
+  radio.addEventListener("click", () => { control("skill").value = "direction"; updateReviewStart(); });
 }
 syncReviewModeUI();
 
@@ -2998,7 +3019,7 @@ function renderReviewMetrics(stats) {
   for (const key of ["strengthen", "consolidating", "mastered"])
     control(key + "-count").textContent = numberFormat.format(stats[key]);
   renderMasteryBar(document.querySelector("#review-mastery-bar"), stats);
-  control("metrics").hidden = stats.empty && !control("category").value;
+  control("metrics").hidden = false;
 }
 
 function renderReviewConfusions(scope) {
@@ -3052,6 +3073,7 @@ function renderReviewConfusions(scope) {
   });
 
   patchRows(list, rows);
+  control("confusions-count").textContent = `${rows.length} 組`;
   section.hidden = false;
 }
 
@@ -3089,20 +3111,13 @@ function showReviewBundle(bundle) {
     topPair,
     sessionId: saved?.id ?? null,
     incompatible: saved?.status === "incompatible",
+    active: saved?.status === "active" ? saved : null,
     senseReport,
     senseCards: new Map((senseReport?.cards ?? []).map(c => [c.wordId, c])),
     senseCatalogByWord: senseReport?.catalogByWord ?? senseCatalogCache.catalogByWord,
     senseStates: senseReport?.states ?? senseCatalogCache.states,
     senseLegacy: senseReport?.legacy ?? [],
   };
-  const active = saved?.status === "active";
-  if (active) {
-    const modeName = REVIEW_MODES[saved.mode]?.label ?? "錯題智慧複習";
-    const meta = document.querySelector("#review-resume-meta");
-    if (meta) meta.textContent = `${modeName} · 第 ${saved.index + 1} / ${saved.questions.length} 題`;
-  }
-  resumeButton.hidden = !active;
-  if (resumeWrap) resumeWrap.hidden = !active && !reviewReport.incompatible;
   reviewLoaded = true;
   reviewContent.hidden = false;
   updateReviewPractice();
@@ -3110,16 +3125,15 @@ function showReviewBundle(bundle) {
 
 // Leave nothing of the old data to read or tap.
 function clearReview() {
+  closeReviewSheets(); // whatever went wrong is told on the page behind
   reviewReport = reviewBundle = reviewVerified = null;
   reviewList.replaceChildren();
   control("metrics").hidden = control("more").hidden = reviewEmpty.hidden = true;
-  control("confusions-section").hidden = reviewQuizError.hidden = reviewQuizNote.hidden = true;
-  const legacySection = document.querySelector("#review-legacy-section");
-  if (legacySection) legacySection.hidden = true;
+  control("confusions-section").hidden = control("legacy-section").hidden = true;
+  reviewQuizError.hidden = reviewQuizNote.hidden = true;
   control("tracked-count").textContent = control("progress").textContent = reviewQuizCount.textContent = "";
-  resumeButton.hidden = true;
-  if (resumeWrap) resumeWrap.hidden = true;
   reviewStart.disabled = true;
+  syncReviewAction();
 }
 
 // Always reads everything again. What is already on screen stays until the new
@@ -3199,7 +3213,7 @@ const sameToken = (a, b) => Boolean(a && b) && a.length === b.length && a.every(
 
 // Every button that acts on review data waits here until the screen is known to
 // match the stored data, including changes made by another tab since it was drawn.
-const REVIEW_ACTIONS = "#start-review-quiz, #review-resume, #review-abandon, #review-legacy-start, " +
+const REVIEW_ACTIONS = "#start-review-quiz, #review-sheet-start, #review-resume, #review-abandon, #review-legacy-start, " +
   ".review-sense-confirm, .review-sense-btn, .review-contrast-btn, .review-mark-btn";
 let reviewClick = 0, reviewClickChecked = false;
 reviewScreen.addEventListener("click", event => {
@@ -3217,9 +3231,13 @@ async function clickWithFreshReview(button) {
   if (click !== reviewClick || visit !== reviewVisit) return;
   if (verified !== reviewVerified || !sameToken(token, verified)) await renderReview();
   if (click !== reviewClick || visit !== reviewVisit || round || openingReview || !reviewReport) return;
+  // The sheet it was tapped in has been closed since.
+  const sheet = button.closest("dialog");
+  if (sheet && !sheet.open) return;
   // A replaced row or another session is not what was tapped.
   const sameSession = button !== resumeButton && button !== abandonButton || reviewReport.sessionId === sessionId;
   if (!reviewVerified || !button.isConnected || button.disabled || !button.getClientRects().length || !sameSession) {
+    closeReviewSheets(); // the message is on the page behind
     if (reviewQuizError.hidden) reviewFailure(Error("學習資料剛才有更新，請確認後再操作一次。"));
     return;
   }
@@ -3277,7 +3295,7 @@ async function startReviewQuiz(resume = false) {
   if (round || openingReview) return;
   openingReview = true;
   reviewStart.disabled = resumeButton.disabled = true;
-  if (abandonButton) abandonButton.disabled = true;
+  sheetStart.disabled = abandonButton.disabled = true;
   if (homeReviewAction) homeReviewAction.disabled = true;
   if (homeReviewAbandon) homeReviewAbandon.disabled = true;
   try {
@@ -3308,8 +3326,9 @@ async function startReviewQuiz(resume = false) {
   } finally {
     openingReview = false;
     resumeButton.disabled = false;
-    if (abandonButton) abandonButton.disabled = false;
+    abandonButton.disabled = false;
     reviewStart.disabled = !reviewReport?.canStart;
+    syncReviewAction();
     if (homeReviewAction) homeReviewAction.disabled = false;
     if (homeReviewAbandon) homeReviewAbandon.disabled = false;
   }
@@ -3320,7 +3339,7 @@ async function abandonReviewSession({ sessionId = null, returnTo = null } = {}) 
   if (openingReview) return;
   openingReview = true;
   reviewStart.disabled = resumeButton.disabled = true;
-  if (abandonButton) abandonButton.disabled = true;
+  sheetStart.disabled = abandonButton.disabled = true;
   if (homeReviewAction) homeReviewAction.disabled = true;
   if (homeReviewAbandon) homeReviewAbandon.disabled = true;
   const endReviewBtn = document.querySelector("#end-review-quiz");
@@ -3354,14 +3373,22 @@ async function abandonReviewSession({ sessionId = null, returnTo = null } = {}) 
   } finally {
     openingReview = false;
     resumeButton.disabled = false;
-    if (abandonButton) abandonButton.disabled = false;
+    abandonButton.disabled = false;
     reviewStart.disabled = !reviewReport?.canStart;
+    syncReviewAction();
     if (homeReviewAction) homeReviewAction.disabled = false;
     if (homeReviewAbandon) homeReviewAbandon.disabled = false;
     if (endReviewBtn) endReviewBtn.disabled = false;
   }
 }
-abandonButton?.addEventListener("click", () => void abandonReviewSession());
+abandonButton.addEventListener("click", async () => {
+  closeReviewSheets();
+  await abandonReviewSession();
+  // The menu button that had the focus is gone together with the unfinished review.
+  if (!reviewScreen.hidden && (document.activeElement === document.body || !document.activeElement?.getClientRects().length)) {
+    document.querySelector("#review-title").focus({preventScroll: true});
+  }
+});
 homeReviewAbandon?.addEventListener("click", () => void abandonReviewSession());
 document.querySelector("#end-review-quiz")?.addEventListener("click", () => {
   if (!round || openingReview) return;
@@ -3707,16 +3734,17 @@ function applyBank(bank) {
   activeBank = bank;
   unitNames.clear();
   wordsById.clear();
-  const book = control("book");
-  const chosenBook = book.value;
   const books = new Set(bank.units.map(u => u.textbook).filter(Boolean));
-  book.replaceChildren(book.options[0], ...[...books].map(name => new Option(name, name)));
-  if (books.has(chosenBook)) book.value = chosenBook;
+  for (const book of [control("book"), control("filter-book")]) {
+    const chosen = book.value;
+    book.replaceChildren(book.options[0], ...[...books].map(name => new Option(name, name)));
+    if (books.has(chosen)) book.value = chosen;
+  }
   for (const unit of bank.units) {
     unitNames.set(unit.id, unit.name);
   }
-  for (const id of [...selectedReviewUnits]) {
-    if (!unitNames.has(id)) selectedReviewUnits.delete(id);
+  for (const chosen of [selectedReviewUnits, listUnits]) {
+    for (const id of [...chosen]) if (!unitNames.has(id)) chosen.delete(id);
   }
   for (const word of bank.words) wordsById.set(word.id, word);
   invalidateReviewReminder();
@@ -4981,6 +5009,10 @@ reviewTab.addEventListener("click", () => { if (currentScreen !== reviewScreen) 
 settingsTab.addEventListener("click", () => { if (currentScreen !== settingsScreen) showSettings(); });
 
 reviewStart.addEventListener("click", () => startReviewQuiz());
+sheetStart.addEventListener("click", () => {
+  closeReviewSheets();
+  void startReviewQuiz();
+});
 
 startQuizButton.addEventListener("click", () => startQuiz());
 document.querySelector("#retry-quiz").addEventListener("click", () => {

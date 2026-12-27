@@ -28,6 +28,7 @@ async function exercise() {
   const click=q=>$(q).click();
   const asked=[];
   let allowRestart=true;
+  const endFromMenu=()=>{ click("#review-more-actions"); click("#review-abandon"); };
   const change=(q,value)=>{ $(q).value=value; $(q).dispatchEvent(new Event("change",{bubbles:true})); };
   const load=async ()=>{
     await new Promise(resolve=>{frame.onload=resolve;frame.src="/";});
@@ -138,19 +139,26 @@ async function exercise() {
   click("#review-tab");
   await wait(()=>!$("#start-review-quiz").disabled,"review");
   check($("#review-list").children.length===mistakes().length,"default mistakes");
-  click('[data-history="all"]');
+  change("#review-history","all");
   check($("#review-list").children.length===5 && $("#review-tracked-count").textContent==="5","whole list");
   check(!/到期|逾期|複習期限/.test(frame.contentDocument.body.textContent),"deadline labels");
+  // The list and the review are filtered separately.
   change("#review-category","mastered");
-  check($("#start-review-quiz").disabled && !$("#review-list").children.length,"empty category");
+  check($("#start-review-quiz").disabled && $("#review-list").children.length===5,"review category leaves the list alone");
+  change("#review-category","");
+  const metric=key=>$('.review-metric-btn[data-category="'+key+'"]');
+  metric("mastered").click();
+  check(!$("#start-review-quiz").disabled && !$("#review-list").children.length && metric("mastered").getAttribute("aria-pressed")==="true","empty category");
   check($("#review-strengthen-count").textContent==="3","category filter preserves sibling counts");
-  change("#review-category","strengthen");
+  metric("strengthen").click();
+  check(metric("mastered").getAttribute("aria-pressed")==="false" && $("#review-list").children.length===3,"one category at a time");
   change("#review-history","untested");
+  metric("strengthen").click();
+  check(metric("strengthen").getAttribute("aria-pressed")==="false","second tap clears the category");
   const report=await engine.query(bank);
   check($("#review-list").children.length===report.stats.untested,"cross-tab invalidation");
   check(!$("#review-list").textContent.includes("0%") && !$("#review-list").textContent.includes("錯 "),
     "untested became mistakes");
-  change("#review-category","");
   change("#review-history","mistakes");
   check($("#review-list").children.length===mistakes().length,"mistakes only");
   change("#review-history","all");
@@ -194,7 +202,7 @@ async function exercise() {
   await wait(()=>!$("#quiz-screen").hidden,"third review for banner abandon");
   click("#leave-quiz");
   await wait(()=>!$("#review-resume-wrap").hidden && !$("#review-abandon").hidden,"paused for banner abandon");
-  click("#review-abandon");
+  endFromMenu();
   await wait(()=>$("#review-resume-wrap").hidden,"abandoned from banner");
   check(await curSession()===null,"session cleared after abandon");
   // B2: single-sense v2 review reload -> resume -> abandon
@@ -209,8 +217,8 @@ async function exercise() {
   click("#review-resume");
   await wait(()=>!$("#quiz-screen").hidden,"v2 resumed after reload");
   click("#leave-quiz");
-  await wait(()=>!$("#review-resume-wrap").hidden && !$("#review-abandon").hidden,"v2 paused for abandon");
-  click("#review-abandon");
+  await wait(()=>!$("#review-screen").hidden && !$("#review-resume-wrap").hidden && !$("#review-abandon").hidden,"v2 paused for abandon");
+  endFromMenu();
   await wait(()=>$("#review-resume-wrap").hidden,"v2 abandoned");
   check(await sense.activeSession()===null,"v2 session cleared after abandon");
   const n=(await historyRows()).length;
@@ -268,7 +276,7 @@ async function exercise() {
   let stale=false;
   try { await engine.resume(); } catch { stale=true; }
   check(stale,"stale tab permitted");
-  await wait(async()=> (await caches.keys()).some(k=>k.includes("v0.19.13")),"sw install");
+  await wait(async()=> (await caches.keys()).some(k=>k.includes("v0.19.14")),"sw install");
   for(const path of ["review","review-session","mastery","confusion","learning-record","review-scheduler","sense-model","sense-migration","sense-mastery-config","sense-mastery","adaptive-config","adaptive-quiz","sense-review"])
     await wait(async()=>!!await caches.match("/"+path+".js"),"offline "+path);
   await navigator.serviceWorker.ready;
@@ -290,6 +298,7 @@ async function exercise() {
   await wait(()=>!$("#review-legacy-section").hidden,"B1 legacy-only mistake shown in dedicated legacy section");
   check($("#start-review-quiz").disabled,"B1 sense review stays empty instead of silently falling back to legacy");
   // Start legacy practice scoped strictly to legacy wordIds (w0) and record a real sense mistake for offline daily
+  $("#review-legacy-section").open=true;
   click("#review-legacy-start");
   await wait(()=>!$("#quiz-screen").hidden,"legacy scoped practice started");
   const legacySes=await curSession(other,senseOther);
@@ -833,10 +842,10 @@ async function exercise() {
       check($("#review-tab").classList.contains("tab-active") && $("#review-tab").getAttribute("aria-current") === "page", "review tab active after swipe");
       check(frame.contentDocument.activeElement === $("#review-title") && frame.contentWindow.getComputedStyle($("#review-title")).outlineStyle === "none", "review heading keeps a11y focus without visible outline");
       await wait(() => $("#review-tracked-count").textContent !== "…" && !$("#review-quiz-count").textContent.includes("正在整理"), "review ready on first swipe");
-      // Swipe starting on segmented control inside review does not switch
-      const seg = $("#review-history-bar");
+      // Swipe starting on the range menu inside review does not switch
+      const seg = $("#review-history");
       touchSwipe(seg, rightStart, 200, leftEnd, 200);
-      check(!$("#review-screen").hidden, "swipe on segmented control does not switch tabs");
+      check(!$("#review-screen").hidden, "swipe on the range menu does not switch tabs");
       // Swipe left: review -> settings
       touchSwipe($("#review-screen"), rightStart, 200, leftEnd, 200);
       await wait(() => !$("#settings-screen").hidden, "swipe left switches review to settings");
@@ -1253,7 +1262,7 @@ async function exercise() {
       click("#review-tab");
       await wait(() => !$("#review-screen").hidden && sumWrong() >= wrongBefore + 1, "review wrong count updates after unsure and home reminder refresh");
       // Switch to all words, then enter via #detail-mistake-badge -> must immediately filter to mistakes (not keep all 5)
-      click('.review-history-btn[data-history="all"]');
+      change("#review-history", "all");
       await wait(() => $("#review-list").children.length === 5, "review shows all 5 words");
       click("#units-tab");
       await wait(() => !$("#home").hidden, "home before mistake badge");
@@ -1444,6 +1453,7 @@ async function exerciseReviewRefresh() {
   const rowOf=i=>rows().find(r=>r.querySelector("h3").textContent===bank.words[i].english);
   const idle=label=>wait(()=>!$("#review-screen").hidden && !$("#review-screen").hasAttribute("aria-busy"),label);
   const enter=async label=>{ $("#review-tab").click(); await idle(label); };
+  const endFromMenu=()=>{ $("#review-more-actions").click(); $("#review-abandon").click(); };
   const away=()=>{ $("#settings-tab").click(); check(!$("#settings-screen").hidden,"left review"); };
   const focusId=()=>[frame.contentDocument.activeElement.closest("li.review-card")?.querySelector("h3").textContent,
     frame.contentDocument.activeElement.className].join("|");
@@ -1555,6 +1565,7 @@ async function exerciseReviewRefresh() {
     start:()=>$("#start-review-quiz"),
   };
   await enter("before quick returns");
+  $("#review-confusions-section").open=true;
   for(const [trip,go] of Object.entries(trips)) for(const [name,find] of Object.entries(buttons)) for(const late of [false,true]) {
     const label="quick return "+[trip,name,late?"opening":"waiting"].join(" ");
     const button=find();
@@ -1571,7 +1582,7 @@ async function exerciseReviewRefresh() {
     // A session that was already being saved is offered instead of opened.
     if(await sense.activeSession()) {
       await wait(()=>!$("#review-resume").hidden,label+" offers the saved session");
-      $("#review-abandon").click();
+      endFromMenu();
       await wait(()=>$("#review-resume-wrap").hidden,label+" session ended");
       await idle(label+" ended");
     }
@@ -1596,7 +1607,7 @@ async function exerciseReviewRefresh() {
   await again();
   await wait(()=>!$("#quiz-screen").hidden,"again still opens");
   $("#leave-quiz").click(); await wait(()=>!$("#review-resume").hidden,"again paused"); await idle("again paused");
-  $("#review-abandon").click(); await wait(()=>$("#review-resume-wrap").hidden,"again ended"); await idle("again ended");
+  endFromMenu(); await wait(()=>$("#review-resume-wrap").hidden,"again ended"); await idle("again ended");
   // Without leaving, the same buttons still work.
   buttons.compare().click();
   await wait(()=>!$("#study-screen").hidden,"compare still opens");
@@ -1663,7 +1674,7 @@ async function exerciseReviewRefresh() {
   win.Date.now=realNow;
   await wait(()=>!$("#quiz-screen").hidden || !$("#review-quiz-error").hidden,"new day settled");
   if(!$("#quiz-screen").hidden){ $("#leave-quiz").click(); await idle("left quiz"); }
-  if(!$("#review-resume-wrap").hidden){ $("#review-abandon").click(); await wait(()=>$("#review-resume-wrap").hidden,"session ended"); }
+  if(!$("#review-resume-wrap").hidden){ endFromMenu(); await wait(()=>$("#review-resume-wrap").hidden,"session ended"); }
   await idle("same day again");
 
   // Bank edits and filters. A different filter starts at the first page.
@@ -1672,13 +1683,13 @@ async function exerciseReviewRefresh() {
   away(); localStorage[bankKey]=JSON.stringify(edited);
   await enter("edited bank");
   check($("#review-list").textContent.includes("renamed"),"edited word shown");
-  $('[data-history="all"]').click();
+  $("#review-history").value="all"; $("#review-history").dispatchEvent(new win.Event("change",{bubbles:true}));
   check(rows().length===50 && $("#review-tracked-count").textContent==="110","new filter starts at page one");
   $("#review-more").click(); check(rows().length===100,"second page");
-  $('#review-units-list input[value="v"]').click();
+  $('#review-filter-units-list input[value="v"]').click();
   check(rows().length===5 && $("#review-more").hidden,"unit filter applies at once");
   away(); await enter("filters after return");
-  check(rows().length===5 && $('#review-units-list input[value="v"]').checked,"filters survive");
+  check(rows().length===5 && $('#review-filter-units-list input[value="v"]').checked,"filters survive");
 
   // Unreadable records: the error replaces the old list, and nothing is left to tap.
   const study=localStorage[studyKey];
@@ -1879,6 +1890,209 @@ async function exerciseReplay() {
   return elapsed+","+reverse;
 }
 
+// The review page and its sheets: one thing to do on the page, every setting behind
+// one button, and the list and the review filtered separately.
+async function exerciseReviewSheets() {
+  const check=(v,label)=>{if(!v)throw Error("sheets: "+label)};
+  const frame=document.createElement("iframe");
+  frame.width=390; frame.height=844; frame.style.border="0";
+  document.body.append(frame);
+  const $=q=>frame.contentDocument.querySelector(q), $$=q=>[...frame.contentDocument.querySelectorAll(q)];
+  const pause=ms=>new Promise(r=>setTimeout(r,ms));
+  const wait=async (fn,label)=>{
+    for(let i=0;i<300;i++){ if(await fn())return; await pause(20); }
+    throw Error("sheets: "+label+" "+$("#review-quiz-error")?.textContent);
+  };
+  const letters=i=>String.fromCharCode(97+Math.floor(i/26),97+i%26);
+  const units=[{id:"u",name:"Unit",textbook:"B"},{id:"v",name:"Other",textbook:"C"}];
+  const bank={schemaVersion:1,units,words:Array.from({length:90},(_,i)=>({id:"w"+i,unitId:i<80?"u":"v",english:"word"+letters(i),
+    partOfSpeech:"n.",chineseMeanings:["義"+i],source:{material:"sample",page:null},verificationStatus:"unverified"})),
+    quizSettings:{wordSettings:{},excludedPairs:[]}};
+  localStorage["gsat-vocabulary:bank:v1"]=JSON.stringify(bank);
+  localStorage["gsat:auto"]="false";
+  const {createLearningData}=await import("/learning-data.js");
+  const {reviewEngine,senseReviewEngine}=await import("/review.js");
+  const data=createLearningData(localStorage,navigator.locks);
+  const engine=reviewEngine(data,null), sense=senseReviewEngine(data,null);
+  const begin=Date.now()-3600000;
+  const seed=[...Array.from({length:60},(_,i)=>i),80,81,82,83,84,0,0];
+  for(const [n,i] of seed.entries()) {
+    const options=[i,(i+1)%90,(i+5)%90,(i+9)%90].map((k,at)=>({wordId:"w"+k,text:bank.words[k].english,isCorrect:!at}));
+    await engine.quiz({id:"s"+n,wordId:"w"+i,unitId:bank.words[i].unitId,skill:"zh-en",meaning:"義"+i,partOfSpeech:"n.",
+      english:bank.words[i].english,attempt:0,options},1,{sessionId:"s",mode:"基礎",now:begin+n*1000,upload:false},
+      {id:"q"+n,unitId:bank.words[i].unitId,totalQuestions:0,correctCount:0});
+  }
+  await new Promise(resolve=>{frame.onload=resolve;frame.src="/";});
+  const win=frame.contentWindow, doc=frame.contentDocument;
+  await wait(()=>$(".unit-row") && !$("#home-review-action").hidden,"startup");
+  const idle=label=>wait(()=>!$("#review-screen").hidden && !$("#review-screen").hasAttribute("aria-busy"),label);
+  const change=(q,value,type="change")=>{ $(q).value=value; $(q).dispatchEvent(new win.Event(type,{bubbles:true})); };
+  const shown=q=>$(q).getClientRects().length>0;
+  const rows=()=>$("#review-list").children.length;
+  const metric=key=>$('.review-metric-btn[data-category="'+key+'"]');
+  const mode=key=>$('.review-mode-btn[data-mode="'+key+'"]');
+  const sheets=["settings","filter","actions"].map(k=>"#review-"+k+"-sheet");
+  const open=k=>$("#review-"+k+"-sheet").open;
+  const swipe=(target,from,to)=>{
+    const send=(type,list,x)=>{ const e=new win.Event(type,{bubbles:true,cancelable:true});
+      Object.defineProperty(e,list,{value:[{clientX:x,clientY:300}]}); target.dispatchEvent(e); };
+    send("touchstart","touches",from); send("touchmove","touches",(from+to)/2); send("touchend","changedTouches",to);
+  };
+  $("#review-tab").click(); await idle("first visit");
+
+  // The page itself: one main action, no settings, and the list on the first screen.
+  check(shown("#start-review-quiz") && !shown("#review-resume") && !shown("#review-more-actions"),"start is the only main action");
+  check(sheets.every(q=>!shown(q)) && !$$("#review-content [role=radiogroup], #review-content fieldset").length,"settings stay off the page");
+  check($$("#review-content .btn-primary").filter(b=>b.getClientRects().length).length===1,"one primary button");
+  check(rows()===50 && $("#review-tracked-count").textContent==="65","mistakes by default");
+
+  // Sheets: focus goes in and returns, the page behind neither scrolls nor swipes.
+  const openers={settings:"#review-settings-open",filter:"#review-filter-open"};
+  for(const [name,opener] of Object.entries(openers)) for(const how of ["button","backdrop"]) {
+    const sheet=$("#review-"+name+"-sheet"), label=name+" by "+how;
+    $(opener).click();
+    check(open(name) && sheet.contains(doc.activeElement) && doc.activeElement.tagName==="H2",label+" takes the focus");
+    check(win.getComputedStyle(doc.activeElement).outlineStyle==="none",label+" title has no outline");
+    check(win.getComputedStyle(doc.documentElement).overflowY==="hidden",label+" stops the page");
+    swipe(sheet,300,100); swipe($("#review-screen"),300,100);
+    check(!$("#review-screen").hidden && $("#settings-screen").hidden && open(name),label+" is not a tab swipe");
+    if(how==="button") sheet.querySelector("[data-close-sheet]").click();
+    else sheet.dispatchEvent(new win.MouseEvent("click",{bubbles:true}));
+    check(!open(name) && doc.activeElement===$(opener),label+" returns the focus "+doc.activeElement.id);
+    await wait(()=>win.getComputedStyle(doc.documentElement).overflowY!=="hidden",label+" releases the page");
+    await wait(()=>!shown("#review-"+name+"-sheet"),label+" goes away");
+  }
+
+  // Settings change with the mode, and change nothing in the list.
+  let removed=0;
+  const watch=new win.MutationObserver(list=>{for(const m of list) removed+=m.removedNodes.length+m.addedNodes.length;});
+  watch.observe($("#review-list"),{childList:true,subtree:true});
+  $("#review-more").click(); const expanded=rows(); await pause(0); removed=0;
+  const kept=[...$("#review-list").children];
+  $("#review-settings-open").click();
+  check(mode("smart").getAttribute("aria-checked")==="true" && shown("#review-skill") && shown("#review-direction-wrap") && shown("#review-limit"),"smart fields");
+  check(win.getComputedStyle(mode("smart").querySelector(".review-check")).visibility==="visible" &&
+    win.getComputedStyle(mode("weak").querySelector(".review-check")).visibility==="hidden","choice is marked by more than colour");
+  mode("study").click();
+  check(!shown("#review-skill") && !shown("#review-direction-wrap") && shown("#review-limit") && $("#review-sheet-start").textContent.includes("學習"),"study fields");
+  mode("weak").click();
+  check(shown("#review-skill") && $("#review-action-title").textContent==="弱點特訓","weak fields");
+  change("#review-skill","spelling"); check(!shown("#review-direction-wrap"),"spelling has no direction");
+  mode("weak").focus();
+  mode("weak").dispatchEvent(new win.KeyboardEvent("keydown",{key:"ArrowDown",bubbles:true,cancelable:true}));
+  check(doc.activeElement===mode("study") && mode("study").getAttribute("aria-checked")==="true" && mode("weak").tabIndex===-1,"arrow keys choose a mode");
+  mode("custom").click();
+  check($("#review-options").open && shown("#review-level"),"custom opens the conditions");
+  change("#review-skill","auto");
+  $("#review-units-picker").open=true;
+  $('#review-units-list input[value="v"]').click();
+  change("#review-limit","3","input");
+  check($("#review-sheet-count").textContent.startsWith("3 ") && !$("#review-sheet-start").disabled,"count follows the settings "+$("#review-sheet-count").textContent);
+  change("#review-book","B");
+  check($("#review-sheet-start").disabled && $("#review-sheet-count").textContent.includes("沒有符合"),"an empty choice cannot start");
+  change("#review-book","");
+  change("#review-errors","99","input"); check($("#review-sheet-start").disabled,"error count applies"); change("#review-errors","0","input");
+  await pause(0);
+  check(!removed && rows()===expanded && kept.every((n,i)=>n===$("#review-list").children[i]),"settings rebuilt the list");
+  check($("#review-history").value==="mistakes" && $("#review-filter-open").textContent==="篩選","settings reached the list filter");
+  $("#review-settings-sheet [data-close-sheet]").click();
+  const hint=$("#review-settings-hint").textContent, count=$("#review-quiz-count").textContent;
+  check(hint.includes("Other") && hint.includes("3 題") && $("#review-action-title").textContent==="自訂複習","summary on the card "+hint);
+
+  // The list filter leaves the review alone, and does not move the page.
+  const top=()=>Math.round($("#review-list").getBoundingClientRect().top+win.scrollY);
+  win.scrollTo(0,0);
+  const place=top();
+  metric("mastered").click();
+  check(!rows() && !$("#review-empty").hidden && metric("strengthen").getBoundingClientRect().height===metric("mastered").getBoundingClientRect().height,"empty category");
+  metric("strengthen").click(); check(rows()===50 && top()===place,"category moved the page");
+  metric("strengthen").click(); check(top()===place,"clearing moved the page");
+  for(const [view,total] of [["all","90"],["untested","25"],["mistakes","65"]]) {
+    change("#review-history",view);
+    check($("#review-tracked-count").textContent===total && top()===place,"range "+view+" "+$("#review-tracked-count").textContent);
+    check($$("#review-filter-sheet [data-mistakes-only]").every(n=>n.hidden===(view!=="mistakes")),"filters that fit "+view);
+  }
+  $("#review-filter-open").click();
+  change("#review-filter-errors","3","input"); check(rows()===1,"list by error count");
+  change("#review-filter-book","C"); check(!rows() && $("#review-filter-count").textContent.includes("0"),"list by textbook");
+  $("#review-filter-reset").click(); check(rows()===50 && $("#review-filter-errors").value==="0","reset");
+  $("#review-filter-units-picker").open=true;
+  $('#review-filter-units-list input[value="v"]').click();
+  check(rows()===5 && $("#review-filter-open").textContent==="篩選 · 1","list by unit");
+  $("#review-filter-sheet [data-close-sheet]").click();
+  check($("#review-settings-hint").textContent===hint && $("#review-quiz-count").textContent===count,"list filter reached the review");
+  // Both survive leaving, and leaving closes a sheet.
+  $("#review-settings-open").click(); $("#settings-tab").click();
+  check(!open("settings") && !$("#settings-screen").hidden,"leaving closes the sheet");
+  check(win.getComputedStyle(doc.documentElement).overflowY!=="hidden","the page scrolls after leaving");
+  $("#review-tab").click(); await idle("back");
+  check(rows()===5 && $("#review-settings-hint").textContent===hint && $('#review-units-list input[value="v"]').checked,"choices survive leaving");
+
+  // Start from the sheet, leave half way, go on, and end it from the menu.
+  $("#review-settings-open").click(); $("#review-sheet-start").click();
+  await wait(()=>!$("#quiz-screen").hidden,"start from the sheet");
+  check(!open("settings") && win.getComputedStyle(doc.documentElement).overflowY!=="hidden","sheet closed by starting");
+  const saved=await sense.activeSession();
+  check(saved.questions.length===3 && saved.questions.every(q=>Number(q.wordId.slice(1))>=80),"the chosen review started");
+  $("#leave-quiz").click(); await wait(()=>shown("#review-resume"),"unfinished"); await idle("unfinished");
+  check(!shown("#start-review-quiz") && $("#review-resume-meta").textContent==="第 1 / 3 題" && $("#review-action-title").textContent==="自訂複習","only continue is offered");
+  // Other settings neither rename nor touch it. Flash cards stay available.
+  $("#review-settings-open").click(); mode("weak").click();
+  check($("#review-sheet-start").disabled && $("#review-sheet-count").textContent.includes("未完成") && $("#review-action-title").textContent==="自訂複習","a second review is refused");
+  mode("study").click(); check(!$("#review-sheet-start").disabled,"study during a review");
+  $("#review-sheet-start").click(); await wait(()=>!$("#study-screen").hidden,"study opened");
+  $("#study-close").click(); await idle("back from study"); await wait(()=>shown("#review-resume"),"still unfinished");
+  check((await sense.activeSession())?.id===saved.id,"study touched the unfinished review");
+  $("#review-resume").click(); await wait(()=>!$("#quiz-screen").hidden,"one tap goes on");
+  check((await sense.activeSession()).id===saved.id,"same review");
+  $("#leave-quiz").click(); await wait(()=>shown("#review-resume"),"paused again"); await idle("paused again");
+  $("#review-more-actions").click();
+  check(open("actions") && shown("#review-abandon"),"the menu asks first");
+  $("#review-actions-sheet [data-close-sheet]").click(); await pause(100);
+  check((await sense.activeSession())?.id===saved.id && shown("#review-resume"),"cancel keeps the review");
+  $("#review-more-actions").click(); $("#review-abandon").click();
+  await wait(()=>shown("#start-review-quiz"),"ended"); await idle("ended");
+  check(!(await sense.activeSession()) && !open("actions") && doc.activeElement!==doc.body,"ended from the menu");
+  // A sheet that closes while its tap is being checked: nothing opens.
+  $("#review-settings-open").click(); $("#review-sheet-start").click(); $("#review-settings-sheet").close();
+  await pause(300);
+  check($("#quiz-screen").hidden && $("#study-screen").hidden && !(await sense.activeSession()),"closed sheet still started");
+
+  // From a unit's mistake badge, both sides show that unit.
+  metric("mastered").click();
+  $("#units-tab").click(); await wait(()=>!$("#home").hidden,"home");
+  $(".unit-row").click(); await wait(()=>!$("#unit-detail").hidden && !$("#detail-mistake-badge").hidden,"badge");
+  $("#detail-mistake-badge").click(); await idle("badge entry");
+  check($("#review-action-title").textContent==="錯題智慧複習" && $("#review-settings-hint").textContent.includes("Unit") &&
+    $("#review-tracked-count").textContent==="60" && metric("mastered").getAttribute("aria-pressed")==="false" && rows()===50,"badge scope");
+
+  // Sizes. Nothing is cut off sideways, targets are large, sheets end inside the screen.
+  const layout=[];
+  for(const [w,h] of [[320,568],[375,667],[390,844],[430,932],[844,390],[820,1180]]) {
+    const label=w+"x"+h;
+    frame.width=w; frame.height=h; await wait(()=>win.innerWidth===w,label); win.scrollTo(0,0); await pause(50);
+    check(doc.documentElement.scrollWidth<=w,label+" scrolls sideways "+doc.documentElement.scrollWidth);
+    const first=$("#review-list li").getBoundingClientRect().top;
+    if(h>=667) check(first+60<h-56,label+" first word is below the first screen "+first);
+    layout.push(label+":"+Math.round(first));
+    for(const b of $$("#review-content :is(button, select, summary)").filter(b=>b.getClientRects().length && !b.closest("#review-list, #review-confusions-list"))) {
+      const box=b.getBoundingClientRect();
+      check(box.height>=43.5 && box.width>=43.5 && box.left>=0 && box.right<=w,label+" target "+(b.id||b.className)+" "+box.width+"x"+box.height);
+    }
+    for(const [name,opener] of Object.entries(openers)) {
+      $(opener).click(); await pause(320);
+      for(const d of $$("#review-"+name+"-sheet details")) d.open=true;
+      const box=$("#review-"+name+"-sheet").getBoundingClientRect(), body=$("#review-"+name+"-sheet .bottom-sheet-body");
+      const last=$("#review-"+name+"-sheet "+(name==="settings"?"#review-sheet-start":"[data-close-sheet]")).getBoundingClientRect();
+      check(box.left>=0 && box.right<=w && box.top>=0 && box.bottom<=h+0.5 && last.bottom<=h && last.top>=box.top,label+" "+name+" sheet "+JSON.stringify(box));
+      check([...body.children].every(n=>n.scrollHeight<=n.clientHeight+1),label+" "+name+" cuts off a group");
+      check(body.scrollWidth<=body.clientWidth && body.clientHeight>=100,label+" "+name+" body "+body.clientHeight);
+      $("#review-"+name+"-sheet [data-close-sheet]").click(); await pause(20);
+    }
+  }
+  return layout.join(" ");
+}
+
 const app=new URL("../", import.meta.url);
 // Each scenario gets its own origin, profile and browser, so they can overlap.
 async function run(scenario) {
@@ -1942,11 +2156,13 @@ async function run(scenario) {
 
 // At most two browsers at once: the first scenario is sensitive to a busy machine.
 const second=run(exerciseReviewRefresh);
-const [main, refresh, replay]=await Promise.allSettled([run(exercise),second,second.catch(()=>{}).then(()=>run(exerciseReplay))]);
+const third=second.catch(()=>{}).then(()=>run(exerciseReplay));
+const [main, refresh, replay, sheets]=await Promise.allSettled([run(exercise),second,third,third.catch(()=>{}).then(()=>run(exerciseReviewSheets))]);
 if(main.status==="fulfilled") {
   console.log("Chrome simulated speech to next question (end, stale pending) ms:", main.value);
   console.log("PASS Chrome upgrade, mastery filters, cross-tab refresh, review, reload, spelling, recovery, concurrency, restore, SW offline weak mode");
 }
 if(refresh.status==="fulfilled") console.log("PASS Chrome review refresh: 100 rows in place, focus, scroll, other tab, stale buttons, new day, bank, filters, read failure");
 if(replay.status==="fulfilled") console.log("PASS Chrome replay: every quiz type, no early answer, repeat, one step, no leftover sound; next question after speech, after en-zh ms:", replay.value);
-for(const result of [main,refresh,replay]) if(result.status==="rejected") { console.error("FAIL",result.reason); process.exitCode=1; }
+if(sheets.status==="fulfilled") console.log("PASS Chrome review sheets: focus, dismissal, separate filters, modes, resume, menu, sizes; first word at px:", sheets.value);
+for(const result of [main,refresh,replay,sheets]) if(result.status==="rejected") { console.error("FAIL",result.reason); process.exitCode=1; }
