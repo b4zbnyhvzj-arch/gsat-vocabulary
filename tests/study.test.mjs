@@ -167,7 +167,7 @@ test("bank.js validates and preserves optional word.learning across merge, backu
 
 
 test("DEV Sheet columns L–O and Q–R follow local IDs and refresh independently of quiz data", async () => {
-  const {studyCard, prepareSheets, parseSheetRanges, hasStudyColumns} = await import("../sheets.js");
+  const {studyCard, prepareSheets, parseSheetRanges, completeStudyColumns} = await import("../sheets.js");
   const {extensionsFor} = await import("../study.js");
   const {BANK_SCHEMA_VERSION} = await import("../bank.js");
   const header = ["單字 ID", ...Array(8), "舊紀錄 ID", "來源備註", "英文例句", "常用搭配詞", "同義字", "反義字"];
@@ -208,8 +208,10 @@ test("DEV Sheet columns L–O and Q–R follow local IDs and refresh independent
   const direct = prepareSheets(bank, [data[0].slice(1), [[...row]], []]);
   assert.deepEqual(direct.studyRows, sync().studyRows);
   assert.equal(studyCard(bank.words[0], direct.studyRows.get("local")).kk, "[x]");
-  assert.equal(hasStudyColumns([row]), true);
-  assert.equal(hasStudyColumns([row.slice(0,10)]), false);
+  const full = Array.from({length:18}, (_,i) => row[i] ?? "");
+  assert.equal(completeStudyColumns([full, [...full.slice(0,10), ...Array(8).fill("")]]), true);
+  for (const bad of [[], [full, full.slice(0,12)], [full, full.slice(0,10)], [full.slice(0,12)], [[...full,""]], [full, [...full.slice(0,17), null]], undefined])
+    assert.equal(completeStudyColumns(bad), false);
   // Rows cached before phonetics were read show none.
   assert.equal(studyCard(bank.words[0], direct.studyRows.get("local").slice(0,7)).kk, "");
   assert.equal(studyCard(bank.words[0], undefined).kk, undefined);
@@ -222,4 +224,44 @@ test("DEV Sheet columns L–O and Q–R follow local IDs and refresh independent
   assert.throws(sync,/欄位/);
   header.length = 10;
   assert.throws(sync,/欄位/);
+});
+
+test("a KK header that is renamed, missing or repeated keeps the phonetics already on the device", async () => {
+  const {studyCard, prepareSheets, parseSheetRanges, keepUnreadStudy} = await import("../sheets.js");
+  const header = ["單字 ID", ...Array(8).fill(""), "舊紀錄 ID", "來源備註", "英文例句", "常用搭配詞", "同義字", "反義字", "KK 音標", "例句中文翻譯", "搭配詞中文翻譯"];
+  const word = (id, english, example, kk, zh = "") => [id,"B","U",english,"義"+id,"n.","單字","","","","",example,"","","",kk,zh,""];
+  // Same word under two IDs, one with only a phonetic, one whose example changes.
+  const rows = [word("S1","mourn","One.","[mɔrn]","一。"), word("S2","mourn","Two.","[mɔrn]"), word("S3","tuna","","[ˈtunə]"), word("S4","cat","Old.","[kæt]","舊。")];
+  const empty = {schemaVersion:1, units:[], words:[], quizSettings:{wordSettings:{},excludedPairs:[]}};
+  const sync = (head, body, bank = empty, previous = new Map()) => {
+    const data = parseSheetRanges([[["教材類別"],["B","U",String(body.length)]], [head,...body], [[...Array(11),"題目 ID"]]], true);
+    const result = prepareSheets(bank, data);
+    keepUnreadStudy(result, previous, data[3]);
+    return {...result, unread:data[3]};
+  };
+  const kk = result => result.bank.words.map(w => studyCard(w, result.studyRows.get(w.id)).kk);
+  const first = sync(header, rows);
+  assert.deepEqual(first.unread, []);
+  assert.deepEqual(kk(first), ["[mɔrn]","[mɔrn]","[ˈtunə]","[kæt]"]);
+  const saved = new Map(JSON.parse(JSON.stringify([...first.studyRows])));
+  const renamed = header.with(15,"KK音標"), missing = header.with(15,""), repeated = header.with(10,"KK 音標");
+  for (const head of [renamed, missing, repeated]) {
+    const next = sync(head, rows, first.bank, saved);
+    assert.deepEqual(next.unread, ["KK 音標"]);
+    assert.deepEqual(kk(next), kk(first));
+    assert.deepEqual(next.bank, first.bank);
+  }
+  // Column deleted: later columns move left, examples still update.
+  const cut = r => r.toSpliced(15,1);
+  const changed = [rows[0], rows[1], rows[2], word("S4","cat","New.","[kæt]","新。")];
+  const gone = sync(cut(header), changed.map(cut), first.bank, saved);
+  assert.deepEqual(kk(gone), kk(first));
+  assert.deepEqual([gone.studyRows.get("S4")[1], gone.studyRows.get("S4")[5]], ["New.","新。"]);
+  // An old translation is not kept for a new example, and a word that left the Sheet is not revived.
+  const noZh = sync(header.with(16,"中譯"), changed, first.bank, saved);
+  assert.equal(noZh.studyRows.get("S1")[5], "一。");
+  assert.ok(!noZh.studyRows.get("S4")[5]);
+  assert.equal(sync(renamed, rows.slice(1), empty, saved).studyRows.has("S1"), false);
+  // With a proper header an emptied cell is a real change.
+  assert.deepEqual(kk(sync(header, [word("S1","mourn","One.",""), ...rows.slice(1)], first.bank, saved)), ["","[mɔrn]","[ˈtunə]","[kæt]"]);
 });

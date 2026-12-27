@@ -1163,6 +1163,13 @@ async function exercise() {
     frame.contentDocument.dispatchEvent(new app.KeyboardEvent("keydown",{key:"ArrowRight",bubbles:true}));
     check($("#study-word").textContent===bank.words[1].english && $("#study-kk").hidden && !$("#study-kk").textContent,"no phonetic, nothing shown");
     click("#study-close"); await wait(()=>!$("#unit-detail").hidden,"unit after cards"); click("#settings-tab");
+    // The header is renamed: the phonetic stays and the status says why.
+    sheetValues[1][0][15]="KK音標"; sheetValues[1][1][11]="A new example.";
+    await new Promise(r=>setTimeout(r,50)); click("#sync-now");
+    await wait(()=>status().includes("找不到唯一的「KK 音標」欄"),"renamed header is reported: "+status());
+    const kept=new Map(JSON.parse(localStorage["gsat:sheets-study:v1"])).get("w0");
+    check(kept[7]==="[ˈtunə]" && kept[1]==="A new example." && status().includes("有 KK 音標的有 1 筆"),"renamed header keeps the phonetic: "+kept);
+    sheetValues[1][0][15]="KK 音標"; sheetValues[1][1][11]="";
     // The second tab still holds the approved row in memory.
     staleTab.contentDocument.querySelector(".unit-row").click();
     await wait(()=>!staleTab.contentDocument.querySelector("#unit-detail").hidden,"second tab unit");

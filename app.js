@@ -4,7 +4,7 @@ import {attachMainTabSwipe} from "./tab-swipe.js";
 import {production, defaultSheet} from "./environment.js";
 import {deviceStore, registerDevice, syncService} from "./device-sync.js";
 import {play, replaySpeech, startSpeech, finishSpeech, stopSpeech, endPromptRetries} from "./pronunciation.js";
-import {studyCard, hasStudyColumns, readSheets, readSenseExamples, parseStoredSenseExamples, verifySource, headers, prepareSheets, authorize, prepareIdentity, senseSource, writeSyncStorageAtomically} from "./sheets.js";
+import {studyCard, completeStudyColumns, keepUnreadStudy, readSheets, readSenseExamples, parseStoredSenseExamples, verifySource, headers, prepareSheets, authorize, prepareIdentity, senseSource, writeSyncStorageAtomically} from "./sheets.js";
 import {questionSource, quizInProgress, quizPlan, resumeQuiz, missedQuestion, scoreId, reviewEngine, senseReviewEngine, senseView, selectReview, filterReview, recommendReview, REVIEW} from "./review.js";
 import {selectSenses, recommendSenses} from "./sense-review.js";
 import {migrateSenses, rollbackSenseMigration, restoreSenseBackup} from "./sense-migration.js";
@@ -5306,7 +5306,7 @@ async function synchronize(snapshot = false, login = false, withStudy = false) {
     const newExamples = fullData ? await readSenseExamples(access) : null;
     if (snapshot) await verifySource(snapshot.sheet);
     const data = snapshot ? snapshot.data : fullData ?? await syncService(token, "read");
-    const withRows = fullData || (!snapshot && hasStudyColumns(data[1]));
+    const withRows = fullData || (!snapshot && completeStudyColumns(data[1]));
     if (generation !== connection) return;
     if (round || (home.hidden && settingsScreen.hidden) || editor || pendingBank || !recoveryPanel.hidden) {
       nextPull = 0;
@@ -5318,6 +5318,7 @@ async function synchronize(snapshot = false, login = false, withStudy = false) {
     const result = prepareSheets(activeBank, data, baseline);
     const expected = JSON.stringify(activeBank);
     const bankChanged = JSON.stringify(result.bank) !== expected;
+    const unread = fullData?.[3] ?? [];
     // Atomic sync write with two-pass shrink-first rollback on failure.
     const saved = await writeBank((_bankStorage, bank) => {
       let nextBank = bank;
@@ -5333,6 +5334,12 @@ async function synchronize(snapshot = false, login = false, withStudy = false) {
       }
       entries.push([aliasKey, JSON.stringify([...result.aliases])]);
       entries.push([baselineKey, JSON.stringify([...result.imported])]);
+      if (unread.length) {
+        // Another tab may have synced since this one read its copy.
+        let previous = studyRows;
+        try { previous = new Map(JSON.parse(localStorage.getItem(studyRowsKey) || "[]")); } catch {}
+        keepUnreadStudy(result, previous, unread);
+      }
       if (withRows) entries.push([studyRowsKey, JSON.stringify([...result.studyRows])]);
       if (result.kinds) entries.push([kindsKey, JSON.stringify([...result.kinds])]);
       if (newExamples) entries.push([senseExamplesKey, JSON.stringify(newExamples)]);
@@ -5351,6 +5358,7 @@ async function synchronize(snapshot = false, login = false, withStudy = false) {
     if (!snapshot) nextPull = Date.now() + 300000;
     syncStatus.textContent = (snapshot ? "私人快照" : "Google 題庫") + "已核對 " + aliases.size + " 筆。" +
       (withRows ? `其中含例句的單字有 ${studyRowCount(1)} 筆，有 KK 音標的有 ${studyRowCount(7)} 筆。` : "") +
+      (unread.length ? `找不到唯一的「${unread.join("」「")}」欄，沿用上次的內容，請檢查試算表標題。` : "") +
       (fullData && !newExamples ? "無法讀取「詞義例句」分頁，沿用上次的詞義例句。" : "");
   } catch (e) {
     syncStatus.textContent = production || snapshot ? e.message : syncStatus.textContent + " " + e.message;

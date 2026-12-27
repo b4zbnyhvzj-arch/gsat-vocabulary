@@ -62,7 +62,7 @@ export function prepareSheets(bank, [index, rows, legacy], baseline=new Map()) {
         (partOfSpeech === "v." && ["vt.","vi."].includes(p)) || (partOfSpeech === "adj." && p === "a.")));
     const prior = existing.get(id) || (oldId && existing.get(oldId)) ||
       (compatible ? candidates[0] : null);
-    if (row.length > 11) studyRows.set(prior?.id ?? id, [english, row[11], row[12], row[13], row[14], row[16], row[17], row[15]]);
+    if (row.slice(11).some(Boolean)) studyRows.set(prior?.id ?? id, [english, row[11], row[12], row[13], row[14], row[16], row[17], row[15]]);
     if (prior) {
       check(normal(prior.english)===normal(english) && !aliases.has(prior.id));
       aliases.set(prior.id,id);
@@ -82,9 +82,27 @@ export function prepareSheets(bank, [index, rows, legacy], baseline=new Map()) {
   return {bank:validateBank(next), aliases, imported, studyRows, kinds:extractKinds(rows,aliases)};
 }
 
-// The deployed sync service does not send the study columns yet. Without
-// them a device keeps the ones from its last manual sync.
-export const hasStudyColumns = rows => rows.some(row => row.length > 11);
+// The sync service checks the headers, then sends every word with all 18 columns.
+// Anything narrower is incomplete: the device keeps the study rows it has.
+export const completeStudyColumns = rows => Array.isArray(rows) && rows.length > 0 &&
+  rows.every(row => Array.isArray(row) && row.length === 18 && row.every(cell => typeof cell === "string"));
+
+// A renamed, missing or repeated header says nothing about its values, so keep the
+// ones already here while the cell they describe is unchanged. Positions are those
+// of a study row: [position, cell it describes].
+const optionalStudy = {"KK 音標":[7,0], "例句中文翻譯":[5,1], "搭配詞中文翻譯":[6,2]};
+export function keepUnreadStudy(result, previous, unread = []) {
+  for (const [id, old] of previous) {
+    if (!result.aliases.has(id) || !Array.isArray(old)) continue;
+    for (const name of unread) {
+      const [at, source] = optionalStudy[name];
+      const row = result.studyRows.get(id) ?? [old[0],"","","",""];
+      if (!old[at] || row[source] !== old[source]) continue;
+      row[at] = old[at];
+      result.studyRows.set(id,row);
+    }
+  }
+}
 
 // Overlay the read-only Sheet on study cards only. Never persist it in the quiz bank.
 export function studyCard(word, row) {
@@ -139,12 +157,11 @@ export async function readSheets(token) {
 }
 export function parseSheetRanges([[a,...index],[b,...rows],[c,...legacy]], requireStudy = false) {
   check(a[0]==="教材類別" && b[0]==="單字 ID" && b[9]==="舊紀錄 ID" && c[11]==="題目 ID");
-  if (requireStudy || b.length > 11 || hasStudyColumns(rows)) {
+  if (requireStudy || b.length > 11 || rows.some(row => row.length > 11)) {
     check(["英文例句","常用搭配詞","同義字","反義字"].every((name,i) => b[11+i] === name));
   }
-  const kk = b.indexOf("KK 音標");
-  const exampleZh = b.indexOf("例句中文翻譯");
-  const phraseZh = b.indexOf("搭配詞中文翻譯");
+  const unread = Object.keys(optionalStudy).filter(name => b.filter(title => title === name).length !== 1);
+  const [kk, exampleZh, phraseZh] = Object.keys(optionalStudy).map(name => unread.includes(name) ? -1 : b.indexOf(name));
   const words = rows.filter(row=>row.some(Boolean)).map(row => {
     if (!row[kk] && !row[exampleZh] && !row[phraseZh]) return row.slice(0,15);
     const word = row.slice(0,15);
@@ -153,7 +170,7 @@ export function parseSheetRanges([[a,...index],[b,...rows],[c,...legacy]], requi
     word[17] = row[phraseZh];
     return word;
   });
-  return [index,words,legacy.filter(r=>r[11]).map(r=>[r[0],r[2],r[11]])];
+  return [index,words,legacy.filter(r=>r[11]).map(r=>[r[0],r[2],r[11]]),unread];
 }
 
 // Optional tab: one row is one example for one sense. Senses are named by word
