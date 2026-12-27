@@ -268,7 +268,7 @@ async function exercise() {
   let stale=false;
   try { await engine.resume(); } catch { stale=true; }
   check(stale,"stale tab permitted");
-  await wait(async()=> (await caches.keys()).some(k=>k.includes("v0.19.10")),"sw install");
+  await wait(async()=> (await caches.keys()).some(k=>k.includes("v0.19.11")),"sw install");
   for(const path of ["review","review-session","mastery","confusion","learning-record","review-scheduler","sense-model","sense-migration","sense-mastery-config","sense-mastery","adaptive-config","adaptive-quiz","sense-review"])
     await wait(async()=>!!await caches.match("/"+path+".js"),"offline "+path);
   await navigator.serviceWorker.ready;
@@ -832,6 +832,7 @@ async function exercise() {
       await wait(() => !$("#review-screen").hidden, "swipe left switches home to review");
       check($("#review-tab").classList.contains("tab-active") && $("#review-tab").getAttribute("aria-current") === "page", "review tab active after swipe");
       check(frame.contentDocument.activeElement === $("#review-title") && frame.contentWindow.getComputedStyle($("#review-title")).outlineStyle === "none", "review heading keeps a11y focus without visible outline");
+      await wait(() => $("#review-tracked-count").textContent !== "…" && !$("#review-quiz-count").textContent.includes("正在整理"), "review ready on first swipe");
       // Swipe starting on segmented control inside review does not switch
       const seg = $("#review-history-bar");
       touchSwipe(seg, rightStart, 200, leftEnd, 200);
@@ -841,9 +842,9 @@ async function exercise() {
       await wait(() => !$("#settings-screen").hidden, "swipe left switches review to settings");
       check($("#settings-tab").classList.contains("tab-active") && $("#settings-tab").getAttribute("aria-current") === "page", "settings tab active after swipe");
       check(frame.contentDocument.activeElement === $("#settings-title") && frame.contentWindow.getComputedStyle($("#settings-title")).outlineStyle === "none", "settings heading keeps a11y focus without visible outline");
-      // Tab click to review & settings also has no visible outline on headings
+      // Tab click to review & settings: review renders immediately with zero loading flash
       click("#review-tab");
-      await wait(() => !$("#review-screen").hidden, "tab click opens review");
+      check(!$("#review-screen").hidden && $("#review-tracked-count").textContent !== "…" && !$("#review-quiz-count").textContent.includes("正在整理"), "cached review tab renders immediately without loading flash");
       check(frame.contentWindow.getComputedStyle($("#review-title")).outlineStyle === "none", "review heading has no outline on tab click");
       click("#settings-tab");
       await wait(() => !$("#settings-screen").hidden, "tab click opens settings");
@@ -851,9 +852,9 @@ async function exercise() {
       // Swipe left on settings does not wrap around
       touchSwipe($("#settings-screen"), rightStart, 200, leftEnd, 200);
       check(!$("#settings-screen").hidden, "settings left swipe does not wrap");
-      // Swipe right: settings -> review -> home
+      // Swipe right: settings -> review must also render immediately without loading flash
       touchSwipe($("#settings-screen"), leftStart, 200, rightEnd, 200);
-      await wait(() => !$("#review-screen").hidden, "swipe right switches settings to review");
+      check(!$("#review-screen").hidden && $("#review-tracked-count").textContent !== "…" && !$("#review-quiz-count").textContent.includes("正在整理"), "swipe into cached review renders immediately without loading flash");
       touchSwipe($("#review-screen"), leftStart, 200, rightEnd, 200);
       await wait(() => !$("#home").hidden, "swipe right switches review to home");
       check($("#units-tab").classList.contains("tab-active") && $("#units-tab").getAttribute("aria-current") === "page", "units tab active after swipe back");
