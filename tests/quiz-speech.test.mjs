@@ -546,132 +546,6 @@ test("a boundary without a start event still finishes within two polls", async t
   assert.equal(handle.timing.attempts, 1);
 });
 
-// iPhone report: speaking stays true, no boundary and no end, empty voice list.
-async function eventlessSetup(t, {start}) {
-  const env = await setup(t);
-  const {synth} = env;
-  let cancels = 0;
-  synth.getVoices = () => [];
-  synth.cancel = () => { cancels++; synth.speaking = false; };
-  synth.speak = u => { synth.player = u; synth.speaking = true; if (start) u.onstart(); };
-  const ask = (word, drain = true) => {
-    const handle = env.startSpeech(word, false, drain);
-    const state = {handle, count:0};
-    state.done = env.finishSpeech(handle, () => { state.count++; env.stopSpeech(true); });
-    return state;
-  };
-  return {...env, ask, cancels: () => cancels};
-}
-
-for (const start of [false, true]) {
-  test(`a word heard without events (start event: ${start}) is never cancelled by an estimate`, async t => {
-    const {ask, tick, cancels, status} = await eventlessSetup(t, {start});
-    // One question proves that events are missing. It keeps the full wait.
-    const first = ask("undergraduate");
-    await tick(2549);
-    assert.equal(first.count, 0);
-    await tick(1);
-    await first.done;
-    assert.equal(first.count, 1);
-    assert.equal(first.handle.timing.reason, "timeout");
-    // Later words wait 1.28 times the longest measured length, then run on.
-    for (const [word, limit] of [["teacher",1290],["undergraduate",1710]]) {
-      const before = ask(word), cancelled = cancels();
-      await tick(limit - 1);
-      assert.equal(before.count, 0, word);
-      await tick(1);
-      await before.done;
-      assert.equal(before.count, 1, word);
-      assert.equal(before.handle.timing.reason, "estimate");
-      await tick(3000);
-      assert.equal(cancels(), cancelled, "an estimate must never cancel the utterance");
-    }
-    assert.equal(status.textContent, "");
-  });
-}
-
-test("without events, unmeasured text and a next question that speaks keep the full wait", async t => {
-  const {ask, tick} = await eventlessSetup(t, {start:false});
-  const learn = ask("apple");
-  await tick(1800);
-  await learn.done;
-  for (const [word, drain, limit] of [["WTO",true,1800],["make up one's mind",true,3300],
-    ["teacher",false,1800],["undergraduate",false,2550]]) {
-    const item = ask(word, drain);
-    await tick(limit - 1);
-    assert.equal(item.count, 0, word);
-    await tick(1);
-    await item.done;
-    assert.equal(item.count, 1, word);
-  }
-});
-
-test("events that return, even late, restore the normal wait", async t => {
-  const {ask, tick, synth, cancels} = await eventlessSetup(t, {start:true});
-  for (const late of [false, true]) {
-    const learn = ask("apple");
-    await tick(1800);
-    await learn.done;
-    const item = ask("apple");
-    const cancelled = cancels();
-    if (late) {
-      await tick(1150);
-      await item.done;
-      synth.player.onboundary();
-      synth.player.onend();
-      assert.ok(item.handle.timing.late.end);
-      assert.equal(cancels(), cancelled);
-    } else {
-      await tick(600);
-      synth.player.onend();
-      await item.done;
-      assert.equal(item.handle.timing.reason, "end");
-    }
-    const next = ask("teacher");
-    await tick(1799);
-    assert.equal(next.count, 0);
-    synth.player.onend();
-    await next.done;
-    assert.equal(next.count, 1);
-  }
-});
-
-test("leaving, muting and returning to the app clear the leftover and the estimate", async t => {
-  const {ask, tick, stopSpeech, cancels, listeners} = await eventlessSetup(t, {start:false});
-  const learn = async () => { const item = ask("apple"); await tick(1800); await item.done; };
-  const estimated = async () => { const item = ask("apple"); await tick(1150); await item.done; assert.equal(item.count, 1); };
-  await learn();
-  await estimated();
-  let cancelled = cancels();
-  stopSpeech();
-  assert.equal(cancels(), cancelled + 1);
-  await estimated();
-  cancelled = cancels();
-  document.querySelector("#auto-speech").onclick();
-  assert.equal(cancels(), cancelled + 1);
-  document.querySelector("#auto-speech").onclick();
-  await estimated();
-  listeners.visibilitychange();
-  const item = ask("apple");
-  await tick(1799);
-  assert.equal(item.count, 0);
-  await tick(1);
-  await item.done;
-});
-
-test("missing events never rotate into novelty voices", async t => {
-  const {ask, tick, synth} = await eventlessSetup(t, {start:true});
-  synth.getVoices = () => [samantha, apple("Albert"), apple("Fred")];
-  const used = [];
-  for (let i = 0; i < 6; i++) {
-    const item = ask("apple");
-    used.push(synth.player.voice.name);
-    await tick(1800);
-    await item.done;
-  }
-  assert.ok(!used.includes("Albert"), used.join());
-});
-
 // WebKit sends speech events to the document that created speechSynthesis last.
 async function stolenSetup(t, {frameFails = false} = {}) {
   const env = await setup(t);
@@ -690,9 +564,9 @@ async function stolenSetup(t, {frameFails = false} = {}) {
     return frame;
   };
   const ask = (word, tap = true) => {
-    const handle = env.startSpeech(word, false, true, tap);
+    const handle = env.startSpeech(word, false, tap);
     const state = {handle, count:0};
-    state.done = env.finishSpeech(handle, () => { state.count++; env.stopSpeech(true); });
+    state.done = env.finishSpeech(handle, () => { state.count++; env.stopSpeech(); });
     return state;
   };
   return {...env, main, spoken, frames, ask};
@@ -706,7 +580,7 @@ test("lost speech events move to a fresh frame inside the next tap and advance o
   // A prompt outside a tap must not move: iOS would refuse to speak there.
   const prompt = ask("pear", false);
   assert.equal(frames.length, 0);
-  await tick(1080);
+  await tick(1800);
   await prompt.done;
   const second = ask("teacher");
   assert.equal(frames.length, 1);
@@ -732,29 +606,41 @@ test("lost speech events move to a fresh frame inside the next tap and advance o
 });
 
 for (const frameFails of [false, true]) {
-  test(`a fresh frame without events is tried once, then words use their estimated length (blocked: ${frameFails})`, async t => {
+  test(`without events in a fresh frame either, quick answers never cut a slow word (blocked: ${frameFails})`, async t => {
     const {ask, tick, frames, main} = await stolenSetup(t, {frameFails});
-    const first = ask("apple");
-    await tick(1800);
-    await first.done;
-    if (!frameFails) {
-      const second = ask("apple");
-      await tick(1799);
-      assert.equal(second.count, 0);
-      await tick(1);
-      await second.done;
+    // A cold or slow voice that needs 1500 ms, answered again 250 ms after each advance.
+    for (const word of ["desk","box","pen","apple"]) {
+      const item = ask(word);
+      const engine = frames[0] && !frameFails ? frames[0].contentWindow.speechSynthesis : main;
+      assert.equal(engine.player.text, word);
+      const cancelled = engine.cancels;
+      await tick(1500);
+      assert.equal(item.count, 0, word + " advanced while audible");
+      assert.equal(engine.cancels, cancelled, word + " cut short");
+      await tick(300);
+      await item.done;
+      assert.equal(item.count, 1);
+      await tick(250);
     }
-    for (let i = 0; i < 2; i++) {
-      const later = ask("apple");
-      await tick(1150);
-      await later.done;
-      assert.equal(later.count, 1);
-      assert.equal(later.handle.timing.reason, "estimate");
-    }
-    assert.equal(frames.length, 1);
-    if (frameFails) {
-      assert.ok(frames[0].removed);
-      assert.equal(main.player.text, "apple");
-    }
+    assert.equal(frames.length, 1, "recovery is tried once");
+    assert.equal(frames[0].removed, frameFails);
   });
 }
+
+test("a voice is not blamed for events that a fresh frame restores", async t => {
+  const {ask, tick, main, frames} = await stolenSetup(t);
+  main.getVoices = () => [samantha, apple("Fred")];
+  const first = ask("apple");
+  await tick(1800);
+  await first.done;
+  const create = document.createElement;
+  document.createElement = () => {
+    const frame = create();
+    frame.contentWindow.speechSynthesis.getVoices = main.getVoices;
+    return frame;
+  };
+  const second = ask("apple");
+  assert.equal(frames[0].contentWindow.speechSynthesis.player.voice.name, "Samantha");
+  frames[0].contentWindow.speechSynthesis.player.onend();
+  await second.done;
+});

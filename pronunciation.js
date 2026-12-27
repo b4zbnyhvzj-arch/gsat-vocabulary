@@ -17,19 +17,13 @@ if (auto) {
       localStorage.setItem("gsat:auto", String(autoEnabled));
     } catch {}
     // Mute the current utterance without invalidating an in-flight answer.
-    if (!autoEnabled) {
-      active?.abort("muted");
-      leftover?.close();
-    }
+    if (!autoEnabled) active?.abort("muted");
   };
 }
 
-// keepLeftover lets a word whose end was only estimated run on after the quiz has
-// moved to a question that does not speak by itself.
-export function stopSpeech(keepLeftover=false) {
+export function stopSpeech() {
   generation++;
   active?.abort();
-  if (keepLeftover !== true) leftover?.close();
   status.textContent="";
 }
 
@@ -86,22 +80,21 @@ function quizVoice(voices) {
 // Abbreviations, phrases and unmeasured voices keep the long wait.
 const isSamantha = v => /^com\.apple\.voice\.(super-)?compact\.en-US\.Samantha$/.test(v?.voiceURI ?? "");
 const longLimit = word => Math.max(1800, word.length * 150 + 600);
-const estimate = word => /^[a-z]+$/.test(word) ? 800 + word.length * 70 : longLimit(word);
 export const speechLimit = (word, voice) =>
-  isSamantha(voice) ? estimate(word) : longLimit(word);
+  isSamantha(voice) && /^[a-z]+$/.test(word) ? 800 + word.length * 70 : longLimit(word);
 
 // WebKit reports speech to one document per page: the last one that created its
 // speechSynthesis. When another frame takes that over, words here are still heard
 // but start, boundary and end never arrive, speaking stays true and the voice list
 // stays empty. Removing that frame does not help. A new frame of our own does.
 let eventless = false;
-let leftover = null;
 let realm = globalThis, realmFrame = null, realmTried = false;
 const heardEvent = () => { eventless=false; realmTried=false; };
 
-// Call inside a tap: iOS lets a new document speak only after a gesture.
-// If its events are missing too, words wait for their estimated length instead,
-// and are left running, never cancelled.
+// Call inside a tap: iOS lets a new document speak only after a gesture. It runs
+// only after a word already had its whole normal wait, so it never cuts speech.
+// If the new frame gets no events either, every word keeps the normal wait: the
+// engine cannot queue behind a word whose end is lost, and cancelling could cut it.
 function replaceRealm() {
   if (!eventless || realmTried) return;
   realmTried=true;
@@ -119,10 +112,12 @@ function replaceRealm() {
     realmFrame=frame;
     realm=next;
     eventless=false;
+    // The lost events were not the voice's fault.
+    failedVoices.clear();
   } catch { frame?.remove?.(); }
 }
 
-function speak(word, rate, timing, drain) {
+function speak(word, rate, timing) {
   return new Promise(resolve=>{
     let monitor, retryTimer, started=false, finished=false, retried=false;
     let retriesAllowed=true, attempt=0;
@@ -140,7 +135,7 @@ function speak(word, rate, timing, drain) {
         timing.end = performance.now();
         timing.reason = reason;
       }
-      if (ok === true && !["timeout","estimate"].includes(reason)) heardEvent();
+      if (ok === true && reason !== "timeout") heardEvent();
       if (ok !== true) cancel();
       resolve(ok);
     };
@@ -192,8 +187,8 @@ function speak(word, rate, timing, drain) {
         player.lang=voice?.lang || "en-US";
         player.rate=rate ?? 1;
         if (voice) player.voice=voice;
-        if (timing) Object.assign(timing, {voice:voice?.name, voices:voices.length, backup:realm !== globalThis,
-          attempts:retried ? 2 : 1, started:null, sound:null, flags:[]});
+        if (timing) Object.assign(timing, {voice:voice?.name, voices:voices.length,
+          backup:realm !== globalThis, attempts:retried ? 2 : 1, started:null, sound:null, flags:[]});
         player.onend=()=>{ if (current()) done(true); };
         player.onerror=e=>fail(e?.error);
         if (!rate) {
@@ -204,46 +199,15 @@ function speak(word, rate, timing, drain) {
           let staleSpeaking=Boolean(realm.speechSynthesis.speaking);
           let queuedTicks=0;
           // A stuck speaking flag must not block the next question.
-          const limit=(ms, estimated=false)=>{
+          const limit=ms=>{
             clearTimeout(timer);
             timer=setTimeout(()=>{
               if (!current()) return;
-              if (voice?.localService) {
-                if (timing.sound != null) stalledVoices.add(voiceId(voice));
-                // Another voice did not help either, so no voice is to blame.
-                else if (eventless) failedVoices.clear();
-                else failedVoices.add(voiceId(voice));
-              }
-              if (estimated) {
-                keepListening();
-                return done(true, "estimate");
-              }
+              if (voice?.localService) (timing.sound == null ? failedVoices : stalledVoices).add(voiceId(voice));
               if (timing.sound == null) eventless=true;
               done(true, "timeout");
               cancel();
             }, ms);
-          };
-          // The estimate may be wrong: let the word run and learn from late events.
-          const keepListening=()=>{
-            const late=timing.late={};
-            const heard=name=>()=>{
-              if (leftover !== mine) return;
-              late[name] ??= performance.now();
-              if (name !== "start") heardEvent();
-              if (name === "end") leftover=null;
-            };
-            const mine=leftover={player, close() {
-              leftover=null;
-              cancel();
-            }};
-            player.onstart=heard("start");
-            player.onboundary=heard("sound");
-            player.onend=heard("end");
-            player.onerror=()=>{ if (leftover === mine) leftover=null; };
-          };
-          const waitWithoutSound=()=>{
-            if (eventless && drain) limit(estimate(word), true);
-            else limit(longLimit(word));
           };
           const markStarted=(native=false)=>{
             if (!current() || nativeStarted || (started && !native)) return;
@@ -251,7 +215,7 @@ function speak(word, rate, timing, drain) {
             started=true;
             timing.start=performance.now();
             // onstart can precede the sound by a second on a cold engine.
-            if (timing.sound == null) waitWithoutSound();
+            if (timing.sound == null) limit(longLimit(word));
           };
           player.onboundary=()=>{
             if (!current() || timing.sound != null) return;
@@ -320,8 +284,8 @@ function refreshSpeech() {
   try {
     const synth=realm.speechSynthesis;
     synth?.getVoices();
-    // Whatever blocked the events may be gone. Expect them again.
-    heardEvent();
+    // Whatever took the events may be gone. Allow one more recovery.
+    realmTried=false;
     if (active && synth?.paused) synth.resume();
   } catch {}
 }
@@ -329,16 +293,14 @@ refreshSpeech();
 document.addEventListener?.("visibilitychange", refreshSpeech);
 globalThis.addEventListener?.("pageshow", refreshSpeech);
 
-// drain: the next screen will not speak by itself, so a word whose end can only
-// be estimated may be left running instead of being cancelled.
 // tap: called synchronously from the user's answer.
-export function startSpeech(text, force=false, drain=false, tap=false) {
+export function startSpeech(text, force=false, tap=false) {
   stopSpeech();
   if (tap && (force || autoEnabled)) replaceRealm();
   const current = generation;
   const speaking = Boolean((force || autoEnabled) && text);
   const timing = {requested: performance.now(), reason: "muted"};
-  const promise = speaking ? speak(text, undefined, timing, drain) : Promise.resolve(true);
+  const promise = speaking ? speak(text, undefined, timing) : Promise.resolve(true);
   return { text, current, speaking, promise, timing };
 }
 
