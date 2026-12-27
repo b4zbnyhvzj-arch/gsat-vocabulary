@@ -1,4 +1,4 @@
-import {reviewQuestions, createSpellingQuiz, meaningKeys} from "./quiz.js";
+import {reviewQuestions, createSpellingQuiz, meaningKeys, spellingCheck} from "./quiz.js";
 import {createOptionCheck, createSpellingCheck, shownWords} from "./adaptive-quiz.js";
 import {previewSenseWord} from "./sense-model.js";
 import {randomId, skillKey, senseSkillKey, skills} from "./learning-record.js";
@@ -118,18 +118,16 @@ function oneAnswerCheck(bank) {
       return !wrong.some(o => meaningKeys(o.text).some(k => keys.has(k)));
     }
     const asked = new Set(meaningKeys(q.meaning));
-    return !wrong.some(o => {
-      // An overlap this option's own row already started with is the author's choice.
-      const before = new Set(meaningKeys(o.translation ?? ""));
-      return shownWords(o.text).flatMap(meaningsOf).some(k => asked.has(k) && !before.has(k));
-    });
+    return !wrong.some(o => shownWords(o.text).flatMap(meaningsOf).some(k => asked.has(k)));
   };
 }
 
 // A review saved before sense tracking keeps its options too.
 export function reviewStillFits(session, bank) {
   const oneAnswer = oneAnswerCheck(bank);
-  return session.questions.slice(session.index).every(q => q.skill === "spelling" || oneAnswer(q));
+  let canSpell;
+  return session.questions.slice(session.index).every(q => q.skill === "spelling"
+    ? (canSpell ??= spellingCheck(bank.words))(q.wordId, q) : oneAnswer(q));
 }
 
 // Spelling in a sense round. The catalog can be older than the bank, so words

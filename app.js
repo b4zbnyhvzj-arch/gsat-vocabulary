@@ -682,7 +682,7 @@ async function resolveActiveSession() {
 
 let senseCatalogCache = { catalog: null, catalogByWord: new Map(), states: new Map(), loaded: false };
 let senseCatalogSeq = 0;
-const unitSpellingCounts = new Map();
+const unitSpellingCounts = new Map(), unitQuizCounts = new Map();
 function invalidateSenseCatalogCache() {
   senseCatalogSeq++;
   senseCatalogCache = { catalog: null, catalogByWord: new Map(), states: new Map(), loaded: false };
@@ -732,6 +732,7 @@ function buildSpellingPool(bank, unitIds, catalog = senseCatalogCache.catalog, r
 function recomputeUnitQuizState(bank) {
   unitQuizErrors.clear();
   unitSpellingCounts.clear();
+  unitQuizCounts.clear();
   for (const unit of bank.units) {
     try {
       if (quizDirection === "spelling") {
@@ -739,9 +740,13 @@ function recomputeUnitQuizState(bank) {
         unitSpellingCounts.set(unit.id, questions.length);
         if (!questions.length) throw new Error("此單元目前沒有可唯一作答的拼字題目。");
       } else {
-        createQuiz(quizReadyWords(bank.words), unit.id, { quizSettings: bank.quizSettings, reverse: reverseMode, random: () => 0.5 });
+        const questions = createQuiz(quizReadyWords(bank.words), unit.id,
+          { quizSettings: bank.quizSettings, reverse: reverseMode, random: () => 0.5, allWords: bank.words });
+        if (quizDirection !== "adaptive") unitQuizCounts.set(unit.id, questions.length);
       }
     } catch (error) {
+      // Smart quizzes pick their options from every unit.
+      if (quizDirection === "adaptive" && error.code === "no-single-answer") continue;
       unitQuizErrors.set(unit.id, error.message);
     }
   }
@@ -749,7 +754,19 @@ function recomputeUnitQuizState(bank) {
 function unitQuestionTotal(unitId, words) {
   if (unitQuizErrors.has(unitId)) return 0;
   if (quizDirection === "spelling") return unitSpellingCounts.get(unitId) ?? 0;
-  return quizReadyWords(words).length;
+  return unitQuizCounts.get(unitId) ?? quizReadyWords(words).length;
+}
+// Words this direction can ask about. Spelling counts questions separately.
+function unitReadyWords(unitId, words) {
+  return unitQuizErrors.has(unitId) ? 0 : unitQuizCounts.get(unitId) ?? quizReadyWords(words).length;
+}
+function renderDetailCount(words = selectedUnitWords()) {
+  const ready = unitReadyWords(selectedUnitId, words);
+  detailCount.textContent = formatDetailSubtitle(words, ready);
+  const left = unitQuizCounts.has(selectedUnitId) ? quizReadyWords(words).length - ready : 0;
+  const note = document.querySelector("#quiz-left-out");
+  note.hidden = !left;
+  note.textContent = left ? `有 ${numberFormat.format(left)} 個單字的選項會出現兩個以上的正確答案，這個方向不出這些題。增加單字，或修改重複的中文意思後就能出題。` : "";
 }
 async function refreshSenseCatalogUI(bank = activeBank) {
   const seq = senseCatalogSeq;
@@ -770,8 +787,7 @@ async function refreshSenseCatalogUI(bank = activeBank) {
       quizError.textContent = err;
       quizError.hidden = !err;
       startQuizButton.disabled = Boolean(err);
-      const curReady = err ? 0 : quizReadyWords(curWords).length;
-      detailCount.textContent = formatDetailSubtitle(curWords, curReady);
+      renderDetailCount(curWords);
       syncMixLimitOptions(unitQuestionTotal(selectedUnitId, curWords), unitLimit, unitCustom);
     }
     if (snap?.catalog && !home.hidden && !reviewTab.disabled && !reminderState.isSense) {
@@ -922,16 +938,13 @@ function showUnitDetail() {
   studyButton.disabled = !words.length;
   const message = unitQuizErrors.get(unitId) ?? "";
   detailTitle.textContent = unitNames.get(unitId);
-  const ready = message ? 0 : quizReadyWords(words).length;
-  detailCount.textContent = formatDetailSubtitle(words, ready);
+  renderDetailCount(words);
   detailWordBadge.textContent = formatWordCount(words.length);
   if (!senseCatalogCache.loaded && words.length > 0) {
     void senseEngine().snapshot().then(snap => {
       updateSenseCatalogCache(snap);
       if (!detail.hidden && selectedUnitId === unitId) {
-        const curWords = selectedUnitWords();
-        const curReady = (unitQuizErrors.get(unitId) ?? "") ? 0 : quizReadyWords(curWords).length;
-        detailCount.textContent = formatDetailSubtitle(curWords, curReady);
+        renderDetailCount();
       }
     }).catch(() => {});
   }
@@ -1233,8 +1246,7 @@ for (const radio of directions) {
         quizError.hidden = !error;
         startQuizButton.disabled = Boolean(error);
         const words = selectedUnitWords();
-        const ready = error ? 0 : quizReadyWords(words).length;
-        detailCount.textContent = formatDetailSubtitle(words, ready);
+        renderDetailCount(words);
         syncMixLimitOptions(unitQuestionTotal(selectedUnitId, words), unitLimit, unitCustom);
       }
       if (!reviewScreen.hidden) {
@@ -1669,10 +1681,10 @@ function beginQuiz(unitId, advanced, examples, mixed, mixLimitValue, study) {
     const { quizSettings } = activeBank;
     if (advanced && examples === null) throw new Error("無法讀取已發布例句，請連網更新後重試。");
     questions = mixed
-      ? createMixedQuiz(words, mixed, { quizSettings, reverse })
+      ? createMixedQuiz(words, mixed, { quizSettings, reverse, allWords: activeBank.words })
       : advanced
         ? createAdvancedQuiz(words, unitId, { examples, quizSettings })
-        : createQuiz(words, unitId, { quizSettings, reverse });
+        : createQuiz(words, unitId, { quizSettings, reverse, allWords: activeBank.words });
   } catch (error) {
     if (mixed) throw error;
     showUnitDetail();
@@ -1711,7 +1723,7 @@ function beginQuiz(unitId, advanced, examples, mixed, mixLimitValue, study) {
       : `共 ${questions.length} 題`
     : advanced
       ? `已發布例句 · 共 ${questions.length} 題`
-      : unitWordCounts(unitWords.length, quizReadyWords(unitWords).length);
+      : unitWordCounts(unitWords.length, totalCount);
   rememberQuiz();
   progressBar.max = questions.length;
   showScreen(quizScreen);
@@ -3877,6 +3889,7 @@ function renderHome(units, words) {
     for (const word of quizReadyWords(words)) {
       if (!unitQuizErrors.has(word.unitId)) readyCounts.set(word.unitId, readyCounts.get(word.unitId) + 1);
     }
+    for (const [id, count] of unitQuizCounts) if (readyCounts.has(id)) readyCounts.set(id, count);
   }
   for (const id of selectedUnits) if (!readyCounts.get(id)) selectedUnits.delete(id);
 

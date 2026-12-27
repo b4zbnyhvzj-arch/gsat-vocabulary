@@ -79,7 +79,7 @@ test("a wrong option that gained the asked meaning inside a longer one is not co
   const saved = round(bank, createQuiz(bank.words, "u"), "zh-en");
   assert.ok(resumeQuiz(saved, bank, null));
   assert.equal(resumeQuiz(saved, gloss(bank, {w1: ["岸", "河岸、銀行"]}), null), null);
-  // An overlap that was already there when the round started is not a change.
+  // An overlap that is there from the start is never asked.
   const shared = named(["bank", "shore", "apple", "dog"], ["銀行", "岸、銀行", "蘋果", "狗"]);
   assert.ok(resumeQuiz(round(shared, createQuiz(shared.words, "u"), "zh-en"), shared, null));
 });
@@ -245,7 +245,7 @@ test("another row spelling a wrong option with the asked meaning stops the quest
   }
 });
 
-test("a new question avoids options that another row makes right, unless there is no other way", () => {
+test("a question is left out when only options that are also right remain", () => {
   const bank = named(["bank", "shore", "apple", "dog", "cat"], ["銀行", "岸", "蘋果", "狗", "貓"]);
   const words = [...bank.words, {...bank.words[1], id: "twin", unitId: "v", chineseMeanings: ["銀行"]}];
   const wide = {...bank, words};
@@ -255,5 +255,5 @@ test("a new question avoids options that another row makes right, unless there i
     assert.ok(resumeQuiz(saved, wide, null), "an unchanged bank goes on");
   }
   const small = words.filter(w => w.id !== "w4");
-  assert.equal(createQuiz(small, "u").length, 4, "a small unit can still be practised");
+  assert.deepEqual(createQuiz(small, "u").map(q => q.wordId).sort(), ["w1", "w2", "w3"]);
 });

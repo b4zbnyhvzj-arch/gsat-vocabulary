@@ -129,7 +129,7 @@ function liveSynonyms(word,source,synonyms) {
 // An invalid row can leave the whole word without catalog senses. Reserve
 // each possible POS only for unlabeled cells. Never turn these into questions.
 function reserveRawMeanings(word, reserve) {
-  const positions = word.partOfSpeech.split(/\s*&\s*/).filter(pos => pos !== "未標示");
+  const positions = word.partOfSpeech.split(/\s*&\s*/);
   for (const meaningZh of word.chineseMeanings) {
     const mapped = word.senses?.filter(s => s.meaning === meaningZh);
     if (mapped?.length) {
@@ -141,6 +141,7 @@ function reserveRawMeanings(word, reserve) {
       // boundary so the gloss before the bracket still blocks other answers.
       let parsed = splitGloss(meaningZh, pos);
       if (!parsed.length) parsed = splitGloss(meaningZh.replace(/[()（）\[\]【】]/gu, "、"), pos);
+      if (!parsed.length && pos === "未標示") parsed = [{pos,meaningZh}];
       parsed.forEach(reserve);
     }
   }
@@ -150,7 +151,9 @@ function reserveRawMeanings(word, reserve) {
 // and words outside the selected units can make a spelling prompt ambiguous.
 export function createSpellingCheck(words, raw, conflicts = []) {
   const index = new Map(), pending = new Map();
-  const tokens = sense => glosses(sense.meaningZh).map(g => posKey(sense.pos)+":"+g);
+  // Without a part of speech, a meaning may be any of them, so it can match them all.
+  const tokens = ({pos,meaningZh}) => glosses(meaningZh).flatMap(g => [posKey(pos)+":"+g,"*:"+g]);
+  const unlabeled = pos => posKey(pos) === "未標示";
   for (const {wordId,candidate} of conflicts) {
     if (!candidate?.pos || !candidate.meaningZh) continue;
     if (!pending.has(wordId)) pending.set(wordId,[]);
@@ -173,8 +176,9 @@ export function createSpellingCheck(words, raw, conflicts = []) {
   }
   return (word, sense) => {
     if (word.kind !== "word" || !word.english.trim() || word.english.length > 200) return false;
-    const keys = tokens(sense);
-    return keys.length > 0 && keys.every(k => index.get(k)?.size === 1);
+    const names = glosses(sense.meaningZh).map(g => unlabeled(sense.pos) ? index.get("*:"+g)
+      : new Set([...index.get(posKey(sense.pos)+":"+g) ?? [],...index.get("未標示:"+g) ?? []]));
+    return names.length > 0 && names.every(set => set?.size === 1);
   };
 }
 

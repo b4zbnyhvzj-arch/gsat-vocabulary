@@ -121,11 +121,14 @@ function reportFor(bank, mistakes, index, now = Date.now()) {
         const available = !!playable(word, spec);
         const assessment = !available ? "unavailable" : !m.total ? "untested" :
           m.assessed ? "assessed" : "insufficient";
-        abilities.push({skill, ...sense, mastery: m, available, assessment, schedule: states.get(key) ?? null});
+        // Mastery already earned stays when a question is no longer asked because its
+        // options would have two right answers.
+        const supported = available || !!playable(word, spec, null, true);
+        abilities.push({skill, ...sense, mastery: m, available, supported, assessment, schedule: states.get(key) ?? null});
       }
     }
     const untested = !last && !missCount;
-    const aggregate = overall(abilities, wordLevels.get(wordId));
+    const aggregate = overall(abilities.map(a => ({...a, available: a.supported})), wordLevels.get(wordId));
     const assessment = untested ? "untested" : !aggregate.complete ? "unavailable" :
       aggregate.assessed ? "assessed" : "insufficient";
     items.push({word, wordId, textbook: books.get(word.unitId), mistake, missCount,

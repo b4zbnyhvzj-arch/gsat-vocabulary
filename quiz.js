@@ -78,7 +78,8 @@ function selectOptions(answer, candidates, exclusions, reverse, probe) {
   return selected;
 }
 
-function createQuestion(answer, pool, random, exclusions, reverse, blockedKeys) {
+// Null when no four options have exactly one right answer among them.
+function createQuestion(answer, pool, random, exclusions, reverse, blockedKeys, allowAlsoRight = false) {
   const isVerb = !reverse && verbParts.has(answer.partOfSpeech) && !isBaseOnlyVerb(answer.word.english);
   if (isVerb && !answer.verbText) {
     if (!random) return null;
@@ -89,21 +90,29 @@ function createQuestion(answer, pool, random, exclusions, reverse, blockedKeys) 
     .flatMap(c => c.word.chineseMeanings.flatMap(meaningKeys))) : null;
   const eligible = c => c.headword !== answer.headword && !c.word.chineseMeanings.includes(answer.meaning) &&
     (!isVerb || c.verbText) && (!reverse || (c.keys.length && !c.keys.some(k => blocked.has(k))));
-  // Availability uses exactly the same four-option search, without shuffling
-  // or materializing the entire distractor list for every word.
-  if (!random) return selectOptions(answer, pool, exclusions, reverse, eligible);
-  // Another row can make an option a second right answer. Use those only when a
-  // question could not be asked without them.
+  // Any row spelling an option's word, or the asked word, can make that option a second
+  // right answer. Those are never offered: only one answer is ever marked right.
   const asked = reverse ? null : meaningKeys(answer.meaning);
   const alsoRight = c => reverse ? c.keys.some(k => answer.same.has(k)) : asked.some(k => c.same.has(k));
-  const preferred = [], fallback = [], last = [];
+  const safe = c => eligible(c) && !alsoRight(c);
+  // Availability uses exactly the same four-option search, without shuffling
+  // or materializing the entire distractor list for every word.
+  if (!random) return selectOptions(answer, pool, exclusions, reverse, allowAlsoRight ? eligible : safe);
+  const preferred = [], fallback = [];
   for (const candidate of pool) {
-    if (!eligible(candidate)) continue;
-    const tier = alsoRight(candidate) ? last : candidate.parts.includes(answer.partOfSpeech) ? preferred : fallback;
+    if (!safe(candidate)) continue;
+    const tier = candidate.parts.includes(answer.partOfSpeech) ? preferred : fallback;
     tier.push(candidate);
   }
 
-  const selected = selectOptions(answer, [...shuffled(preferred, random), ...shuffled(fallback, random), ...shuffled(last, random)], exclusions, reverse);
+  let selected;
+  try {
+    selected = selectOptions(answer, [...shuffled(preferred, random), ...shuffled(fallback, random)], exclusions, reverse);
+  } catch (error) {
+    // Too few options only because the others would also be right: leave this one out.
+    if (selectOptions(answer, pool, exclusions, reverse, eligible)) return null;
+    throw error;
+  }
   const options = shuffled(selected, random).map(candidate => {
     // Source headwords provide the singular form for noun options.
     return Object.freeze({
@@ -155,17 +164,30 @@ export function reviewQuestions(bank) {
       for (const key of meaningKeys(meaning)) unit.get(entry.headword).add(key);
   }
   const heads = meaningsByHeadword([...pools.values()].flat(), bank.words);
-  return (word, {skill, meaning, partOfSpeech}, random) => {
+  let canSpell;
+  // `allowAlsoRight` only tells whether the bank has the data for a question. It is
+  // for the mastery report, never for asking.
+  return (word, {skill, meaning, partOfSpeech}, random, allowAlsoRight = false) => {
     if (!partOfSpeech || word.pendingVerbForms) return null;
-    if (skill === "spelling") return {wordId: word.id, meaning, partOfSpeech};
+    if (skill === "spelling") return (canSpell ??= spellingCheck(bank.words))(word.id, {meaning, partOfSpeech})
+      ? {wordId: word.id, meaning, partOfSpeech} : null;
     const pool = pools.get(word.unitId);
     if (!pool || pool.length < 4) return null;
     const answer = prepareWord(word, true, {...wordSettings[word.id], sense: {meaning, partOfSpeech}});
     answer.keys = meaningKeys(meaning);
     answer.same = heads.get(answer.headword);
     return createQuestion(answer, pool, random, exclusions, skill === "en-zh",
-      blocked.get(word.unitId).get(answer.headword));
+      blocked.get(word.unitId).get(answer.headword), allowAlsoRight && !random);
   };
+}
+
+// Whether a word is the only one that a spelling prompt can mean.
+export function spellingCheck(words) {
+  const preview = words.map(word => previewSenseWord(word));
+  const canSpell = createSpellingCheck(preview, new Map(words.map(w => [w.id, w])));
+  const byId = new Map(preview.map(view => [view.wordId, view]));
+  return (wordId, {meaning, partOfSpeech}) => byId.has(wordId) &&
+    canSpell(byId.get(wordId), {pos: partOfSpeech, meaningZh: meaning});
 }
 
 export function createSpellingQuiz(words, unitIds, { kinds, random = Math.random, limit } = {}) {
@@ -203,17 +225,18 @@ export function createSpellingQuiz(words, unitIds, { kinds, random = Math.random
   return { questions: Object.freeze(selected), skipped };
 }
 
-export function createMixedQuiz(words, unitIds, {quizSettings, wordIds, limit, reverse=false, random=Math.random}={}) {
+export function createMixedQuiz(words, unitIds, {quizSettings, wordIds, limit, reverse=false, random=Math.random, allWords=words}={}) {
   if (!Array.isArray(unitIds) || unitIds.length<2 || new Set(unitIds).size!==unitIds.length)
     throw Error("請勾選至少兩個不同單元。");
   if (limit !== undefined && limit !== null && (!Number.isInteger(limit) || limit < 1))
     throw Error("抽題數必須是正整數。");
   const requested=wordIds && new Set(wordIds);
+  if (requested && words.filter(w=>unitIds.includes(w.unitId) && requested.has(w.id)).length!==wordIds.length)
+    throw Error("錯題單字與所選單元不符。");
   const questions=unitIds.flatMap(unitId=>{
     const ids=requested ? words.filter(w=>w.unitId===unitId && requested.has(w.id)).map(w=>w.id) : undefined;
-    return createQuiz(words,unitId,{quizSettings,random,reverse,wordIds:ids}).map(q=>Object.freeze({...q,unitId}));
+    return createQuiz(words,unitId,{quizSettings,random,reverse,wordIds:ids,allWords}).map(q=>Object.freeze({...q,unitId}));
   });
-  if (requested && questions.length!==wordIds.length) throw Error("錯題單字與所選單元不符。");
   const mixed = shuffled(questions,random);
   return Object.freeze(limit == null ? mixed : mixed.slice(0, limit));
 }
@@ -238,8 +261,9 @@ function getRequestedIds(wordIds, words, unitWordIds) {
   return requested;
 }
 
-/** Creates an immutable round. wordIds limits answers only. random returns a number in [0, 1). */
-export function createQuiz(words, unitId, { random = Math.random, wordIds, quizSettings, reverse=false } = {}) {
+/** Creates an immutable round, without the words that have no question with a single right
+ * answer. allWords is every row whose meanings count. wordIds limits answers only. random returns a number in [0, 1). */
+export function createQuiz(words, unitId, { random = Math.random, wordIds, quizSettings, reverse=false, allWords=words } = {}) {
   const unitWords = words.filter(word => word.unitId === unitId);
   const unitWordIds = new Set(unitWords.map(word => word.id));
   const requested = wordIds === undefined ? null : getRequestedIds(wordIds, words, unitWordIds);
@@ -253,10 +277,12 @@ export function createQuiz(words, unitId, { random = Math.random, wordIds, quizS
   const exclusions = exclusionMap(quizSettings?.excludedPairs);
   const pool = unitWords.map(word => prepareWord(word, !requested || requested.has(word.id),
     Object.hasOwn(settings, word.id) ? settings[word.id] : undefined));
-  meaningsByHeadword(pool, words);
+  meaningsByHeadword(pool, allWords);
   if (reverse) for (const entry of pool) entry.keys=meaningKeys(entry.meaning??"");
   const answers = requested ? pool.filter(candidate => requested.has(candidate.word.id)) : pool;
-  const questions = shuffled(answers, random).map(answer => createQuestion(answer, pool, random, exclusions, reverse));
+  const questions = shuffled(answers, random).map(answer => createQuestion(answer, pool, random, exclusions, reverse)).filter(Boolean);
+  if (!questions.length) throw Object.assign(new Error(
+    "無法出題：這個單元的題目都會有兩個以上的正確答案。請增加單字，或修改重複的中文意思。"), {code: "no-single-answer"});
   return Object.freeze(questions);
 }
 
