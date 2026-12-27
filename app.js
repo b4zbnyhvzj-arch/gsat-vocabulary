@@ -1690,7 +1690,7 @@ function renderQuizTimings() {
 
 // Call right after advancing. The row is added once the new screen is painted.
 function recordQuizTiming(index, timing, saved) {
-  const labels = {end:"正常結束", idle:"偵測到停止", pending:"佇列未清", timeout:"沒收到結束通知，逾時換題", silent:"沒偵測到聲音，提早換題",
+  const labels = {end:"正常結束", idle:"偵測到停止", pending:"佇列未清", timeout:"沒收到結束通知，逾時換題", estimate:"沒收到結束通知，依字長換題",
     error:"播放失敗", muted:"靜音", prompt:"英選中"};
   const screen = round ? "新題" : "結算";
   const ms = value => value == null ? "—" : Math.round(value - timing.requested);

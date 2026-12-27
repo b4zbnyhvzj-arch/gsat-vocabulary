@@ -24,8 +24,8 @@ if (auto) {
   };
 }
 
-// keepLeftover lets a word that showed no sign of sound run on after the quiz
-// has moved to a question that does not speak by itself.
+// keepLeftover lets a word whose end was only estimated run on after the quiz has
+// moved to a question that does not speak by itself.
 export function stopSpeech(keepLeftover=false) {
   generation++;
   active?.abort();
@@ -86,25 +86,21 @@ function quizVoice(voices) {
 // Abbreviations, phrases and unmeasured voices keep the long wait.
 const isSamantha = v => /^com\.apple\.voice\.(super-)?compact\.en-US\.Samantha$/.test(v?.voiceURI ?? "");
 const longLimit = word => Math.max(1800, word.length * 150 + 600);
+const estimate = word => /^[a-z]+$/.test(word) ? 800 + word.length * 70 : longLimit(word);
 export const speechLimit = (word, voice) =>
-  isSamantha(voice) && /^[a-z]+$/.test(word) ? 800 + word.length * 70 : longLimit(word);
+  isSamantha(voice) ? estimate(word) : longLimit(word);
 
-// WebKit keeps speaking true until an utterance ends or is cancelled, even when
-// no sound is made, so polling it cannot reveal silence. A word boundary comes
-// with the sound itself (within 0.9 s of the request on a cold engine).
-const SILENT_WAIT = 1200;
-const KNOWN_SILENT_WAIT = 600;
-// Set once a whole normal wait passed in silence: "no-start" when the engine
-// never began the utterance, "no-sound" when it began but reported no word.
-let silence = null;
-// Some engines never report boundaries. Their silence proves nothing.
-let noBoundaries = false;
+// During a phone call an iPhone can read a word aloud without reporting a word
+// boundary or an end, and speaking stays true until cancelled. No event therefore
+// does not mean no sound. Once a whole normal wait passed like that, later words
+// wait for their estimated length instead, and are left running, never cancelled.
+let eventless = false;
 let leftover = null;
 
 function speak(word, rate, timing, drain) {
   return new Promise(resolve=>{
     let monitor, retryTimer, started=false, finished=false, retried=false;
-    let retriesAllowed=true, attempt=0, startedAt=null;
+    let retriesAllowed=true, attempt=0;
     const requested=Date.now();
     let idleDeadline=requested+1200;
     const cancel=()=>{ try { globalThis.speechSynthesis?.cancel(); } catch {} };
@@ -119,11 +115,8 @@ function speak(word, rate, timing, drain) {
         timing.end = performance.now();
         timing.reason = reason;
       }
-      if (ok === true && reason !== "timeout") {
-        silence=null;
-        if (timing?.sound == null && startedAt != null && Date.now()-startedAt >= 300) noBoundaries=true;
-      }
-      if (ok !== true && !(ok === "silent" && drain)) cancel();
+      if (ok === true && !["timeout","estimate"].includes(reason)) eventless=false;
+      if (ok !== true) cancel();
       resolve(ok);
     };
     let timer=setTimeout(()=>done(false),rate ? Math.max(10000, word.length * 180 / rate) : 7500);
@@ -156,7 +149,6 @@ function speak(word, rate, timing, drain) {
         clearInterval(monitor);
         clearTimeout(timer);
         started=false;
-        startedAt=null;
         cancel();
         timer=setTimeout(()=>done(false), Math.max(0,7500-(Date.now()-requested)));
         retryTimer=setTimeout(()=>{
@@ -187,59 +179,45 @@ function speak(word, rate, timing, drain) {
           let staleSpeaking=Boolean(speechSynthesis.speaking);
           let queuedTicks=0;
           // A stuck speaking flag must not block the next question.
-          const confirmSilence=()=>{ silence=timing.started == null ? "no-start" : "no-sound"; };
-          const limit=(ms, early=false)=>{
+          const limit=(ms, estimated=false)=>{
             clearTimeout(timer);
             timer=setTimeout(()=>{
               if (!current()) return;
               if (voice?.localService) {
                 if (timing.sound != null) stalledVoices.add(voiceId(voice));
                 // Another voice did not help either, so no voice is to blame.
-                else if (silence) failedVoices.clear();
+                else if (eventless) failedVoices.clear();
                 else failedVoices.add(voiceId(voice));
               }
-              if (early) {
-                if (drain) keepListening();
-                return done("silent", "silent");
+              if (estimated) {
+                keepListening();
+                return done(true, "estimate");
               }
-              if (timing.sound == null) confirmSilence();
+              if (timing.sound == null) eventless=true;
               done(true, "timeout");
               cancel();
             }, ms);
           };
-          // Never cut a word on a guess: let it run and learn from late events.
+          // The estimate may be wrong: let the word run and learn from late events.
           const keepListening=()=>{
             const late=timing.late={};
-            const confirm=setTimeout(confirmSilence, longLimit(word));
             const heard=name=>()=>{
               if (leftover !== mine) return;
               late[name] ??= performance.now();
-              clearTimeout(confirm);
-              silence=null;
-              if (name === "start") startedAt ??= Date.now();
-              if (name === "sound") noBoundaries=false;
-              if (name === "end") {
-                if (late.sound == null && startedAt != null && Date.now()-startedAt >= 300) noBoundaries=true;
-                leftover=null;
-              }
+              if (name !== "start") eventless=false;
+              if (name === "end") leftover=null;
             };
             const mine=leftover={player, close() {
               leftover=null;
-              clearTimeout(confirm);
               cancel();
             }};
             player.onstart=heard("start");
             player.onboundary=heard("sound");
             player.onend=heard("end");
-            player.onerror=()=>{
-              if (leftover !== mine) return;
-              leftover=null;
-              clearTimeout(confirm);
-            };
+            player.onerror=()=>{ if (leftover === mine) leftover=null; };
           };
-          const waitForSound=()=>{
-            if (!noBoundaries && (drain || silence === "no-start"))
-              limit(silence ? KNOWN_SILENT_WAIT : SILENT_WAIT, true);
+          const waitWithoutSound=()=>{
+            if (eventless && drain) limit(estimate(word), true);
             else limit(longLimit(word));
           };
           const markStarted=(native=false)=>{
@@ -248,13 +226,12 @@ function speak(word, rate, timing, drain) {
             started=true;
             timing.start=performance.now();
             // onstart can precede the sound by a second on a cold engine.
-            if (timing.sound == null) waitForSound();
+            if (timing.sound == null) waitWithoutSound();
           };
           player.onboundary=()=>{
             if (!current() || timing.sound != null) return;
             timing.sound=performance.now();
-            silence=null;
-            noBoundaries=false;
+            eventless=false;
             staleSpeaking=false;
             observedSpeaking=true;
             markStarted(true);
@@ -263,8 +240,6 @@ function speak(word, rate, timing, drain) {
           player.onstart=()=>{
             if (!current()) return;
             timing.started ??= performance.now();
-            startedAt ??= Date.now();
-            if (silence === "no-start") silence=null;
             staleSpeaking=false;
             observedSpeaking ||= speechSynthesis.speaking;
             markStarted(true);
@@ -320,8 +295,8 @@ function refreshSpeech() {
   try {
     const synth=globalThis.speechSynthesis;
     synth?.getVoices();
-    // A call may have ended while the app was away. Give sound a full chance again.
-    silence=null;
+    // A call may have ended while the app was away. Expect events again.
+    eventless=false;
     if (active && synth?.paused) synth.resume();
   } catch {}
 }
@@ -329,8 +304,8 @@ refreshSpeech();
 document.addEventListener?.("visibilitychange", refreshSpeech);
 globalThis.addEventListener?.("pageshow", refreshSpeech);
 
-// drain: the next screen will not speak by itself, so a word that shows no sign
-// of sound may be left running instead of being cancelled.
+// drain: the next screen will not speak by itself, so a word whose end can only
+// be estimated may be left running instead of being cancelled.
 export function startSpeech(text, force=false, drain=false) {
   stopSpeech();
   const current = generation;
