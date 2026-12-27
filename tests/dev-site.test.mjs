@@ -73,3 +73,33 @@ test("DEV version lookup survives an abandoned request and caches only completed
   assert.equal((await (await get()).json()).commit,sha);
   assert.equal(calls,2);
 });
+
+import {execFileSync} from "node:child_process";
+import {mkdtempSync, mkdirSync, writeFileSync, rmSync, copyFileSync} from "node:fs";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+
+test("Sites blank build preserves the committed environment and packages without a source", t => {
+  const cwd=mkdtempSync(join(tmpdir(),"gsat-sites-"));
+  t.after(()=>rmSync(cwd,{recursive:true,force:true}));
+  const run=(cmd,...args)=>execFileSync(cmd,args,{cwd,env:{...process.env,GSAT_SHEET_ID:""},stdio:"pipe"});
+  run("git","clone","-q","--no-local",process.cwd(),".");
+  run("git","switch","-C","develop");
+  copyFileSync("scripts/dev.mjs",join(cwd,"scripts/dev.mjs"));
+  const build=(...args)=>run(process.execPath,"scripts/dev.mjs",...args);
+  assert.throws(()=>build("build"),/gsat-sheet/);
+  writeFileSync(join(cwd,".git/gsat-sheet"),"invalid");
+  assert.throws(()=>build("build"),/正確的私人題庫/);
+  assert.throws(()=>build("--blank-source"),/requires DEV build/);
+  const file=join(cwd,"environment.js");
+  const original=readFileSync(file);
+  writeFileSync(file,original.toString().replace('= ""','= "invalid"'));
+  assert.throws(()=>build("build","--blank-source"),/blank environment/);
+  writeFileSync(file,original);
+  build("build","--blank-source");
+  assert.deepEqual(readFileSync(join(cwd,"dist/environment.js")),original);
+  mkdirSync(join(cwd,"site/.openai"),{recursive:true});
+  writeFileSync(join(cwd,"site/.openai/hosting.json"),JSON.stringify({project_id:"appgprj_6b2d3f19ca788191abd450cb40c53bec"}));
+  run(process.execPath,"scripts/dev-site/package.mjs","site");
+  assert.ok(readFileSync(join(cwd,"site/dist/server/index.js"),"utf8").includes('"sense-review.js"'));
+});

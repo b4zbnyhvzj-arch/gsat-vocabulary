@@ -1,10 +1,15 @@
-import {buildSession, current, nextSession, summary} from "./review-session.js";
+import {buildSession, current, nextSession, summary,
+  startSenseSession, currentSense, nextSenseSession, senseSummary} from "./review-session.js";
 export {questionSource} from "./review-session.js";
-import {recordAnswer, skillKey, senseKey, independentRecall} from "./learning-record.js";
+import {recordAnswer, randomId, skillKey, senseKey, senseSkillKey, independentRecall} from "./learning-record.js";
 import {masteryIndex, mastery, overall, masteryRatio, schoolDay, DAY, MASTERY} from "./mastery.js";
 import {schedule} from "./review-scheduler.js";
 import {confusions} from "./confusion.js";
 import {reviewQuestions} from "./quiz.js";
+import {SENSE_MASTERY_CONFIG, replaySenses, summarizeWord, adaptiveSummary} from "./sense-mastery.js";
+export {senseView, adaptiveSummary} from "./sense-mastery.js";
+import {createSenseFactory, planAdaptive, disambiguationMode, emptyMix} from "./adaptive-quiz.js";
+import {analyzeSenses, selectSenses, buildDaily, legacyMistakes} from "./sense-review.js";
 
 export const REVIEW = Object.freeze({
   limit: 20, cooldown: 600000, confusionDays: 30,
@@ -324,7 +329,7 @@ export function reviewEngine(data, revision, policy = schedule) {
         ? dailyQuestions(recommendReview(report, options.fallback).picks)
         : selectReview(report, options);
       if (options.mode === "study") return {status: picks.length ? "study" : "empty", words: picks.map(p => p.word)};
-      if ((await store.load())?.status === "active") throw Error("請先繼續未完成的複習。");
+      if ((await store.load())?.status === "active" || (await store.senseSession?.())?.status === "active") throw Error("請先繼續未完成的複習。");
       if (!picks.length) return {status:"empty", skipped:[], reason:"no-eligible-mistakes"};
       const session = buildSession(bank, picks, options);
       if (session.status === "active") await store.save(session);
@@ -354,5 +359,262 @@ export function reviewEngine(data, revision, policy = schedule) {
         return {event, snapshot};
       });
     },
+  };
+}
+
+const findMeta = (rows, kind, id = "current") =>
+  rows.find(r => r.id[0] === "sense-v1" && r.id[2] === kind && r.id[3] === String(id))?.value;
+const metaRow = (revision, kind, id, value) => ({id: ["sense-v1", revision ?? "", kind, String(id)], value});
+
+export function senseReviewEngine(data, revision, policy = schedule) {
+  let cached = null;
+  const invalidate = () => { cached = null; };
+
+  function checkRevision(tx) {
+    if (tx.guard.revision !== revision) throw Error("其他分頁已還原備份。請重新開啟 App 以載入最新資料。");
+  }
+
+  const get = async (tx,kind,id) => tx.getMeta ? tx.getMeta(kind,id) : findMeta(await tx.metadata(),kind,id);
+  async function loadEvidence(tx) {
+    checkRevision(tx);
+    const decisions = tx.decisionCount ? await tx.decisionCount() :
+      (await tx.metadata()).filter(r=>r.id[2]==="decision").length;
+    const key = JSON.stringify([decisions,tx.bindingPending,tx.guard.revision, tx.guard.epoch, tx.guard.sequence,
+      tx.guard.bankToken, SENSE_MASTERY_CONFIG.version]);
+    if (cached && cached.key === key) return cached;
+    const evidence = await tx.read();
+    const states = evidence.catalog ? replaySenses(evidence) : new Map();
+    cached = {key, evidence, states};
+    return cached;
+  }
+
+  function makeContext(bank, evidence, states, now, extra = {}) {
+    return {
+      bank,
+      catalog: evidence.catalog,
+      states,
+      now,
+      events: evidence.events,
+      source: extra.source,
+      synonyms: extra.synonyms,
+      ...(extra.approvedPairs !== undefined ? {approvedPairs: extra.approvedPairs} : {}),
+      ...(extra.strict !== undefined ? {strict: extra.strict} : {}),
+    };
+  }
+
+  return {
+    // Dispatch resume, abandon and finish to the owning engine by version.
+    activeSession: () => data.withSense(null,async tx=>{
+      checkRevision(tx);
+      const legacy = await tx.load();
+      if (legacy?.status==="active") return legacy;
+      const session = await get(tx,"session");
+      return session?.status==="active" ? session : null;
+    }),
+
+    query: (bank, now = Date.now(), options = {}) => data.withSense(null, async tx => {
+      const {evidence, states} = await loadEvidence(tx);
+      if (!evidence.catalog) return {items: [], cards: [], legacy: legacyMistakes(evidence), now};
+      const ctx = makeContext(bank, evidence, states, now, options);
+      const {probe} = createSenseFactory(ctx);
+      return analyzeSenses(evidence, ctx, probe, summarizeWord);
+    }),
+
+    snapshot: () => data.withSense(null, async tx => {
+      const {evidence, states} = await loadEvidence(tx);
+      return {catalog: evidence.catalog, states, legacy: legacyMistakes(evidence), guard: tx.guard};
+    }),
+
+    plan: (bank, scope = {}) => data.withSense(null, async tx => {
+      const {evidence, states} = await loadEvidence(tx);
+      if (!evidence.catalog) return {questions: [], insights: {}, mix: emptyMix(), skipped: [],
+        beforeStates: states, status: "empty", disambiguationMode:disambiguationMode(scope)};
+      const ctx = makeContext(bank, evidence, states, scope.now ?? Date.now(), scope);
+      return {...planAdaptive(ctx, scope), beforeStates: states};
+    }),
+
+    // Result screen only. This replays history once, so never call it per answer.
+    adaptiveSummary: (beforeStates, answers) => data.withSense(null, async tx => {
+      const {states} = await loadEvidence(tx);
+      return adaptiveSummary(beforeStates, states, answers);
+    }),
+
+    start: (bank, options = {}) => data.withSense(null, async tx => {
+      checkRevision(tx);
+      if (options.mode !== "study" && ((await get(tx,"session"))?.status === "active" ||
+          (await tx.load())?.status === "active")) {
+        throw Error("請先繼續未完成的複習。");
+      }
+      const {evidence, states} = await loadEvidence(tx);
+      if (!evidence.catalog) return {status: "empty", skipped: []};
+      const now = options.now ?? Date.now();
+      const ctx = makeContext(bank, evidence, states, now, options);
+      const {probe, build} = createSenseFactory(ctx);
+      const report = analyzeSenses(evidence, ctx, probe, summarizeWord);
+      const mode = options.mode ?? "smart";
+      const picks = selectSenses(report, options);
+      if (mode === "study") {
+        return {
+          status: picks.length ? "study" : "empty",
+          words: picks.map(p => p.word),
+          senseIds: picks.map(p => p.sense.senseId),
+          skipped: [],
+        };
+      }
+      if (!picks.length) return {status: "empty", skipped: []};
+      const random = options.random ?? Math.random;
+      let plan;
+      if (mode === "daily") {
+        plan = buildDaily(picks, build, random);
+      } else {
+        const questions = [], skipped = [];
+        for (const pick of picks) {
+          const q = build(pick.sense.senseId, pick.skill, random);
+          if (q) questions.push(q);
+          else skipped.push({wordId: pick.word.id, senseId: pick.sense.senseId, reason: "unavailable"});
+        }
+        plan = {questions, skipped, status: questions.length ? "active" : "empty"};
+      }
+      if (!plan.questions.length) return {status: "empty", skipped: plan.skipped};
+      const retries = options.retries ?? 2;
+      const session = startSenseSession(plan, mode, retries, tx.guard, evidence.catalog.map.generation);
+      // Save references, not a trusted eligibility flag. Recheck each wrong event
+      // by primary key on submit; older sessions and legacy bindings use replay.
+      const wanted = new Set(session.questions.map(q=>q.senseId));
+      session.wrongIds = {};
+      for (const event of evidence.events) {
+        const id = event.evidence?.senseId;
+        if (wanted.has(id) && event.isCorrect===false) session.wrongIds[id]=event.id;
+      }
+      await tx.put([metaRow(tx.guard.revision, "session", "current", session)]);
+      return session;
+    }),
+
+    resume: () => data.withSense(null, async tx => {
+      checkRevision(tx);
+      const session = await get(tx, "session");
+      if (!session) return null;
+      if (session.status === "completed") return session;
+      const head = await get(tx, "head");
+      const catalog = head?.enabled ? await get(tx, "generation", head.generation) : null;
+      if (!catalog || session.version !== 2 || session.generation !== head.generation) {
+        return {id: session.id ?? "unknown", status: "incompatible"};
+      }
+      try {
+        currentSense(session, session.questions?.[session.index]?.id);
+      } catch {
+        return {id: session.id ?? "unknown", status: "incompatible"};
+      }
+      const activeIds = new Set(catalog.map.entries.filter(e => e.state === "active").map(e => e.senseId));
+      if (session.questions.slice(session.index).some(q => !activeIds.has(q.senseId))) {
+        return {id: session.id, status: "incompatible"};
+      }
+      return session;
+    }),
+
+    submit: (token, response, options = {}) => data.withSense(null, async tx => {
+      checkRevision(tx);
+      const head = await get(tx, "head");
+      const session = await get(tx, "session");
+      if (!head?.enabled || !session || session.generation !== head.generation) {
+        throw Error("請先結束舊版詞義複習。");
+      }
+      const q = currentSense(session, token);
+      const wrongId = session.wrongIds?.[q.senseId];
+      if (wrongId && tx.attempt) {
+        const wrong = await tx.attempt(wrongId);
+        if (wrong?.wordId!==q.wordId || wrong.evidence?.senseId!==q.senseId || wrong.isCorrect!==false)
+          throw Error("此詞義沒有答錯紀錄。");
+      } else if (!(await loadEvidence(tx)).states.get(q.senseId)?.everWrong) {
+        throw Error("此詞義沒有答錯紀錄。");
+      }
+      const event = recordAnswer(q, response, {
+        sessionId: session.id,
+        mode: session.mode,
+        hinted: options.hinted,
+        now: options.now,
+        elapsedMs: options.elapsedMs,
+      });
+      const next = nextSenseSession(session, event);
+      const prior = await get(tx, "schedule", senseSkillKey(q.senseId, q.skill)) ?? null;
+      await tx.commit({
+        event,
+        upload: false,
+        schedule: policy,
+        sense: {guard: tx.guard, session: next, prior},
+      });
+      invalidate();
+      return next;
+    }),
+
+    quiz: (q, response, context, progress) => {
+      const event = recordAnswer(q, response, context);
+      return data.withSense(null, async tx => {
+        checkRevision(tx);
+        const prior = await get(tx, "schedule", senseSkillKey(q.senseId, q.skill)) ?? null;
+        const snapshot = {
+          ...progress,
+          completedAt: event.at,
+          totalQuestions: progress.totalQuestions + 1,
+          correctCount: progress.correctCount + Number(event.isCorrect),
+        };
+        await tx.commit({
+          event,
+          snapshot,
+          alias: context.alias,
+          upload: Boolean(context.upload) && event.skill !== "context-sense",
+          schedule: policy,
+          sense: {guard: tx.guard, prior},
+        });
+        invalidate();
+        return {event, snapshot};
+      });
+    },
+
+    confirm: (senseId, familiar) => data.withSense(null, async tx => {
+      checkRevision(tx);
+      if (typeof familiar !== "boolean" || typeof senseId !== "string" || !senseId.trim()) {
+        throw Error("無效的詞義確認參數。");
+      }
+      const rows = tx.decisions ? await tx.decisions() : await tx.metadata();
+      const head = await get(tx,"head");
+      const catalog = head?.enabled ? await get(tx,"generation",head.generation) : null;
+      if (!catalog || !catalog.map.entries.some(e => e.senseId === senseId)) {
+        throw Error("找不到指定的詞義紀錄。");
+      }
+      const order = rows
+        .filter(r => r.id[0] === "sense-v1" && r.id[2] === "decision")
+        .reduce((max, r) => Math.max(max, r.value?.order ?? 0), 0) + 1;
+      const id = randomId();
+      await tx.put([metaRow(tx.guard.revision, "decision", id, {
+        id, senseId, sequence: tx.guard.sequence, order, familiar,
+      })]);
+      invalidate();
+    }),
+
+    abandon: id => data.withSense(null, async tx => {
+      checkRevision(tx);
+      const session = await get(tx,"session");
+      if (!session || session.status !== "active") return null;
+      if (id && session.id !== id) throw Error("工作階段已變更，請重新確認。");
+      await tx.put([metaRow(tx.guard.revision, "session", "current", null)]);
+      invalidate();
+      return session;
+    }),
+
+    finish: id => data.withSense(null, async tx => {
+      checkRevision(tx);
+      const session = await get(tx,"session");
+      if (!session || session.id !== id || session.status !== "completed") {
+        throw Error("工作階段未完成或已變更。");
+      }
+      const {evidence} = await loadEvidence(tx);
+      if (!evidence.catalog) throw Error("詞義資料未啟用。");
+      const lastId = session.answers.at(-1)?.id;
+      const end = lastId ? evidence.events.findLastIndex(e => e.id === lastId) : -1;
+      const sliced = end >= 0 ? evidence.events.slice(0, end + 1) : evidence.events;
+      const statesAtEnd = replaySenses({...evidence, events: sliced});
+      return senseSummary(session, statesAtEnd);
+    }),
   };
 }

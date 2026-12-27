@@ -43,6 +43,7 @@
       </section>
 
       <input id="restore-file" type="file" accept=".json,application/json" hidden>
+      <input id="sense-restore-file" type="file" accept=".json,application/json" hidden>
       <input id="bank-file" type="file" accept=".json,application/json" hidden>
       <input id="snapshot-file" type="file" accept=".json,application/json" hidden>
 
@@ -114,12 +115,15 @@
 
         <div id="mix-panel" class="mix-dock" hidden>
           <div class="mix-dock-inner">
-            <fieldset class="segmented direction" data-active="0">
+            <fieldset class="segmented direction direction-adaptive" data-active="0">
               <legend class="visually-hidden">測驗方向</legend>
               <span class="segmented-thumb" aria-hidden="true"></span>
               <label><input type="radio" name="home-direction" value="zh" checked><span>中選英</span></label>
               <label><input type="radio" name="home-direction" value="en"><span>英選中</span></label>
+              <label><input type="radio" name="home-direction" value="spelling"><span>拼字</span></label>
+              <label><input type="radio" name="home-direction" value="adaptive"><span>智慧測驗</span></label>
             </fieldset>
+            <p id="home-direction-desc" class="footnote direction-desc"></p>
             <div class="mix-meta-row">
               <span id="mix-count" class="mix-count" role="status"></span>
               <div class="mix-links">
@@ -166,12 +170,15 @@
             <span>學習</span>
           </button>
           <div class="detail-quiz-box">
-            <fieldset class="segmented direction" data-active="0">
+            <fieldset class="segmented direction direction-adaptive" data-active="0">
               <legend class="visually-hidden">測驗方向</legend>
               <span class="segmented-thumb" aria-hidden="true"></span>
               <label><input type="radio" name="unit-direction" value="zh" checked><span>中選英</span></label>
               <label><input type="radio" name="unit-direction" value="en"><span>英選中</span></label>
+              <label><input type="radio" name="unit-direction" value="spelling"><span>拼字</span></label>
+              <label><input type="radio" name="unit-direction" value="adaptive"><span>智慧測驗</span></label>
             </fieldset>
+            <p id="unit-direction-desc" class="footnote direction-desc"></p>
             <div id="unit-limit-row" class="mix-limit-row">
               <label for="unit-limit" class="mix-limit-label">隨機抽題</label>
               <div class="mix-limit-controls">
@@ -416,6 +423,7 @@
           <article class="learn-primary">
             <div class="learn-meta-row">
               <span id="study-pos" class="pos-pill"></span>
+              <span id="study-sense-summary" class="badge badge-neutral learn-sense-summary" hidden></span>
             </div>
 
             <div class="learn-head-row">
@@ -513,6 +521,8 @@
         </div>
 
         <div id="quiz-options" class="quiz-options" role="group" aria-labelledby="question-meaning"></div>
+        <p id="quiz-other-senses" class="quiz-other-senses" hidden></p>
+        <div id="quiz-sense-example" class="quiz-sense-example" hidden></div>
 
         <div class="speech-bar">
           <button id="auto-speech" type="button" class="learn-toggle-btn" aria-pressed="true">
@@ -557,8 +567,14 @@
 
         <div id="result-mistakes-section" class="group-section" hidden>
           <p id="mistakes-title" class="group-header">本輪答錯的單字</p>
-          <p id="no-mistakes" class="group-list empty-inline-row">本輪沒有答錯的單字。</p>
+          <p id="no-mistakes" class="group-list empty-inline-row" hidden>本輪沒有答錯的單字。</p>
           <ul id="mistake-list" class="group-list mistake-list" role="list" hidden></ul>
+        </div>
+
+        <div id="result-adaptive-section" class="group-section" hidden>
+          <p class="group-header">這次的變化</p>
+          <ul id="result-adaptive-list" class="group-list result-adaptive-list" role="list" hidden></ul>
+          <p id="result-adaptive-note" class="footnote group-footer" hidden></p>
         </div>
 
         <div id="result-schedule-section" class="group-section" hidden>
@@ -756,6 +772,12 @@
             <ul id="review-list" class="group-list review-list" role="list"></ul>
             <button id="review-more" class="btn btn-block review-more-btn" type="button" hidden>顯示更多單字</button>
           </div>
+
+          <div id="review-legacy-section" class="group-section" hidden>
+            <p class="group-header">舊版未歸義錯題</p>
+            <p id="review-legacy-desc" class="footnote group-footer"></p>
+            <button id="review-legacy-start" class="btn btn-tinted btn-block" type="button">練習舊版未歸義錯題</button>
+          </div>
         </div>
       </section>
 
@@ -895,6 +917,30 @@
           <p class="footnote group-footer">完整備份包含題庫、錯題紀錄與測驗成績；逐題作答可另外下載。逐題紀錄和未完成複習僅存在此裝置，還原後會重新評估掌握度。</p>
         </div>
 
+        <!-- 詞義學習紀錄（私人備份與遷移控制） -->
+        <div class="group-section">
+          <p class="group-header">詞義學習紀錄（私人備份）</p>
+          <div class="group-list">
+            <button id="backup-sense-private" type="button" class="list-row list-row-button">
+              <span class="row-label">匯出詞義私人備份 JSON</span>
+              <svg class="row-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18l6-6-6-6"></path></svg>
+            </button>
+            <button id="restore-sense-private" type="button" class="list-row list-row-button">
+              <span class="row-label">還原詞義私人備份（限空白環境）</span>
+              <svg class="row-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18l6-6-6-6"></path></svg>
+            </button>
+            <button id="rollback-sense-migration" type="button" class="list-row list-row-button">
+              <span class="row-label row-danger">回滾詞義遷移</span>
+              <svg class="row-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18l6-6-6-6"></path></svg>
+            </button>
+            <button id="enable-sense-migration" type="button" class="list-row list-row-button" hidden>
+              <span class="row-label row-accent">重新啟用詞義學習系統</span>
+              <svg class="row-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18l6-6-6-6"></path></svg>
+            </button>
+          </div>
+          <p id="sense-backup-status" class="footnote group-footer" role="status">私人備份含完整詞義對照、逐題紀錄與掌握度，與上方一般兩鍵備份分開管理；回滾僅切回先前視圖，不會刪除已作答紀錄。</p>
+        </div>
+
         <!-- 關於 -->
         <div class="group-section">
           <p class="group-header">關於</p>
@@ -905,7 +951,7 @@
             </div>
             <div class="list-row list-row-static">
               <span class="row-label">版本</span>
-              <span class="row-value app-version">v0.16.1</span>
+              <span class="row-value app-version">v0.19.4</span>
             </div>
             <div class="list-row list-row-static">
               <span class="row-label">離線狀態</span>
@@ -918,7 +964,7 @@
           <p id="update-status" class="footnote group-footer" role="status"></p>
           <details id="quiz-timings" class="disclosure-card settings-disclosure" hidden>
             <summary>換題計時（DEV）</summary>
-            <p class="footnote">從點選答案起算，單位為毫秒。語音時間依瀏覽器回報。只顯示本頁最近 10 次答對後的換題，最新一筆在上方。英選中不列入。</p>
+            <p class="footnote">單位為毫秒，從點選答案起算，量到新題畫面出現。「發聲到新題」包含念字、語音結尾的靜音，以及等候結束通知的時間。瀏覽器不會回報聲音真正停止的時刻，所以無法單獨列出聽到的停頓。「開始通知」是語音引擎回報開始，「發聲」是念到第一個字，「狀態」是瀏覽器的朗讀旗標，不代表真的有聲音。「—」表示瀏覽器沒有回報。英選中答對固定停留 400 毫秒。只保留本頁最近 10 次答對，最新在上。</p>
             <ol class="footnote"></ol>
           </details>
         </div>

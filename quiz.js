@@ -1,3 +1,5 @@
+import {previewSenseWord} from "./sense-model.js";
+import {createSpellingCheck} from "./adaptive-quiz.js";
 import {isBaseOnlyVerb} from "./verb-lexicon.js";
 
 const verbParts = new Set(["v.", "vt.", "vi."]);
@@ -147,6 +149,41 @@ export function reviewQuestions(bank) {
     return createQuestion(answer, pool, random, exclusions, skill === "en-zh",
       blocked.get(word.unitId).get(answer.headword));
   };
+}
+
+export function createSpellingQuiz(words, unitIds, { kinds, random = Math.random, limit } = {}) {
+  if (!Array.isArray(unitIds) || unitIds.length === 0) throw Error("請選擇至少一個單元。");
+  if (limit !== undefined && limit !== null && (!Number.isInteger(limit) || limit < 1)) {
+    throw Error("抽題數必須是正整數。");
+  }
+  const preview = words.map(word => previewSenseWord(word, {kinds}));
+  const canSpell = createSpellingCheck(preview, new Map(words.map(w => [w.id, w])));
+  const scope = new Set(unitIds);
+  const buildable = [];
+  let skipped = 0;
+  for (const [i, word] of words.entries()) {
+    if (!scope.has(word.unitId)) continue;
+    const {english, senses} = preview[i];
+    if (!senses.length) skipped++;
+    for (const sense of senses) {
+      const {pos:partOfSpeech, meaningZh:meaning} = sense;
+      if (word.pendingVerbForms || !canSpell(preview[i], sense)) {
+        skipped++;
+        continue;
+      }
+      buildable.push(Object.freeze({
+        wordId: word.id,
+        unitId: word.unitId,
+        english,
+        partOfSpeech,
+        meaning,
+        options: Object.freeze([]),
+      }));
+    }
+  }
+  const mixed = shuffled(buildable, random);
+  const selected = limit == null ? mixed : mixed.slice(0, limit);
+  return { questions: Object.freeze(selected), skipped };
 }
 
 export function createMixedQuiz(words, unitIds, {quizSettings, wordIds, limit, reverse=false, random=Math.random}={}) {

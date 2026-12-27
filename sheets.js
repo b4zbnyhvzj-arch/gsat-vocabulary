@@ -79,7 +79,7 @@ export function prepareSheets(bank, [index, rows, legacy], baseline=new Map()) {
     aliases.set(id,id);
   }
   check(ids.size && [...units.values()].every(g=>g.left===0));
-  return {bank:validateBank(next), aliases, imported, studyRows};
+  return {bank:validateBank(next), aliases, imported, studyRows, kinds:extractKinds(rows,aliases)};
 }
 
 // Overlay the read-only Sheet on study cards only. Never persist it in the quiz bank.
@@ -152,6 +152,31 @@ export function parseSheetRanges([[a,...index],[b,...rows],[c,...legacy]], requi
   return [index,words,legacy.filter(r=>r[11]).map(r=>[r[0],r[2],r[11]])];
 }
 
+// Optional tab: one row is one example for one sense. Senses are named by word
+// ID, part of speech and gloss, because each device creates its own sense IDs.
+export const senseExampleHeaders = ["例句 ID","單字 ID","英文標準詞形","詞性","中文義項","英文例句","例句中譯","核對狀態","核對者","備註"];
+const exampleStates = ["待核對","已核對","可出題"];
+
+// Returns null when this is not the expected tab. A bad row is skipped, never guessed.
+export function parseSenseExamples([header,...values] = []) {
+  if (!senseExampleHeaders.slice(0,9).every((name,i) => header?.[i] === name)) return null;
+  const ids = new Set();
+  return values.map(row => Array.from({length:9},(_,i) => String(row[i] ?? "").trim())).filter(row => {
+    if (row.slice(0,7).some(cell => !cell) || !exampleStates.includes(row[7]) || ids.has(row[0])) return false;
+    return ids.add(row[0]);
+  });
+}
+
+// A device keeps the parsed rows. Check them again, as storage can be damaged.
+export const parseStoredSenseExamples = raw =>
+  parseSenseExamples([senseExampleHeaders,...JSON.parse(raw || "[]")]);
+
+// Requested apart from the word tabs: a missing tab fails a whole batchGet.
+export async function readSenseExamples(token) {
+  try { return parseSenseExamples((await ranges(token,["'詞義例句'!A1:I"]))[0]); }
+  catch { return null; }
+}
+
 // A unique named range and its row are committed atomically. A concurrent
 // retry cannot append the same UUID even if the first response was lost.
 export async function upload(token, events) {
@@ -212,4 +237,56 @@ function checkClient(id) {
 export async function verifySource(id) {
   const bytes=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(id));
   if (Array.from(new Uint8Array(bytes),n=>n.toString(16).padStart(2,"0")).join("")!=="7f3aa9f3ffd82b0a4ffac45b3548cb32c216bdb0b1f840f7c6ccd7d71cf7c3bb") throw Error("請選取正確的私人題庫檔。");
+}
+
+// Preserve the original G column even when verb-form inference took precedence.
+export function extractKinds(rows,aliases) {
+  const kinds = new Map(rows.map(row => [row[0], row[6]]));
+  return new Map([...aliases].filter(([,remote])=>kinds.get(remote)).map(([local,remote]) => [local,kinds.get(remote)]));
+}
+
+export function senseSource(rows, aliases, studyRows, options={}) {
+  return {...options, aliases, studyRows,
+    kinds:rows.length ? extractKinds(rows,aliases) : options.kinds ?? new Map()};
+}
+
+// Two-pass shrink-first rollback guarantees total storage never exceeds the
+// pre-write footprint during recovery, even when one key shrinks and another grows.
+export function writeSyncStorageAtomically(storage, entries) {
+  const snapshots = entries.map(([key, next]) => ({
+    key,
+    prev: storage.getItem(key),
+    next,
+  }));
+  const written = [];
+  try {
+    for (const item of snapshots) {
+      if (item.next === null) storage.removeItem(item.key);
+      else storage.setItem(item.key, item.next);
+      written.push(item);
+    }
+  } catch (writeError) {
+    const rollbackErrors = [];
+    const restore = item => {
+      try {
+        if (item.prev === null) storage.removeItem(item.key);
+        else storage.setItem(item.key, item.prev);
+      } catch (err) {
+        rollbackErrors.push({key: item.key, error: err});
+      }
+    };
+    const reversed = [...written].reverse();
+    // Pass 1: free space first (keys that grew or were newly created).
+    for (const item of reversed) {
+      const nextLen = item.next === null ? 0 : item.next.length;
+      if (item.prev === null || item.prev.length < nextLen) restore(item);
+    }
+    // Pass 2: restore remaining keys (keys that shrank or stayed the same size).
+    for (const item of reversed) {
+      const nextLen = item.next === null ? 0 : item.next.length;
+      if (item.prev !== null && item.prev.length >= nextLen) restore(item);
+    }
+    if (rollbackErrors.length) writeError.rollbackErrors = rollbackErrors;
+    throw writeError;
+  }
 }

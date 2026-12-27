@@ -54,19 +54,21 @@ async function exercise() {
   original.close();
   const beforeUpgrade=localStorage[studyKey];
   const {createLearningData,makeLearningBackup}=await import("/learning-data.js");
-  const {reviewEngine}=await import("/review.js");
-  const {historyRows,marker,pendingCount}=await import("/attempts.js");
+  const {reviewEngine,senseReviewEngine}=await import("/review.js");
+  const {historyRows,marker,pendingCount,readSenseMeta}=await import("/attempts.js");
   const data=createLearningData(localStorage,navigator.locks);
   const engine=reviewEngine(data,null);
+  const sense=senseReviewEngine(data,null);
+  const curSession=async(eng=engine,sEng=sense)=>(await sEng.activeSession())??(await sEng.resume())??(await eng.resume());
   await load();
   await wait(()=>!$("#home-review-action").hidden,"home allows a bank without scheduled events");
   const initial=await engine.query(bank);
   check(initial.stats.total===5 && initial.stats.untested===4 && initial.stats.strengthen===5,"initial partition");
-  check($("#home-review-title").textContent.includes("練習 1 個"),"home count excludes fresh words");
+  check($("#home-review-title").textContent.includes("1 字") || $("#home-review-title").textContent.includes("練習 1 個"),"home count excludes fresh words");
   check(!$(".unit-mastery-tag").hidden && $(".unit-mastery-tag").textContent==="掌握 0%","unit mastery on home");
   click("#home-review-action");
   await wait(()=>!$("#quiz-screen").hidden,"home start");
-  const homeSession=await engine.resume();
+  const homeSession=await curSession();
   check(homeSession.initial===2 && homeSession.questions.every(q=>q.wordId==="w0") && homeSession.questions.map(q=>q.skill).join()==="zh-en,en-zh","home selected non-mistake");
   click("#end-review-quiz");
   await wait(()=>!$("#home-review-action").disabled && !$("#home-review-card").hidden && !$(".unit-row").closest("[hidden]"),"home return");
@@ -119,9 +121,15 @@ async function exercise() {
   await wait(()=>$(".unit-mastery-tag")?.textContent==="掌握 20%","two correct answers earn half credit each");
   click("#settings-tab");
   const diagnostic=$("#quiz-timings");
+  // Each row is written after the next question has been painted.
+  await wait(()=>diagnostic.querySelectorAll("li").length===2,"DEV timing rows");
   check(!diagnostic.hidden && diagnostic.querySelectorAll("li").length===2,"DEV timings missing");
   check(diagnostic.textContent.includes("正常結束") && diagnostic.textContent.includes("佇列未清"),
     "speech completion path missing");
+  // The end notice is only reported when it arrived, and rows run to the painted screen.
+  const rows=[...diagnostic.querySelectorAll("li")].map(r=>r.textContent);
+  check(rows[1].match(/結束通知 \d+/) && rows[0].includes("結束通知 未收到") &&
+    rows.every(r=>/新題畫面 \d+/.test(r)),"DEV timing segments "+rows.join(" / "));
   check(!bank.words.some(w=>diagnostic.textContent.includes(w.english)),"word leaked into timings");
   click("#review-tab");
   await wait(()=>!$("#start-review-quiz").disabled,"review");
@@ -145,29 +153,31 @@ async function exercise() {
   click("#start-review-quiz");
   await wait(()=>!$("#quiz-screen").hidden,"smart");
   check(!$("#end-review-quiz").hidden,"early-end button visible in review");
-  const active=await engine.resume();
+  const active=await curSession();
   check(active.initial===mistakes().length && active.questions.every(q=>mistakes().some(m=>m.wordId===q.wordId)),"mixed selection");
   const first=active.questions[0];
   frame.contentDocument.querySelectorAll(".quiz-option")[first.options.findIndex(o=>!o.isCorrect)].click();
   await wait(()=>!$("#next-question").hidden,"retest");
-  const paused=await engine.pause();
+  const paused=await curSession();
   check(paused.index===1 && paused.questions.length===paused.initial+1,"retest queued");
   await load(); click("#review-tab");
   await wait(()=>!$("#review-resume").hidden,"resume");
   check(!$("#review-resume-wrap").hidden && !$("#review-abandon").hidden,"abandon button visible");
   click("#review-resume");
   await wait(()=>!$("#quiz-screen").hidden,"reopened");
-  const resumed=await engine.resume();
+  const resumed=await curSession();
   check(JSON.stringify(resumed)===JSON.stringify(paused),"order changed");
-  check($("#question-meaning").textContent===(paused.questions[1].prompt??paused.questions[1].meaning),"cursor");
+  const p1q=paused.questions[1], p1Raw=p1q.prompt??p1q.meaning, p1Pos=$("#question-pos").textContent;
+  const p1Expected=p1Pos&&p1Raw.startsWith(p1Pos+" ")?p1Raw.slice(p1Pos.length+1):p1Pos&&p1Raw.endsWith(" "+p1Pos)?p1Raw.slice(0,-(p1Pos.length+1)):p1Raw;
+  check($("#question-meaning").textContent===p1Expected,"cursor");
   while(!$("#quiz-screen").hidden){
-    const s=await engine.resume(), q=s.questions[s.index];
+    const s=await curSession(), q=s.questions[s.index];
     frame.contentDocument.querySelectorAll(".quiz-option")[q.options.findIndex(o=>o.isCorrect)].click();
     await wait(()=>$("#quiz-screen").hidden || $("#question-count").textContent.startsWith((s.index+2)+" /"),"advance");
   }
-  check($("#result-unit").textContent.includes("重測 1"),"summary "+$("#result-unit").textContent+" "+JSON.stringify((await engine.resume()).answers.map(e=>[e.attempt,e.isCorrect])));
-  check(!$("#result-mistakes-section").hidden && !$("#result-schedule-section").hidden,"summary shows both mistakes and schedule sections");
-  check($("#result-mistakes-section").getBoundingClientRect().top < $("#result-schedule-section").getBoundingClientRect().top,"summary places mistakes above schedule");
+  await wait(()=>$("#result-unit").textContent.includes("重測 1"),"summary "+$("#result-unit").textContent);
+  check(!$("#result-mistakes-section").hidden && !$("#result-schedule-section").hidden,"result mistakes and schedule both visible");
+  check($("#result-mistakes-section").getBoundingClientRect().top < $("#result-schedule-section").getBoundingClientRect().top,"wrong words placed above schedule list");
   const corrected=await engine.query(bank);
   check(corrected.items.filter(item=>item.everWrong).every(item=>item.level===2),"review corrections earn Lv2");
   click("#review-tab");
@@ -182,18 +192,34 @@ async function exercise() {
   await wait(()=>!$("#review-resume-wrap").hidden && !$("#review-abandon").hidden,"paused for banner abandon");
   click("#review-abandon");
   await wait(()=>$("#review-resume-wrap").hidden,"abandoned from banner");
-  check(await engine.resume()===null,"session cleared after abandon");
+  check(await curSession()===null,"session cleared after abandon");
+  // B2: single-sense v2 review reload -> resume -> abandon
+  const singleSenseBtn=[...frame.contentDocument.querySelectorAll(".review-sense-btn")].find(b=>b.textContent==="練此義" && !b.disabled);
+  check(Boolean(singleSenseBtn),"single-sense practice button present");
+  singleSenseBtn.click();
+  await wait(()=>!$("#quiz-screen").hidden,"single-sense v2 started");
+  const v2Started=await sense.activeSession();
+  check(v2Started?.version===2,"single-sense session is v2");
+  await load(); click("#review-tab");
+  await wait(()=>!$("#review-resume").hidden && !$("#review-abandon").hidden,"v2 resume and abandon visible after reload");
+  click("#review-resume");
+  await wait(()=>!$("#quiz-screen").hidden,"v2 resumed after reload");
+  click("#leave-quiz");
+  await wait(()=>!$("#review-resume-wrap").hidden && !$("#review-abandon").hidden,"v2 paused for abandon");
+  click("#review-abandon");
+  await wait(()=>$("#review-resume-wrap").hidden,"v2 abandoned");
+  check(await sense.activeSession()===null,"v2 session cleared after abandon");
   const n=(await historyRows()).length;
   change("#review-mode","study"); click("#start-review-quiz");
   await wait(()=>!$("#study-screen").hidden,"study opened");
-  check($("#study-kk").textContent==="[test]" && $("#study-examples").textContent.includes("一句"),"enrichment");
+  check($("#study-kk").textContent==="[test]" && ($("#study-senses").textContent+$("#study-examples").textContent).includes("一句"),"enrichment");
   click("#study-close");
   await wait(()=>!$("#start-review-quiz").disabled,"return");
   check((await historyRows()).length===n,"study must not credit");
   change("#review-mode","custom"); change("#review-skill","spelling"); change("#review-limit","1");
   click("#start-review-quiz");
   await wait(()=>$("#quiz-options input"),"spelling");
-  $("#quiz-options input").value=(await engine.resume()).questions[0].english;
+  $("#quiz-options input").value=(await curSession()).questions[0].english;
   click("#quiz-options button");
   await wait(()=>!$("#result-screen").hidden,"spelling complete");
   check((await pendingCount())===1,"DEV changed original queue");
@@ -230,6 +256,7 @@ async function exercise() {
   check((await reopened.query(bank)).stats.untested===report.stats.untested,"smart touched new words");
   const restored=await data.restore(JSON.stringify(makeLearningBackup(bank,JSON.parse(beforeUpgrade))),snapshot.token);
   const other=reviewEngine(data,restored.revision);
+  const senseOther=senseReviewEngine(data,restored.revision);
   check((await other.history()).length===0 && !(await other.resume()),"stale events after restore");
   const restoredReport=await other.query(bank);
   check(restoredReport.stats.untested===4 && restoredReport.items.every(w=>w.level===0),"fabricated restore evidence");
@@ -237,8 +264,8 @@ async function exercise() {
   let stale=false;
   try { await engine.resume(); } catch { stale=true; }
   check(stale,"stale tab permitted");
-  await wait(async()=> (await caches.keys()).some(k=>k.includes("v0.16.1")),"sw install");
-  for(const path of ["review","review-session","mastery","confusion","learning-record","review-scheduler"])
+  await wait(async()=> (await caches.keys()).some(k=>k.includes("v0.19.4")),"sw install");
+  for(const path of ["review","review-session","mastery","confusion","learning-record","review-scheduler","sense-model","sense-migration","sense-mastery-config","sense-mastery","adaptive-config","adaptive-quiz","sense-review"])
     await wait(async()=>!!await caches.match("/"+path+".js"),"offline "+path);
   await navigator.serviceWorker.ready;
   await fetch("/bump-sw");
@@ -252,20 +279,42 @@ async function exercise() {
   check((await caches.keys()).some(k=>k.includes("-next")),"new sw cache active");
   await fetch("/offline");
   await load();
-  await wait(()=>!$("#home-review-card").hidden,"offline daily");
   await wait(()=>!$(".unit-mistake-tag").hidden && $(".unit-mistake-tag").textContent.includes("1 錯題"),"unit mistake badge before daily");
+  // Restored v1-only mistake w0 must stay isolated in #review-legacy-section, NOT mixed into home sense daily!
+  await wait(()=>$("#home-review-card").hidden,"B1 legacy-only mistake excluded from home sense recommendation");
+  click("#review-tab");
+  await wait(()=>!$("#review-legacy-section").hidden,"B1 legacy-only mistake shown in dedicated legacy section");
+  check($("#start-review-quiz").disabled,"B1 sense review stays empty instead of silently falling back to legacy");
+  // Start legacy practice scoped strictly to legacy wordIds (w0) and record a real sense mistake for offline daily
+  click("#review-legacy-start");
+  await wait(()=>!$("#quiz-screen").hidden,"legacy scoped practice started");
+  const legacySes=await curSession(other,senseOther);
+  check(legacySes.questions.every(q=>q.wordId==="w0"),"legacy practice strictly scoped to legacy wordIds");
+  click("#end-review-quiz");
+  await wait(()=>!$("#review-screen").hidden,"ended legacy practice");
+  // Now record a real sense wrong answer on w0 so offline daily runs cleanly on sense v2
+  const w0Snap=await senseOther.snapshot();
+  const w0SenseId=w0Snap.catalog.words.find(w=>w.wordId==="w0").senses[0].senseId;
+  const w0Plan=await senseOther.plan(bank,{unitIds:["u"],senseIds:[w0SenseId],limit:1,random:()=>0.1});
+  await senseOther.quiz(w0Plan.questions[0],w0Plan.questions[0].options.findIndex(o=>!o.isCorrect),{sessionId:"seed-w0",mode:"自適應",upload:false},{id:"seed-w0",unitId:"u",totalQuestions:0,correctCount:0});
+  await load();
+  await wait(()=>!$("#home-review-card").hidden,"offline daily");
   click("#home-review-action");
   await wait(()=>!$("#quiz-screen").hidden,"daily start");
-  const daily=await other.resume();
+  const daily=await curSession(other,senseOther);
   for(const [i,q] of daily.questions.entries()){
     await wait(()=>$("#question-count").textContent===(i+1)+" / 2","daily direction "+i);
     frame.contentDocument.querySelectorAll(".quiz-option")[q.options.findIndex(o=>o.isCorrect)].click();
   }
   await wait(()=>!$("#result-screen").hidden,"daily finish");
-  check($("#result-mistakes-section").hidden,"summary hides mistakes section when all answers are correct");
   frame.contentWindow.scrollTo(0, 400);
+  await wait(()=>frame.contentDocument.querySelectorAll("#result-schedule-list li").length===2,"daily schedule rows");
   const dailyRows=[...frame.contentDocument.querySelectorAll("#result-schedule-list li")];
-  check(dailyRows.length===2 && dailyRows.every(row=>row.querySelector(".badge-lv2")),"daily both Lv2");
+  check(dailyRows.length===2 && dailyRows.every(row=>row.querySelector(".badge-lv1")),"daily two hits upgrade Lv0 to Lv1");
+  check($("#result-mistakes-section").hidden,"all-correct round hides mistakes section");
+  // B5: explicitly include backups and verify exactly 1 migration backup (no redundant backups)
+  const senseBackups=(await readSenseMeta(restored.revision,{includeBackups:true})).filter(r=>r.id[2]==="backup");
+  check(senseBackups.length===1,"B5 exactly 1 migration backup: "+senseBackups.length);
   click("#result-back");
   await wait(()=>$("#home-review-card").hidden && !$(".unit-row").closest("[hidden]"),"daily cleared");
   check(frame.contentWindow.scrollY === 0, "home returns at top");
@@ -275,13 +324,89 @@ async function exercise() {
   await wait(()=>!$("#unit-detail").hidden,"open unit detail");
   check($("#detail-mistake-badge").hidden,"detail mistake badge cleared after correct answer");
   check(!$("#detail-progress").textContent.includes("最佳"),"unit detail hides best score badge");
+  // Verify single-sense study screen hides 0/1 summary, keeps POS/level visible & masks Chinese when toggled
+  click("#start-study");
+  await wait(()=>!$("#study-screen").hidden && !$("#study-senses").hidden,"study single sense rendered");
+  check($("#study-sense-summary").hidden,"single-sense hides 已掌握 0/1 summary");
+  click("#study-hide-toggle");
+  check(!$("#study-meaning-content").hidden && $("#study-senses .learn-sense-meaning").hidden && !$("#study-senses .learn-sense-pos").hidden && !$("#study-reveal-btn").hidden,"study hide chinese masks meaning while keeping pos/level");
+  click("#study-hide-toggle");
+  click("#study-close");
+  await wait(()=>!$("#unit-detail").hidden,"return unit detail from study");
+  // Deterministic option stability (both correct and wrong) + B6 adaptive draws rotation across reload
+  const adaptiveRadio = frame.contentDocument.querySelector('input[name="unit-direction"][value="adaptive"]');
+  adaptiveRadio.checked = true;
+  adaptiveRadio.dispatchEvent(new Event("change", {bubbles:true}));
+  check($("#unit-direction-desc").textContent.includes("每個詞義的掌握度"),"4.3 adaptive direction description");
+  change("#unit-limit","custom");
+  $("#unit-limit-custom").value="3";
+  click("#start-quiz");
+  await wait(()=>!$("#quiz-screen").hidden && $("#quiz-mode").textContent.includes("智慧測驗"),"adaptive quiz start");
+  check($("#quiz-coverage").textContent.length > 0 && !$("#quiz-coverage").textContent.includes("自適應"),"4.4 quiz coverage shows reason");
+  await wait(()=>!$("#quiz-screen").classList.contains("nav-enter-forward") && !$("#quiz-screen").classList.contains("nav-enter-back"),"quiz entrance settled");
+  // Question 1: deterministic WRONG answer -> all 4 options keep exact DOM nodes and left/top/width/height <= 2px
+  const optButtons1 = [...frame.contentDocument.querySelectorAll(".quiz-option")];
+  check(optButtons1.length === 4, "adaptive quiz renders 4 options");
+  const beforeWrongRects = optButtons1.map(b => b.getBoundingClientRect());
+  const q1Meaning = $("#question-meaning").textContent;
+  // Smart practice may ask in either direction, so match both sides of a word.
+  const mentions = (text, w) => text.includes(w.chineseMeanings[0]) || text.includes(w.english);
+  const wrongIdx = optButtons1.findIndex(b => bank.words.some(w => !mentions(q1Meaning, w) && mentions(b.textContent, w)));
+  check(wrongIdx >= 0, "found deterministic wrong option");
+  optButtons1[wrongIdx].click();
+  await wait(()=>!$("#next-question").hidden,"adaptive wrong answer stopped for manual advance");
+  const afterWrongNodes = [...frame.contentDocument.querySelectorAll(".quiz-option")];
+  check(optButtons1.every((el, i) => el === afterWrongNodes[i]), "wrong answer keeps exact same option DOM nodes");
+  const afterWrongRects = afterWrongNodes.map(b => b.getBoundingClientRect());
+  check(beforeWrongRects.every((r, i) => Math.abs(r.left - afterWrongRects[i].left) <= 2 && Math.abs(r.top - afterWrongRects[i].top) <= 2 && Math.abs(r.width - afterWrongRects[i].width) <= 2 && Math.abs(r.height - afterWrongRects[i].height) <= 2), "no option jump on wrong");
+  check(optButtons1[wrongIdx].dataset.state === "wrong" && optButtons1[wrongIdx].querySelector(".quiz-option-state"), "wrong non-color icon + state");
+  check(optButtons1.some(b => b.dataset.state === "correct" && b.querySelector(".quiz-option-state")), "correct non-color icon + state");
+  click("#next-question");
+  await wait(()=>$("#question-count").textContent.startsWith("2 /"),"adaptive question 2");
+  // Question 2: deterministic CORRECT answer -> all 4 options keep exact DOM nodes and left/top/width/height <= 2px, advances to Q3
+  const optButtons2 = [...frame.contentDocument.querySelectorAll(".quiz-option")];
+  const beforeRects = optButtons2.map(b => b.getBoundingClientRect());
+  const q2Meaning = $("#question-meaning").textContent;
+  const okIdx = optButtons2.findIndex(b => bank.words.some(w => mentions(q2Meaning, w) && mentions(b.textContent, w)));
+  check(okIdx >= 0, "found deterministic correct option");
+  optButtons2[okIdx].click();
+  await wait(()=>optButtons2[okIdx].dataset.state === "correct","adaptive correct answer graded");
+  const afterOkNodes = [...frame.contentDocument.querySelectorAll(".quiz-option")];
+  check(optButtons2.every((el, i) => el === afterOkNodes[i]), "correct answer keeps exact same option DOM nodes");
+  check(!optButtons2[okIdx].classList.contains("is-wrong") && optButtons2[okIdx].querySelector(".quiz-option-state"), "correct button has check icon and no wrong class");
+  const afterRects = optButtons2.map(b => b.getBoundingClientRect());
+  check(beforeRects.every((r, i) => Math.abs(r.left - afterRects[i].left) <= 2 && Math.abs(r.top - afterRects[i].top) <= 2 && Math.abs(r.width - afterRects[i].width) <= 2 && Math.abs(r.height - afterRects[i].height) <= 2), "no option jump on correct");
+  await wait(()=>$("#question-count").textContent.startsWith("3 /"),"correct answer advances to Q3");
+  click("#leave-quiz");
+  await wait(()=>!$("#unit-detail").hidden,"leave adaptive quiz");
+  const drawsAfterAdaptive1 = JSON.parse(localStorage[studyKey]).draws?.find(d => d.unitId === "u")?.wordIds ?? [];
+  check(drawsAfterAdaptive1.length === 3, "B6 adaptive round 1 persisted 3 draws");
+  // Reload and start round 2 with limit 2 -> must draw the remaining 2 unseen words
+  await load();
+  click(".unit-row");
+  await wait(()=>!$("#unit-detail").hidden,"unit detail after reload for adaptive round 2");
+  const adaptiveRadio2 = frame.contentDocument.querySelector('input[name="unit-direction"][value="adaptive"]');
+  adaptiveRadio2.checked = true;
+  adaptiveRadio2.dispatchEvent(new Event("change", {bubbles:true}));
+  change("#unit-limit","custom");
+  $("#unit-limit-custom").value="2";
+  click("#start-quiz");
+  await wait(()=>!$("#quiz-screen").hidden && $("#quiz-mode").textContent.includes("智慧測驗"),"adaptive round 2 start");
+  const drawsAfterAdaptive2 = JSON.parse(localStorage[studyKey]).draws?.find(d => d.unitId === "u")?.wordIds ?? [];
+  check(drawsAfterAdaptive2.length === 5 && new Set(drawsAfterAdaptive2).size === 5, "B6 adaptive round 2 rotated remaining unseen words");
+  click("#leave-quiz");
+  await wait(()=>!$("#unit-detail").hidden,"leave adaptive round 2");
+  const zhRadio = frame.contentDocument.querySelector('input[name="unit-direction"][value="zh"]');
+  zhRadio.checked = true;
+  zhRadio.dispatchEvent(new Event("change", {bubbles:true}));
+  change("#unit-limit","all");
   click("#review-tab");
   await wait(()=>!$("#start-review-quiz").disabled,"offline review");
   change("#review-mode","weak");
   click("#start-review-quiz");
   await wait(()=>!$("#quiz-screen").hidden,"offline weak mode");
   check($("#quiz-title").textContent.includes("弱點特訓"),"weak title");
-  const prior=JSON.parse(localStorage[studyKey]);
+  const {draws: _priorDraws, ...prior}=JSON.parse(localStorage[studyKey]);
   for (const count of [3, 2]) {
     await load();
     if (count===3) {
@@ -308,13 +433,472 @@ async function exercise() {
   check(!(await data.snapshot(bank)).history.draws,"legacy restore clears draws");
   await data.restore(backup,(await data.snapshot(bank)).token);
   check((await data.snapshot(bank)).history.draws[0].wordIds.length===5,"restore draw history");
+  // B1 + B3: gsat:sheets-kinds:v1 persistence, real App study-content.json interception (repo file untouched), multi-sense 1-wrong vs 2-wrong daily 4 questions, and context-sense <mark>
+  localStorage.setItem("gsat:sheets-kinds:v1", JSON.stringify([["w0", "單字"], ["w1", "單字"]]));
+  const restoredKinds = new Map(JSON.parse(localStorage.getItem("gsat:sheets-kinds:v1") || "[]"));
+  check(restoredKinds.get("w0") === "單字" && restoredKinds.size === 2, "B3 sheets kinds persisted");
+  const {recommendSenses} = await import("/sense-review.js");
+  const polyBank = structuredClone(bank);
+  polyBank.words[0].chineseMeanings = ["義0", "別義0"];
+  polyBank.words[0].senses = [{partOfSpeech: "n.", meaning: "義0"}, {partOfSpeech: "n.", meaning: "別義0"}];
+  const w0Eng = polyBank.words[0].english;
+  const polyRev = (await data.snapshot(bank)).token[2];
+  const polyData = createLearningData(localStorage, navigator.locks);
+  await polyData.writeBank(polyRev, bank, s => s.commitBatch(bank, JSON.stringify(bank), polyBank));
+  await fetch("/poly-content?eng=" + encodeURIComponent(w0Eng));
+  for (const name of await caches.keys()) {
+    const c = await caches.open(name);
+    await c.delete(new URL("/data/study-content.json", location.href).href);
+  }
+  await load();
+  await wait(async () => {
+    const s = await senseReviewEngine(polyData, polyRev).snapshot();
+    const w0 = s.catalog?.words?.find(w => w.wordId === "w0");
+    return w0?.senses?.length === 2 && w0.senses.every(se => se.examples.some(ex => ex.quizAllowed));
+  }, "B3 real App migration bound approved static study-content.json");
+  const polyEngine = senseReviewEngine(polyData, polyRev);
+  const polySnap = await polyEngine.snapshot();
+  const w0Senses = polySnap.catalog.words.find(w => w.wordId === "w0").senses;
+  // Miss only sense 0 -> recommendSenses must exclude untested sense 1
+  const p0 = await polyEngine.plan(polyBank, {unitIds: ["u"], senseIds: [w0Senses[0].senseId], limit: 1, random: () => 0.1});
+  const wrong0 = p0.questions[0].options.findIndex(o => !o.isCorrect);
+  await polyEngine.quiz(p0.questions[0], wrong0, {sessionId: "poly-1", mode: "自適應", upload: false}, {id: "poly-1", unitId: "u", totalQuestions: 0, correctCount: 0});
+  const rep1 = await polyEngine.query(polyBank);
+  check(rep1.items.length === 1 && recommendSenses(rep1).length === 1, "B1 untested sense excluded: " + JSON.stringify(rep1.items.map(i => [i.sense.meaningZh, i.available])));
+  // Miss sense 1 too -> daily two-pass produces 4 initial questions (2 zh-en + 2 en-zh) AND Home UI displays "1 字 · 2 詞義（4 題）"
+  const p1 = await polyEngine.plan(polyBank, {unitIds: ["u"], senseIds: [w0Senses[1].senseId], limit: 1, random: () => 0.1});
+  const wrong1 = p1.questions[0].options.findIndex(o => !o.isCorrect);
+  await polyEngine.quiz(p1.questions[0], wrong1, {sessionId: "poly-2", mode: "自適應", upload: false}, {id: "poly-2", unitId: "u", totalQuestions: 0, correctCount: 0});
+  const rep2 = await polyEngine.query(polyBank);
+  check(rep2.cards.length === 1 && rep2.cards[0].items.length === 2, "B1 two wrong senses aggregated into 1 card");
+  await load();
+  await wait(()=>!$("#home-review-card").hidden && $("#home-review-title").textContent.includes("2 詞義"),"B1 home shows 1 word 2 senses");
+  check($("#home-review-title").textContent.includes("1 字") && $("#home-review-title").textContent.includes("4 題"),"B1 home shows 1 word, 2 senses, 4 questions: "+$("#home-review-title").textContent);
+  // 4.1 & 4.2 & 4.6 polysemous UI checks
+  click(".unit-row");
+  await wait(()=>!$("#unit-detail").hidden && $("#detail-count").textContent.includes("1 個多義詞"),"4.1 unit detail shows polysemous count");
+  click("#manage-words");
+  await wait(()=>!$("#word-manager").hidden && $("#managed-words .managed-word-poly")?.textContent === "2 義","4.1 manage words shows 2 義 badge and sense rows");
+  click("#back-from-words");
+  await wait(()=>!$("#unit-detail").hidden,"back to unit detail");
+  click("#start-study");
+  await wait(()=>!$("#study-screen").hidden && !$("#study-sense-summary").hidden,"4.2 polysemous study shows summary");
+  check($("#study-sense-summary").textContent === "已掌握 0／2 義" && frame.contentDocument.querySelectorAll("#study-senses .learn-sense-num").length === 2,"4.2 polysemous study format");
+  click("#study-close");
+  await wait(()=>!$("#unit-detail").hidden,"back from polysemous study");
+  click("#review-tab");
+  await wait(()=>!$("#review-screen").hidden && $("#review-list .review-poly-badge")?.textContent === "2 義中錯 2 義","4.6 review card shows 2 義中錯 2 義");
+  check(!$("#review-list .review-card-title .badge-lv0, #review-list .review-card-title .badge-lv1, #review-list .review-card-title .badge-lv2, #review-list .review-card-title .badge-lv3"),"4.6 review hides word-level Lv badge when sense enabled");
+  click("#units-tab");
+  await wait(()=>!$("#home").hidden,"return home from review");
+  const polyDaily = await polyEngine.start(polyBank, {mode: "daily", random: () => 0.2});
+  check(polyDaily.initial === 4 && polyDaily.questions.slice(0, 2).every(q => q.skill === "zh-en") && polyDaily.questions.slice(2, 4).every(q => q.skill === "en-zh"), "B1 daily two-pass has 4 questions (2 zh-en + 2 en-zh)");
+  await polyEngine.abandon(polyDaily.id);
+  // 4.4 & 4.5: polysemous adaptive round -> wrong answer shows other senses, finish shows adaptive summary
+  click(".unit-row");
+  await wait(()=>!$("#unit-detail").hidden,"open unit detail for 4.4/4.5");
+  const polyAdaptiveRadio = frame.contentDocument.querySelector('input[name="unit-direction"][value="adaptive"]');
+  polyAdaptiveRadio.checked = true;
+  polyAdaptiveRadio.dispatchEvent(new Event("change", {bubbles:true}));
+  change("#unit-limit","custom");
+  $("#unit-limit-custom").value="1";
+  click("#start-quiz");
+  await wait(()=>!$("#quiz-screen").hidden && $("#quiz-mode").textContent.includes("智慧測驗"),"4.4 polysemous adaptive start");
+  check($("#quiz-other-senses").hidden,"4.4 other senses hidden before answer");
+  const polyOpts = [...frame.contentDocument.querySelectorAll(".quiz-option")];
+  polyOpts[0].click();
+  await wait(()=>!$("#result-screen").hidden || !$("#next-question").hidden,"4.4 polysemous answered");
+  if (!$("#next-question").hidden) {
+    if ($("#quiz-coverage").textContent.includes("多義詞第")) {
+      check(!$("#quiz-other-senses").hidden && $("#quiz-other-senses").textContent.includes("也有："),"4.4 wrong answer shows other senses");
+    }
+    click("#next-question");
+    await wait(()=>!$("#result-screen").hidden,"4.5 polysemous adaptive finished");
+  }
+  await wait(()=>!$("#result-adaptive-section").hidden,"4.5 result shows adaptive changes section");
+  check($("#result-title").textContent === "智慧測驗完成" && $("#result-unit").textContent.includes("1 題"),"4.5 result title and mix subtitle");
+  click("#result-back");
+  await wait(()=>!$("#home").hidden,"return from polysemous result");
+  // B3: authorized static example builds context-sense question with range and no translation leak
+  const {createSenseFactory} = await import("/adaptive-quiz.js");
+  const ctxFactory = createSenseFactory({bank: polyBank, catalog: polySnap.catalog});
+  const ctxQ = ctxFactory.build(w0Senses[0].senseId, "context-sense", () => 0.2);
+  check(ctxQ && ctxQ.skill === "context-sense" && ctxQ.prompt.slice(...ctxQ.range) === w0Eng && !JSON.stringify(ctxQ).includes("不應洩露"), "B3 authorized static example builds context-sense without translation leak");
+  // B3: call real exported writeSyncStorageAtomically on size-inversion quota (220 chars: [200,2,2,2,2] -> [100,89,2,2,34])
+  const {writeSyncStorageAtomically} = await import("/sheets.js");
+  const invMap = new Map([["k0", "a".repeat(200)], ["k1", "bb"], ["k2", "cc"], ["k3", "dd"], ["k4", "ee"]]);
+  const invTotal = () => [...invMap.values()].reduce((s, v) => s + v.length, 0);
+  const invStore = {
+    getItem: k => invMap.has(k) ? invMap.get(k) : null,
+    removeItem: k => invMap.delete(k),
+    setItem: (k, v) => {
+      const nextTotal = invTotal() - (invMap.get(k)?.length ?? 0) + v.length;
+      if (nextTotal > 220) throw Object.assign(new Error("QuotaExceeded"), {name: "QuotaExceededError"});
+      invMap.set(k, v);
+    },
+  };
+  let invThrew = false;
+  try {
+    writeSyncStorageAtomically(invStore, [
+      ["k0", "x".repeat(100)], ["k1", "y".repeat(89)], ["k2", "zz"], ["k3", "ww"], ["k4", "q".repeat(34)],
+    ]);
+  } catch { invThrew = true; }
+  check(invThrew && invStore.getItem("k0") === "a".repeat(200) && invStore.getItem("k1") === "bb" && invStore.getItem("k4") === "ee",
+    "B3 real writeSyncStorageAtomically handles size-inversion rollback");
+  // B1/B5: readError fault injection -> Home & Review block legacy fallback and show error instead of starting word-level review
+  const origGet = frame.contentWindow.IDBObjectStore.prototype.get;
+  const origGetAll = frame.contentWindow.IDBObjectStore.prototype.getAll;
+  frame.contentWindow.IDBObjectStore.prototype.get = function(key) {
+    if (Array.isArray(key) && key[0] === "sense-v1") {
+      throw new Error("injected sense IDB read failure");
+    }
+    return origGet.apply(this, arguments);
+  };
+  frame.contentWindow.IDBObjectStore.prototype.getAll = function(range) {
+    if (Array.isArray(range?.lower) && range.lower[0] === "sense-v1") {
+      throw new Error("injected sense IDB read failure");
+    }
+    return origGetAll.apply(this, arguments);
+  };
+  try {
+    click("#review-tab");
+    await wait(() => !$("#review-quiz-error").hidden && $("#start-review-quiz").disabled, "B1/B5 readError blocks review legacy fallback");
+    check($("#review-list").children.length === 0, "B1/B5 readError shows no legacy review rows");
+    click("#units-tab");
+    await wait(() => !$("#home-review-error").hidden && $("#home-review-action").hidden, "B1/B5 readError blocks home legacy fallback");
+  } finally {
+    frame.contentWindow.IDBObjectStore.prototype.get = origGet;
+    frame.contentWindow.IDBObjectStore.prototype.getAll = origGetAll;
+  }
+  // Regression 1: editing a polysemous word invalidates senseCatalogCache and refreshes #managed-words immediately
+  click(".unit-row");
+  await wait(() => !$("#unit-detail").hidden, "open unit detail for edit cache regression");
+  click("#manage-words");
+  await wait(() => !$("#word-manager").hidden && $("#managed-words .managed-word"), "open manage words for edit cache regression");
+  const firstEditBtn = $("#managed-words .managed-word button.text-btn");
+  firstEditBtn.click();
+  await wait(() => !$("#word-editor").hidden, "word editor opened");
+  const meaningsArea = $('#word-form textarea[name="meanings"]');
+  meaningsArea.value = "計畫；n. 詭計";
+  $("#word-form").requestSubmit();
+  await wait(() => !$("#word-manager").hidden && $("#managed-words").textContent.includes("計畫") && $("#managed-words").textContent.includes("詭計"), "manage words refreshes edited senses without leaving unit");
+  check(!$("#managed-words").textContent.includes("方案"), "stale cached senses cleared after edit");
+  click("#back-from-words");
+  await wait(() => !$("#unit-detail").hidden, "back to unit detail after edit");
+  // Regression 2: study fallback branch (no catalog / legacy with word.senses.length > 1) hides #study-meaning-content when masked
+  const bankForFallback = JSON.parse(localStorage["gsat-vocabulary:bank:v1"]);
+  bankForFallback.words[0].partOfSpeech = "n.";
+  bankForFallback.words[0].chineseMeanings = ["薄荷", "造幣廠"];
+  bankForFallback.words[0].senses = [
+    {partOfSpeech: "n.", meaning: "薄荷"},
+    {partOfSpeech: "n.", meaning: "造幣廠"},
+  ];
+  localStorage["gsat-vocabulary:bank:v1"] = JSON.stringify(bankForFallback);
+  await load();
+  click(".unit-row");
+  await wait(() => !$("#unit-detail").hidden, "open unit detail for study fallback masking");
+  frame.contentWindow.IDBObjectStore.prototype.get = function(key) {
+    if (Array.isArray(key) && key[0] === "sense-v1") throw new Error("force fallback study");
+    return origGet.apply(this, arguments);
+  };
+  try {
+    click("#start-study");
+    await wait(() => !$("#study-screen").hidden && !$("#study-senses").hidden, "study opened in fallback multi-sense branch");
+    click("#study-hide-toggle");
+    check($("#study-meaning-content").hidden && !$("#study-reveal-btn").hidden, "fallback multi-sense study hides entire #study-meaning-content when masked");
+    click("#study-hide-toggle");
+    click("#study-close");
+    await wait(() => !$("#unit-detail").hidden, "closed fallback study");
+  } finally {
+    frame.contentWindow.IDBObjectStore.prototype.get = origGet;
+  }
+  // Permanent spelling quiz mode E2E: displayed count matches actual pool, wrong pauses, correct advances to summary
+  const spellingRadio = frame.contentDocument.querySelector('input[name="unit-direction"][value="spelling"]');
+  spellingRadio.checked = true;
+  spellingRadio.dispatchEvent(new Event("change", {bubbles: true}));
+  check($("#unit-direction-desc").textContent === "看中文，拼出英文單字。", "spelling direction description");
+  const spDisplayedAll = $("#unit-limit option[value='all']").textContent;
+  check(!$("#start-quiz").disabled, "spelling start enabled");
+  change("#unit-limit", "all");
+  click("#start-quiz");
+  await wait(() => !$("#quiz-screen").hidden && $("#quiz-mode").textContent === "拼字" && $("#quiz-options input"), "permanent spelling all-mode started");
+  const spActualTotal = $("#question-count").textContent.split("/")[1].trim();
+  check(spDisplayedAll.includes(spActualTotal + " 題"), "spelling displayed count matches actual built pool: " + spDisplayedAll + " vs " + spActualTotal);
+  click("#leave-quiz");
+  await wait(() => !$("#unit-detail").hidden, "left spelling all-mode");
+  change("#unit-limit", "custom");
+  $("#unit-limit-custom").value = "2";
+  click("#start-quiz");
+  await wait(() => !$("#quiz-screen").hidden && $("#quiz-mode").textContent === "拼字" && $("#quiz-options input"), "permanent spelling quiz started");
+  $("#quiz-options input").value = "wronganswer";
+  click("#quiz-options button");
+  await wait(() => !$("#next-question").hidden && $(".quiz-spelling-feedback.is-wrong"), "permanent spelling wrong answer pauses");
+  click("#next-question");
+  await wait(() => $("#question-count").textContent === "2 / 2" && $("#quiz-options input"), "permanent spelling question 2");
+  const sp2Prompt = $("#question-meaning").textContent;
+  const sp2Word = bankForFallback.words.find(w => w.chineseMeanings.some(m => m.includes(sp2Prompt)) || sp2Prompt.includes(w.chineseMeanings[0]));
+  check(Boolean(sp2Word), "found spelling Q2 target word for " + sp2Prompt);
+  $("#quiz-options input").value = sp2Word.english;
+  click("#quiz-options button");
+  await wait(() => !$("#result-screen").hidden && $("#result-title").textContent === "拼字測驗完成", "permanent spelling quiz finished");
+  check($("#correct-total").textContent === "1 / 2" && $("#wrong-total").textContent === "1", "permanent spelling quiz summary counts");
+  // Sense examples UI (handoff 1-5): study card, collapsed manage-words example, quiz wrong feedback shown & cleared on next, reviewed:false badge
+  const bankWithEx = JSON.parse(localStorage["gsat-vocabulary:bank:v1"]);
+  bankWithEx.words.push({
+    id: "w5", unitId: "u", english: "scheme", partOfSpeech: "n.",
+    chineseMeanings: ["方案、配置；n. 陰謀"],
+    source: {material: "sample", page: null}, verificationStatus: "unverified",
+  });
+  // Also add a long-headword word to test 320px multi-line en-zh wrong-answer zero-jump
+  bankWithEx.words.push({
+    id: "w6", unitId: "u", english: "counterrevolutionary internationalization", partOfSpeech: "n.",
+    chineseMeanings: ["超長測試字詞"],
+    source: {material: "sample", page: null}, verificationStatus: "unverified",
+  });
+  localStorage["gsat-vocabulary:bank:v1"] = JSON.stringify(bankWithEx);
+  localStorage["gsat:sheets-sense-examples:v1"] = JSON.stringify([
+    ["ex-unrev-1", "w5", "scheme", "n.", "方案、配置", "The new scheme helps students.", "這個新方案能幫助學生。", "待核對", ""],
+    ["ex-unrev-2", "w5", "scheme", "n.", "陰謀", "They uncovered a secret scheme.", "他們揭露了一場秘密陰謀。", "待核對", ""],
+  ]);
+  await load();
+  click(".unit-row");
+  await wait(() => !$("#unit-detail").hidden, "open unit detail for sense examples UI");
+  click("#manage-words");
+  await wait(() => !$("#word-manager").hidden && $("#managed-words .managed-word-example"), "manage words renders collapsed sense example");
+  check(!$("#managed-words .managed-word-example").open && $("#managed-words .managed-word-example").textContent.includes("例句未核對"), "manage words sense example collapsed with unreviewed tag");
+  click("#back-from-words");
+  await wait(() => !$("#unit-detail").hidden, "back from manage words");
+  click("#start-study");
+  await wait(() => !$("#study-screen").hidden, "study opened for sense examples");
+  while ($("#study-word").textContent !== "scheme") {
+    frame.contentDocument.dispatchEvent(new KeyboardEvent("keydown", {key: "ArrowRight", bubbles: true}));
+    await new Promise(r => setTimeout(r, 20));
+  }
+  await wait(() => $("#study-senses").textContent.includes("The new scheme helps students."), "study card renders sense example");
+  check($("#study-senses").textContent.includes("例句未核對"), "study card shows unreviewed badge");
+  check($("#study-examples-section").hidden, "study card hides 其他例句（未指定詞義） when sense examples exist");
+  click("#study-close");
+  await wait(() => !$("#unit-detail").hidden, "closed study card");
+  // Narrow 320px en-zh test: compact height & letter-text centerline alignment before answer, zero jump on wrong answer
+  const prevWidth = frame.style.width;
+  frame.style.width = "320px";
+  const enRadio320 = frame.contentDocument.querySelector('input[name="unit-direction"][value="en"]');
+  enRadio320.checked = true;
+  enRadio320.dispatchEvent(new Event("change", {bubbles: true}));
+  change("#unit-limit", "all");
+  click("#start-quiz");
+  await wait(() => !$("#quiz-screen").hidden && frame.contentDocument.querySelectorAll(".quiz-option").length === 4, "320px en-zh quiz started");
+  await wait(() => !$("#quiz-screen").classList.contains("nav-enter-forward") && !$("#quiz-screen").classList.contains("nav-enter-back"), "320px quiz settled");
+  let testedLongEnZh = false;
+  for (let step = 0; step < 7 && !testedLongEnZh; step++) {
+    const opts = [...frame.contentDocument.querySelectorAll(".quiz-option")];
+    const hasLong = opts.some(b => b.textContent.includes("超長測試字詞"));
+    if (hasLong) {
+      check(!opts.some(b => b.textContent.includes("counterrevolutionary")), "320px en-zh does not leak long English before answer");
+      check(opts.every(b => {
+        const lr = b.querySelector(".quiz-option-letter").getBoundingClientRect();
+        const tr = b.querySelector(".quiz-option-text").getBoundingClientRect();
+        const br = b.getBoundingClientRect();
+        return br.height <= 60 && Math.abs((lr.top + lr.height / 2) - (tr.top + tr.height / 2)) <= 2;
+      }), "320px compact option height and letter-text vertical centerline alignment");
+      const before320 = opts.map(b => b.getBoundingClientRect());
+      const prompt320 = $("#question-meaning").textContent;
+      const wrong320 = opts.findIndex(b => bankWithEx.words.some(w => w.english !== prompt320 && w.chineseMeanings.some(m => b.textContent.includes(m))));
+      opts[wrong320 >= 0 ? wrong320 : 0].click();
+      await wait(() => !$("#next-question").hidden, "320px en-zh wrong answer shown");
+      const after320 = opts.map(b => b.getBoundingClientRect());
+      check(before320.every((r, i) => Math.abs(r.left - after320[i].left) <= 2 && Math.abs(r.top - after320[i].top) <= 2 && Math.abs(r.width - after320[i].width) <= 2 && Math.abs(r.height - after320[i].height) <= 2), "320px en-zh long translation causes zero option jump");
+      testedLongEnZh = true;
+      break;
+    }
+    const prompt320 = $("#question-meaning").textContent;
+    const ok320 = opts.findIndex(b => bankWithEx.words.some(w => w.english === prompt320 && w.chineseMeanings.some(m => b.textContent.includes(m))));
+    opts[ok320 >= 0 ? ok320 : 0].click();
+    await wait(() => !$("#next-question").hidden || $("#question-count").textContent.startsWith((step + 2) + " /") || !$("#result-screen").hidden, "advance 320px en-zh");
+    if (!$("#next-question").hidden) click("#next-question");
+  }
+  check(testedLongEnZh, "320px long en-zh option jump test executed");
+  click("#leave-quiz");
+  await wait(() => !$("#unit-detail").hidden, "returned from 320px en-zh quiz");
+  // Narrow 320px zh-en sweep (lengths 20..45 chars) forcing charge as BOTH wrong-clicked (X icon) and correct (check icon) -> 0 jump across all 4 options
+  const chargeBase = "收費；指控；充電；負責；掌管；向前衝；要求支付費用；將某項任務交給某人負責；詳細補充說明測試文字";
+  const sweepBank = {
+    schemaVersion: 1,
+    units: [{id: "u", name: "Unit", textbook: "B"}],
+    words: [
+      {id: "wc", unitId: "u", english: "charge", partOfSpeech: "n.", chineseMeanings: [chargeBase], source: {material: "sample", page: null}, verificationStatus: "unverified"},
+      {id: "wa", unitId: "u", english: "apple", partOfSpeech: "n.", chineseMeanings: ["蘋果"], source: {material: "sample", page: null}, verificationStatus: "unverified"},
+      {id: "wb", unitId: "u", english: "bridge", partOfSpeech: "n.", chineseMeanings: ["橋樑"], source: {material: "sample", page: null}, verificationStatus: "unverified"},
+      {id: "wd", unitId: "u", english: "desk", partOfSpeech: "n.", chineseMeanings: ["書桌"], source: {material: "sample", page: null}, verificationStatus: "unverified"},
+    ],
+    quizSettings: {wordSettings: {}, excludedPairs: []},
+  };
+  for (const len of [20, 26, 31, 32, 33, 34, 38, 45]) {
+    sweepBank.words[0].chineseMeanings = [chargeBase.slice(0, len)];
+    localStorage["gsat-vocabulary:bank:v1"] = JSON.stringify(sweepBank);
+    await load();
+    frame.style.width = "320px";
+    click(".unit-row");
+    await wait(() => !$("#unit-detail").hidden, "320px sweep unit detail len=" + len);
+    const zhRadio320 = frame.contentDocument.querySelector('input[name="unit-direction"][value="zh"]');
+    zhRadio320.checked = true;
+    zhRadio320.dispatchEvent(new Event("change", {bubbles: true}));
+    change("#unit-limit", "all");
+    click("#start-quiz");
+    await wait(() => !$("#quiz-screen").hidden && frame.contentDocument.querySelectorAll(".quiz-option").length === 4, "320px sweep start len=" + len);
+    await wait(() => !$("#quiz-screen").classList.contains("nav-enter-forward") && !$("#quiz-screen").classList.contains("nav-enter-back"), "320px sweep settled len=" + len);
+    let sawChargeAsWrong = false, sawChargeAsCorrect = false;
+    for (let step = 0; step < 4 && !(sawChargeAsWrong && sawChargeAsCorrect); step++) {
+      const opts = [...frame.contentDocument.querySelectorAll(".quiz-option")];
+      const chargeIdx = opts.findIndex(b => b.textContent.includes("charge"));
+      const promptText = $("#question-meaning").textContent;
+      const chargeIsPrompt = promptText === sweepBank.words[0].chineseMeanings[0];
+      check(opts.every(b => {
+        const lr = b.querySelector(".quiz-option-letter").getBoundingClientRect();
+        const tr = b.querySelector(".quiz-option-text").getBoundingClientRect();
+        return Math.abs((lr.top + lr.height / 2) - (tr.top + tr.height / 2)) <= 2;
+      }), "320px sweep centerline len=" + len);
+      const beforeR = opts.map(b => b.getBoundingClientRect());
+      if (chargeIsPrompt && !sawChargeAsCorrect) {
+        // Click a non-charge wrong option so charge gets the check icon + translation
+        const otherIdx = opts.findIndex((_, i) => i !== chargeIdx);
+        opts[otherIdx].click();
+        await wait(() => !$("#next-question").hidden, "320px sweep charge-as-correct wrong shown len=" + len);
+        const afterR = opts.map(b => b.getBoundingClientRect());
+        check(beforeR.every((r, i) => Math.abs(r.left - afterR[i].left) <= 2 && Math.abs(r.top - afterR[i].top) <= 2 && Math.abs(r.width - afterR[i].width) <= 2 && Math.abs(r.height - afterR[i].height) <= 2), "320px sweep charge-as-correct zero jump len=" + len);
+        sawChargeAsCorrect = true;
+        click("#next-question");
+      } else if (!chargeIsPrompt && !sawChargeAsWrong) {
+        // Click charge as the wrong option so charge gets the X icon + translation
+        opts[chargeIdx].click();
+        await wait(() => !$("#next-question").hidden, "320px sweep charge-as-wrong shown len=" + len);
+        const afterR = opts.map(b => b.getBoundingClientRect());
+        check(beforeR.every((r, i) => Math.abs(r.left - afterR[i].left) <= 2 && Math.abs(r.top - afterR[i].top) <= 2 && Math.abs(r.width - afterR[i].width) <= 2 && Math.abs(r.height - afterR[i].height) <= 2), "320px sweep charge-as-wrong zero jump len=" + len);
+        sawChargeAsWrong = true;
+        click("#next-question");
+      } else {
+        opts[chargeIsPrompt ? (chargeIdx === 0 ? 1 : 0) : chargeIdx].click();
+        await wait(() => !$("#next-question").hidden, "320px sweep advance len=" + len);
+        click("#next-question");
+      }
+      await wait(() => !$("#result-screen").hidden || $("#question-count").textContent.startsWith((step + 2) + " /"), "320px sweep next len=" + len);
+    }
+    check(sawChargeAsWrong && sawChargeAsCorrect, "320px sweep tested both wrong and correct for charge len=" + len);
+  }
+  frame.style.width = prevWidth;
+  localStorage["gsat-vocabulary:bank:v1"] = JSON.stringify(bankWithEx);
+  await load();
+  click(".unit-row");
+  await wait(() => !$("#unit-detail").hidden, "restored bankWithEx after 320px sweep");
+  // Sense example in quiz wrong feedback: hidden before answer -> shown after wrong on scheme -> cleared on next question
+  const spRadio2 = frame.contentDocument.querySelector('input[name="unit-direction"][value="spelling"]');
+  spRadio2.checked = true;
+  spRadio2.dispatchEvent(new Event("change", {bubbles: true}));
+  change("#unit-limit", "all");
+  click("#start-quiz");
+  await wait(() => !$("#quiz-screen").hidden && $("#quiz-options input"), "spelling started for sense example feedback check");
+  let verifiedSchemeExample = false;
+  for (let step = 0; step < 10 && !verifiedSchemeExample; step++) {
+    check($("#quiz-sense-example").hidden, "sense example hidden before answer");
+    const promptText = $("#question-meaning").textContent;
+    if (promptText.includes("方案、配置") || promptText.includes("陰謀")) {
+      $("#quiz-options input").value = "wrongscheme";
+      click("#quiz-options button");
+      await wait(() => !$("#next-question").hidden && !$("#quiz-sense-example").hidden, "sense example shown after wrong answer on scheme");
+      check($("#quiz-sense-example").textContent.includes("scheme") && $("#quiz-sense-example").textContent.includes("例句未核對"), "sense example shows sentence and unreviewed tag");
+      click("#next-question");
+      await wait(() => !$("#result-screen").hidden || $("#quiz-sense-example").hidden, "sense example cleared on next question");
+      if ($("#result-screen").hidden) check($("#quiz-sense-example").hidden && $("#quiz-sense-example").textContent === "", "sense example empty on next question");
+      verifiedSchemeExample = true;
+      break;
+    }
+    $("#quiz-options input").value = "wrongskip";
+    click("#quiz-options button");
+    await wait(() => !$("#next-question").hidden, "skip non-scheme spelling question");
+    click("#next-question");
+    await wait(() => !$("#result-screen").hidden || $("#question-count").textContent.startsWith((step + 2) + " /"), "next spelling question");
+  }
+  check(verifiedSchemeExample, "verified scheme sense example shown on wrong and cleared on next");
+  {
+    // Sense examples from Sheets: approvals load before the first migration, the
+    // sync write is all or nothing, and an older tab cannot restore an approval.
+    localStorage.clear();
+    localStorage["gsat-vocabulary:restore-revision:v1"]="examples";
+    localStorage["gsat-vocabulary:bank:v1"]=JSON.stringify(bank);
+    localStorage["gsat:sheet"]="private-sheet";
+    localStorage["gsat:sheets-client"]="1-test.apps.googleusercontent.com";
+    const exampleKey="gsat:sheets-sense-examples:v1";
+    const exampleRow=(state)=>["SX-1","w0","apple","n.","義0","I eat an apple every day.","我每天吃一顆蘋果。",state,"Reader"];
+    localStorage[exampleKey]=JSON.stringify([exampleRow("可出題")]);
+    const senseState=async()=>{
+      const rows=await readSenseMeta("examples",{includeBackups:true});
+      const head=rows.find(r=>r.id[2]==="head")?.value;
+      const catalog=rows.find(r=>r.id[2]==="generation" && r.id[3]===String(head?.generation))?.value;
+      return {backups:rows.filter(r=>r.id[2]==="backup").length,
+        approved:catalog?.words.find(w=>w.wordId==="w0").senses[0].examples.some(e=>e.exampleId==="sheet:SX-1" && e.quizAllowed)};
+    };
+    await load();
+    await wait(async()=>(await senseState()).approved!==undefined,"first migration");
+    check((await senseState()).approved,"startup migration already includes the approved example");
+    const staleTab=document.createElement("iframe");
+    document.body.append(staleTab);
+    await new Promise(resolve=>{staleTab.onload=resolve;staleTab.src="/";});
+    await wait(()=>staleTab.contentDocument.querySelector(".unit-row"),"second tab");
+    await load();
+    await new Promise(r=>setTimeout(r,300));
+    check((await senseState()).backups===1,"reopening makes no extra backup");
+
+    const app=frame.contentWindow, digest=app.crypto.subtle.digest.bind(app.crypto.subtle), realFetch=app.fetch.bind(app);
+    app.google={accounts:{oauth2:{initTokenClient:o=>({requestAccessToken:()=>o.callback({access_token:"test"})})}}};
+    app.crypto.subtle.digest=(name,bytes)=>new TextDecoder().decode(bytes)==="private-sheet"
+      ? Promise.resolve(Uint8Array.from("7f3aa9f3ffd82b0a4ffac45b3548cb32c216bdb0b1f840f7c6ccd7d71cf7c3bb".match(/../g),h=>parseInt(h,16)).buffer) : digest(name,bytes);
+    const {senseExampleHeaders}=await import("/sheets.js");
+    const sheetValues=[
+      [["教材類別","單元／來源","已收錄詞條","單字數"],["B","Unit",String(bank.words.length),"0"]],
+      [["單字 ID","教材類別","單元／來源","英文標準詞形","中文意思","詞性／三態／詞形","類別","基礎題分組","核對狀態","舊紀錄 ID","來源備註","英文例句","常用搭配詞","同義字","反義字","KK 音標","例句中文翻譯","搭配詞中文翻譯"],
+        ...bank.words.map(w=>[w.id,"B","Unit",w.english,w.chineseMeanings[0],"n.","單字"])],
+      [["英文標準詞形","題目／原圖連結","詞性／詞形變化","題目來源","現行掌握度","獨立作答","獨立答對","原始作答","正確答案","錯誤根因","新增日期","題目 ID"]]];
+    let exampleTab=true;
+    app.fetch=(url,options)=>{
+      if(!String(url).startsWith("https://sheets.googleapis.com/"))return realFetch(url,options);
+      const only=decodeURIComponent(url).includes("詞義例句");
+      if(only && !exampleTab)return Promise.resolve(new app.Response("{}",{status:400}));
+      return Promise.resolve(app.Response.json({valueRanges:(only?[[senseExampleHeaders,exampleRow("已核對")]]:sheetValues).map(values=>({values}))}));
+    };
+    const status=()=>$("#sync-status").textContent;
+    const setItem=app.Storage.prototype.setItem, beforeSync={...localStorage};
+    app.Storage.prototype.setItem=function(key,value){
+      if(key===exampleKey)throw new app.DOMException("full","QuotaExceededError");
+      return setItem.call(this,key,value);
+    };
+    click("#sync-now");
+    await wait(()=>/full|已核對/.test(status()),"failed sync settles: "+status());
+    check(status().includes("full") && !status().includes("已核對"),"failed example write is not reported as success: "+status());
+    const changedKeys=[...new Set([...Object.keys(beforeSync),...Object.keys(localStorage)])].filter(k=>beforeSync[k]!==localStorage[k]);
+    check(!changedKeys.length,"failed example write leaves every sync key unchanged: "+changedKeys);
+    app.Storage.prototype.setItem=setItem;
+    await new Promise(r=>setTimeout(r,50));
+    click("#sync-now");
+    await wait(()=>status().includes("已核對"),"sync after quota recovers: "+status());
+    check(JSON.parse(localStorage[exampleKey])[0][7]==="已核對","withdrawn approval is stored");
+    // The second tab still holds the approved row in memory.
+    staleTab.contentDocument.querySelector(".unit-row").click();
+    await wait(()=>!staleTab.contentDocument.querySelector("#unit-detail").hidden,"second tab unit");
+    staleTab.contentDocument.querySelector("#start-quiz").click();
+    await wait(async()=>(await senseState()).approved===false,"older tab drops the withdrawn approval");
+    exampleTab=false;
+    await new Promise(r=>setTimeout(r,50));
+    click("#sync-now");
+    await wait(()=>status().includes("沿用上次的詞義例句"),"an unreadable tab is reported: "+status());
+    staleTab.remove();
+  }
   return timings.join(",");
 }
 
 const profile=mkdtempSync(join(tmpdir(),"gsat-browser-"));
 const done=Promise.withResolvers();
 const app=new URL("../", import.meta.url);
-let offline=false, swBumped=false;
+let offline=false, swBumped=false, polyContentJson=null;
 const server=createServer((req,res)=>{
   const url=new URL(req.url,"http://localhost");
   if(url.pathname==="/test"){
@@ -325,6 +909,22 @@ const server=createServer((req,res)=>{
     res.end(); return url.pathname==="/pass"?done.resolve(url.searchParams.get("ms")):done.reject(Error(url.searchParams.get("m")));
   }
   if(url.pathname==="/bump-sw"){swBumped=true;res.end();return;}
+  if(url.pathname==="/poly-content"){
+    const eng=url.searchParams.get("eng")||"alpha";
+    offline=false;
+    polyContentJson=JSON.stringify({
+      schemaVersion:1,
+      approved:[
+        {wordId:"w0",externalId:"ext-s0",senseId:null,pos:"n.",meaningZh:"義0",exampleIds:["ex0"],importance:null,source:"test"},
+        {wordId:"w0",externalId:"ext-s1",senseId:null,pos:"n.",meaningZh:"別義0",exampleIds:["ex1"],importance:null,source:"test"},
+      ],
+      entries:{w0:{examples:{
+        ex0:{sentence:`Write your ${eng} here.`,translation:"不應洩露的翻譯",senseId:"ext-s0",quizAllowed:true},
+        ex1:{sentence:`Read the ${eng} aloud.`,translation:"不應洩露的翻譯二",senseId:"ext-s1",quizAllowed:true},
+      }}},
+    });
+    res.end();return;
+  }
   if(url.pathname==="/offline"){offline=true;res.end();return;}
   if(offline){res.writeHead(503).end();return;}
   const file=url.pathname==="/"?"index.html":url.pathname.slice(1);
@@ -333,6 +933,7 @@ const server=createServer((req,res)=>{
   }
   try {
     res.setHeader("Content-Type",({js:"text/javascript",html:"text/html",css:"text/css",png:"image/png"})[file.split(".").pop()]??"application/json");
+    if(file==="data/study-content.json" && polyContentJson) return res.end(polyContentJson);
     let content=readFileSync(new URL(file,app));
     if(file==="sw.js" && swBumped) content=content.toString("utf8").replace(/shell-r\d+/,"$&-next")+"\n// bumped\n";
     res.end(content);

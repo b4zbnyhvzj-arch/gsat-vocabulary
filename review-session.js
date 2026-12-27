@@ -1,5 +1,5 @@
 import {reviewQuestions} from "./quiz.js";
-import {randomId, skillKey} from "./learning-record.js";
+import {randomId, skillKey, senseSkillKey, skills} from "./learning-record.js";
 import {masteryIndex, mastery} from "./mastery.js";
 
 export function questionSource(bank) {
@@ -69,4 +69,188 @@ export function summary(session, events) {
   }
   return {firstAccuracy: first.filter(e => e.isCorrect).length / first.length,
     retests: session.answers.length - first.length, unmastered: [...unmastered.values()], targets};
+}
+
+const senseText = value => typeof value === "string" && !!value.trim();
+const validSenseId = id => typeof id === "string" && /^s_[0-9a-f]{32}$/.test(id);
+
+function incompatibleError(message) {
+  const error = Error(message);
+  error.code = "incompatible";
+  return error;
+}
+
+function deepFreeze(value) {
+  if (value && typeof value === "object" && !Object.isFrozen(value)) {
+    Object.freeze(value);
+    for (const child of Object.values(value)) deepFreeze(child);
+  }
+  return value;
+}
+
+function validateSenseQuestion(q, expectedGeneration, {initial = false} = {}) {
+  if (!q || typeof q !== "object") throw incompatibleError("題目快照格式無效。");
+  if (![q.id, q.rootId, q.wordId, q.unitId, q.english, q.partOfSpeech, q.meaning, q.prompt].every(senseText) ||
+      !validSenseId(q.senseId) || !skills.includes(q.skill) ||
+      !Number.isSafeInteger(q.attempt) || q.attempt < 0 ||
+      (initial && q.attempt !== 0) ||
+      (q.attempt === 0) !== (q.rootId === q.id) ||
+      !Number.isSafeInteger(q.generation) || q.generation <= 0 ||
+      (expectedGeneration != null && q.generation !== expectedGeneration)) {
+    throw incompatibleError("題目詞義身分或世代不符。");
+  }
+  const exampleId = q.exampleId ?? null;
+  if (q.skill === "context-sense" ? !senseText(exampleId) : (exampleId !== null && !senseText(exampleId))) {
+    throw incompatibleError("題目例句資訊無效。");
+  }
+  const range = q.range ?? null;
+  if (range !== null && (!Array.isArray(range) || range.length !== 2 ||
+      !Number.isInteger(range[0]) || !Number.isInteger(range[1]) || range[0] < 0 || range[0] >= range[1])) {
+    throw incompatibleError("題目高亮範圍無效。");
+  }
+  if (!Array.isArray(q.options)) throw incompatibleError("題目選項無效。");
+  if (q.skill === "spelling") {
+    if (q.options.length !== 0) throw incompatibleError("拼寫題不應包含選項。");
+    return;
+  }
+  if (q.options.length !== 4) throw incompatibleError("選擇題必須恰有四個選項。");
+  let correctCount = 0;
+  for (const o of q.options) {
+    if (!o || typeof o !== "object" || !senseText(o.wordId) || !senseText(o.text) ||
+        typeof o.isCorrect !== "boolean" || (o.senseId !== null && !validSenseId(o.senseId))) {
+      throw incompatibleError("題目選項格式無效。");
+    }
+    if (o.isCorrect) {
+      correctCount++;
+      if (o.wordId !== q.wordId || o.senseId !== q.senseId) {
+        throw incompatibleError("正解選項與目標詞義不符。");
+      }
+    } else if (o.senseId === q.senseId || o.wordId === q.wordId) {
+      throw incompatibleError("干擾選項不可與目標單字或詞義相同。");
+    }
+  }
+  if (correctCount !== 1) throw incompatibleError("選擇題必須恰有一個正解。");
+}
+
+export function startSenseSession(plan, mode, retries, guard, generation) {
+  if (!plan || !Array.isArray(plan.questions)) throw Error("複習計畫格式無效。");
+  if (!senseText(mode)) throw Error("複習模式無效。");
+  if (!Number.isInteger(retries) || retries < 0 || retries > 3) throw Error("重測上限應為 0–3。");
+  if (!guard || typeof guard !== "object" || !Number.isSafeInteger(guard.epoch) || guard.epoch < 0) {
+    throw Error("版本保護資訊無效。");
+  }
+  if (!Number.isSafeInteger(generation) || generation <= 0) throw Error("詞義世代無效。");
+
+  const seenIds = new Set();
+  const questions = plan.questions.map(q => {
+    const copy = structuredClone(q);
+    validateSenseQuestion(copy, generation, {initial: true});
+    if (seenIds.has(copy.id)) throw Error("複習計畫包含重複題目識別碼。");
+    seenIds.add(copy.id);
+    return deepFreeze(copy);
+  });
+  const skipped = deepFreeze(structuredClone(plan.skipped ?? []));
+
+  return {
+    version: 2,
+    id: randomId(),
+    mode,
+    status: questions.length ? "active" : "completed",
+    questions: Object.freeze(questions),
+    skipped,
+    retries,
+    index: 0,
+    answers: Object.freeze([]),
+    initial: questions.length,
+    epoch: guard.epoch,
+    generation,
+  };
+}
+
+export function currentSense(session, token) {
+  if (!session || typeof session !== "object" || session.version !== 2) {
+    throw incompatibleError("複習工作階段版本不符，已保留原始資料。");
+  }
+  if (session.status !== "active" || !senseText(session.id) ||
+      !Number.isSafeInteger(session.generation) || session.generation <= 0 ||
+      !Number.isSafeInteger(session.epoch) || session.epoch < 0 ||
+      !Number.isInteger(session.retries) || session.retries < 0 || session.retries > 3 ||
+      !Array.isArray(session.questions) || !Array.isArray(session.answers) ||
+      !Number.isInteger(session.index) || session.index < 0 ||
+      session.index !== session.answers.length || session.index >= session.questions.length) {
+    throw incompatibleError("作答進度或工作階段已變更，已保留原始資料。");
+  }
+  for (let i = 0; i < session.index; i++) {
+    const prevQ = session.questions[i];
+    const prevA = session.answers[i];
+    if (!prevQ || !prevA || prevA.id !== prevQ.id || prevA.sessionId !== session.id ||
+        prevA.wordId !== prevQ.wordId || prevA.evidence?.senseId !== prevQ.senseId ||
+        prevA.evidence?.rootId !== prevQ.rootId || prevA.evidence?.generation !== session.generation) {
+      throw incompatibleError("歷史作答與題目快照不符，已保留原始資料。");
+    }
+  }
+  const q = session.questions[session.index];
+  if (!q || !senseText(token) || q.id !== token) {
+    throw incompatibleError("作答進度已變更，請重新開啟複習。");
+  }
+  validateSenseQuestion(q, session.generation);
+  return deepFreeze(q);
+}
+
+export function nextSenseSession(session, event) {
+  const q = currentSense(session, event?.id);
+  if (!event || event.version !== 2 || event.sessionId !== session.id ||
+      event.wordId !== q.wordId || event.skill !== q.skill ||
+      event.attempt !== q.attempt || event.first !== (q.attempt === 0) ||
+      typeof event.isCorrect !== "boolean" || event.evidence?.v !== 1 ||
+      event.evidence.senseId !== q.senseId || event.evidence.rootId !== q.rootId ||
+      event.evidence.generation !== session.generation) {
+    throw incompatibleError("工作階段或詞義證據不符。");
+  }
+  const questions = [...session.questions];
+  const index = session.index + 1;
+  if (!event.isCorrect && q.attempt < session.retries) {
+    // Reuse the frozen options and rootId; keep up to two intervening cards
+    // and never cross daily's zh-en -> en-zh phase boundary.
+    let insert = Math.min(index + 2, questions.length);
+    if (session.mode === "daily") {
+      while (insert > index && questions[insert - 1].skill !== q.skill) insert--;
+    }
+    questions.splice(insert, 0, deepFreeze({...q, attempt: q.attempt + 1, id: randomId()}));
+  }
+  const answers = Object.freeze([...session.answers, event]);
+  return {
+    ...session,
+    index,
+    questions: Object.freeze(questions),
+    answers,
+    status: index === questions.length ? "completed" : "active",
+  };
+}
+
+export function senseSummary(session, statesAtEnd) {
+  if (!session || session.version !== 2 || session.status !== "completed" ||
+      !Array.isArray(session.answers) || session.index !== session.answers.length) {
+    throw Error("工作階段未完成或已變更。");
+  }
+  if (!(statesAtEnd instanceof Map)) throw Error("缺少結算時的詞義掌握狀態。");
+
+  const first = session.answers.filter(e => e.first === true);
+  const firstAccuracy = first.length ? first.filter(e => e.isCorrect).length / first.length : 0;
+  const retests = session.answers.length - first.length;
+
+  const seen = new Map();
+  for (const e of session.answers) {
+    const senseId = e?.evidence?.senseId;
+    if (!validSenseId(senseId)) throw Error("作答缺少有效詞義證據。");
+    seen.set(senseSkillKey(senseId, e.skill), {wordId: e.wordId, senseId, skill: e.skill});
+  }
+  const targets = [...seen.values()].map(({wordId, senseId, skill}) => ({
+    wordId,
+    senseId,
+    skill,
+    level: statesAtEnd.get(senseId)?.mastery ?? 0,
+  }));
+
+  return {firstAccuracy, retests, targets};
 }
