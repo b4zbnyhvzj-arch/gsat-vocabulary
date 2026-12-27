@@ -1498,6 +1498,11 @@ body.is-selecting .unit-row .row-chevron { display: none; }
   color: var(--label-secondary);
 }
 
+.quiz-option-translation.is-placeholder {
+  visibility: hidden;
+  user-select: none;
+}
+
 .verb-primary { font-weight: 600; }
 .verb-forms-rest { color: var(--label-secondary); font-size: 0.9375rem; }
 
