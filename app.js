@@ -7,7 +7,7 @@ import {studyCard, readSheets, readSenseExamples, parseStoredSenseExamples, veri
 import {questionSource, reviewEngine, senseReviewEngine, senseView, selectReview, filterReview, recommendReview, REVIEW} from "./review.js";
 import {selectSenses, recommendSenses} from "./sense-review.js";
 import {migrateSenses, rollbackSenseMigration, restoreSenseBackup} from "./sense-migration.js";
-import {quizSenseExamples, resolveEvent} from "./sense-model.js";
+import {quizSenseExamples, resolveEvent, senseExamplesFor} from "./sense-model.js";
 import {contrast} from "./confusion.js";
 import {randomId as newRoundId} from "./learning-record.js";
 import {pendingCount, pending as pendingEvents, markSent, historyRows} from "./attempts.js";
@@ -768,6 +768,44 @@ function refreshReviewReminder({ force = false } = {}) {
   return task;
 }
 
+function mergedSenseExamples(catalogWord, senseId, mapped = null) {
+  if (!catalogWord || catalogWord.kind !== "word") return [];
+  const sense = catalogWord.senses?.find(s => s.senseId === senseId);
+  const byId = new Set();
+  const out = [];
+  const push = ex => {
+    if (!ex?.sentence?.trim()) return;
+    const key = ex.exampleId ?? ex.sentence.trim().toLowerCase();
+    if (byId.has(key)) return;
+    byId.add(key);
+    out.push(ex);
+  };
+  for (const ex of sense?.examples ?? []) push(ex);
+  const extra = (mapped ?? senseExamplesFor(catalogWord, senseExampleRows, aliases)).get(senseId) ?? [];
+  for (const ex of extra) push(ex);
+  return out;
+}
+
+function displayCatalogWithExamples(catalog) {
+  if (!catalog) return undefined;
+  if (!senseExampleRows.length) return catalog;
+  return {
+    ...catalog,
+    words: (catalog.words ?? []).map(cw => {
+      if (cw.kind !== "word" || !cw.senses?.length) return cw;
+      const mapped = senseExamplesFor(cw, senseExampleRows, aliases);
+      if (!mapped.size) return cw;
+      return {
+        ...cw,
+        senses: cw.senses.map(s => {
+          const examples = mergedSenseExamples(cw, s.senseId, mapped);
+          return examples.length === (s.examples?.length ?? 0) ? s : { ...s, examples };
+        }),
+      };
+    }),
+  };
+}
+
 const studyButton = document.querySelector("#start-study");
 studyButton.onclick = async () => {
   await ensureSenseMigration(activeBank);
@@ -782,7 +820,7 @@ studyButton.onclick = async () => {
     storage: learning(),
     revision,
     loadData,
-    catalog: snap?.catalog ?? undefined,
+    catalog: displayCatalogWithExamples(snap?.catalog),
     states: snap?.states ?? undefined,
     onEnter: () => showScreen(studyScreen),
     onExit: () => showUnitDetail(),
@@ -1501,6 +1539,11 @@ function showQuestion() {
     otherSensesEl.hidden = true;
     otherSensesEl.textContent = "";
   }
+  const senseExampleEl = document.querySelector("#quiz-sense-example");
+  if (senseExampleEl) {
+    senseExampleEl.hidden = true;
+    senseExampleEl.replaceChildren();
+  }
   const modeLabel = document.querySelector("#quiz-mode");
   if (currentRound.isReview) {
     document.querySelector("#quiz-coverage").textContent = unitNames.get(question.unitId) ?? question.unitId;
@@ -1787,15 +1830,42 @@ async function answerQuestion(currentRound, index, position) {
     });
   }
   const otherSensesEl = document.querySelector("#quiz-other-senses");
-  if (otherSensesEl && (currentRound.adaptive || currentRound.senseMode)) {
+  const senseExampleEl = document.querySelector("#quiz-sense-example");
+  if (currentRound.adaptive || currentRound.senseMode) {
     const cw = currentRound.senseCatalog?.words?.find(w => w.wordId === question.wordId)
       ?? senseCatalogCache.catalogByWord.get(question.wordId);
-    if (cw?.kind === "word" && cw.senses.length > 1) {
-      const currentSenseId = event.evidence?.senseId ?? question.senseId;
+    const currentSenseId = event.evidence?.senseId ?? question.senseId;
+    if (otherSensesEl && cw?.kind === "word" && cw.senses.length > 1) {
       const others = cw.senses.filter(s => s.senseId !== currentSenseId);
       if (others.length) {
         otherSensesEl.textContent = `${question.english} 也有：${others.map(s => `${s.pos} ${s.meaningZh}`).join("；")}`;
         otherSensesEl.hidden = false;
+      }
+    }
+    if (senseExampleEl && cw?.kind === "word" && currentSenseId) {
+      const ex = mergedSenseExamples(cw, currentSenseId)[0];
+      if (ex?.sentence) {
+        const nodes = [];
+        const en = document.createElement("p");
+        en.className = "quiz-sense-example-en";
+        en.lang = "en";
+        en.textContent = ex.sentence;
+        nodes.push(en);
+        if (ex.translation) {
+          const zh = document.createElement("p");
+          zh.className = "quiz-sense-example-zh";
+          zh.lang = "zh-Hant";
+          zh.textContent = ex.translation;
+          nodes.push(zh);
+        }
+        if (ex.reviewed === false) {
+          const tag = document.createElement("span");
+          tag.className = "badge badge-neutral quiz-sense-example-tag";
+          tag.textContent = "例句未核對";
+          nodes.push(tag);
+        }
+        senseExampleEl.replaceChildren(...nodes);
+        senseExampleEl.hidden = false;
       }
     }
   }
@@ -2587,7 +2657,7 @@ async function studyMistakes(words, title = "錯題學習", senseIds = undefined
   return openStudy({words: words.map(w => studyCard(w, studyRows.get(w.id))), title,
     cursorId: "review:" + title, aliases, settings: activeBank.quizSettings.wordSettings,
     storage: learning(), revision, loadData,
-    catalog: snap?.catalog ?? undefined,
+    catalog: displayCatalogWithExamples(snap?.catalog),
     states: snap?.states ?? undefined,
     senseIds,
     onEnter: () => showScreen(studyScreen), onExit: showReview});
@@ -3346,11 +3416,14 @@ function renderManagedWords() {
       polyBadge.className = "badge badge-neutral managed-word-poly";
       polyBadge.textContent = `${view.total} 義`;
       head.append(english, polyBadge);
+      const mappedExamples = senseExampleRows.length ? senseExamplesFor(cw, senseExampleRows, aliases) : null;
       const senseList = document.createElement("ul");
       senseList.className = "managed-word-senses";
       senseList.setAttribute("role", "list");
       for (const s of view.senses) {
-        const row = document.createElement("li");
+        const li = document.createElement("li");
+        li.className = "managed-word-sense-item";
+        const row = document.createElement("div");
         row.className = "managed-word-sense-row";
         const num = document.createElement("span");
         num.className = "learn-sense-num";
@@ -3362,7 +3435,38 @@ function renderManagedWords() {
         zh.className = "managed-word-sense-zh";
         zh.textContent = s.meaningZh;
         row.append(num, pos, zh);
-        senseList.append(row);
+        li.append(row);
+        const ex = mergedSenseExamples(cw, s.senseId, mappedExamples)[0];
+        if (ex?.sentence) {
+          const details = document.createElement("details");
+          details.className = "managed-word-example";
+          const summary = document.createElement("summary");
+          summary.className = "managed-word-example-summary";
+          summary.textContent = "例句";
+          if (ex.reviewed === false) {
+            const tag = document.createElement("span");
+            tag.className = "badge badge-neutral managed-word-example-tag";
+            tag.textContent = "例句未核對";
+            summary.append(tag);
+          }
+          const body = document.createElement("div");
+          body.className = "managed-word-example-body";
+          const en = document.createElement("p");
+          en.className = "managed-word-example-en";
+          en.lang = "en";
+          en.textContent = ex.sentence;
+          body.append(en);
+          if (ex.translation) {
+            const tr = document.createElement("p");
+            tr.className = "managed-word-example-zh";
+            tr.lang = "zh-Hant";
+            tr.textContent = ex.translation;
+            body.append(tr);
+          }
+          details.append(summary, body);
+          li.append(details);
+        }
+        senseList.append(li);
       }
       description.append(head, senseList);
     } else {
@@ -4491,6 +4595,7 @@ let studyRows = new Map();
 // Re-downloaded on sync, so it stays out of backups that older versions must read.
 const senseExamplesKey = "gsat:sheets-sense-examples:v1";
 let senseExampleRows = [];
+try { senseExampleRows = parseStoredSenseExamples(localStorage.getItem(senseExamplesKey)) ?? []; } catch {}
 let sheetKinds = new Map();
 const aliasKey = "gsat:sheets-aliases";
 let nextPull = 0;
@@ -4704,7 +4809,7 @@ async function setupSync() {
     clientField.value = localStorage.getItem(clientKey) || clientField.defaultValue;
   } catch {}
   try { studyRows = new Map(JSON.parse(localStorage.getItem(studyRowsKey) || "[]")); } catch {}
-  try { senseExampleRows = parseStoredSenseExamples(localStorage.getItem(senseExamplesKey)); } catch {}
+  try { senseExampleRows = parseStoredSenseExamples(localStorage.getItem(senseExamplesKey)) ?? []; } catch {}
   try { sheetKinds = new Map(JSON.parse(localStorage.getItem(kindsKey) || "[]")); } catch {}
   try { setDevice(production ? await deviceStore() : null); }
   catch { syncStatus.textContent = "無法讀取裝置授權，請檢查網站儲存空間。"; }

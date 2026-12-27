@@ -461,6 +461,12 @@ export async function openStudy({words, title, cursorId, aliases, settings, stor
       zh.textContent = row.translation.trim();
       item.append(zh);
     }
+    if (row.reviewed === false) {
+      const tag = document.createElement("span");
+      tag.className = "badge badge-neutral learn-example-unreviewed";
+      tag.textContent = "例句未核對";
+      item.append(tag);
+    }
     return item;
   }
 

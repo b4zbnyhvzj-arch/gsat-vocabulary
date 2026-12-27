@@ -264,7 +264,7 @@ async function exercise() {
   let stale=false;
   try { await engine.resume(); } catch { stale=true; }
   check(stale,"stale tab permitted");
-  await wait(async()=> (await caches.keys()).some(k=>k.includes("v0.19.0")),"sw install");
+  await wait(async()=> (await caches.keys()).some(k=>k.includes("v0.19.1")),"sw install");
   for(const path of ["review","review-session","mastery","confusion","learning-record","review-scheduler","sense-model","sense-migration","sense-mastery-config","sense-mastery","adaptive-config","adaptive-quiz","sense-review"])
     await wait(async()=>!!await caches.match("/"+path+".js"),"offline "+path);
   await navigator.serviceWorker.ready;
@@ -646,6 +646,43 @@ async function exercise() {
   click("#quiz-options button");
   await wait(() => !$("#result-screen").hidden && $("#result-title").textContent === "拼字測驗完成", "permanent spelling quiz finished");
   check($("#correct-total").textContent === "1 / 2" && $("#wrong-total").textContent === "1", "permanent spelling quiz summary counts");
+  // Sense examples UI (handoff 1-5): study card, collapsed manage-words example, quiz wrong feedback only (hidden before answer), reviewed:false badge
+  const bankWithEx = JSON.parse(localStorage["gsat-vocabulary:bank:v1"]);
+  bankWithEx.words.push({
+    id: "w5", unitId: "u", english: "scheme", partOfSpeech: "n.",
+    chineseMeanings: ["方案、配置；n. 陰謀"],
+    source: {material: "sample", page: null}, verificationStatus: "unverified",
+  });
+  localStorage["gsat-vocabulary:bank:v1"] = JSON.stringify(bankWithEx);
+  localStorage["gsat:sheets-sense-examples:v1"] = JSON.stringify([
+    ["ex-unrev-1", "w5", "scheme", "n.", "方案、配置", "The new scheme helps students.", "這個新方案能幫助學生。", "待核對", ""],
+    ["ex-unrev-2", "w5", "scheme", "n.", "陰謀", "They uncovered a secret scheme.", "他們揭露了一場秘密陰謀。", "待核對", ""],
+  ]);
+  await load();
+  click(".unit-row");
+  await wait(() => !$("#unit-detail").hidden, "open unit detail for sense examples UI");
+  click("#manage-words");
+  await wait(() => !$("#word-manager").hidden && $("#managed-words .managed-word-example"), "manage words renders collapsed sense example");
+  check(!$("#managed-words .managed-word-example").open && $("#managed-words .managed-word-example").textContent.includes("例句未核對"), "manage words sense example collapsed with unreviewed tag");
+  click("#back-from-words");
+  await wait(() => !$("#unit-detail").hidden, "back from manage words");
+  click("#start-study");
+  await wait(() => !$("#study-screen").hidden, "study opened for sense examples");
+  while ($("#study-word").textContent !== "scheme") {
+    frame.contentDocument.dispatchEvent(new KeyboardEvent("keydown", {key: "ArrowRight", bubbles: true}));
+    await new Promise(r => setTimeout(r, 20));
+  }
+  await wait(() => $("#study-senses").textContent.includes("The new scheme helps students."), "study card renders sense example");
+  check($("#study-senses").textContent.includes("例句未核對"), "study card shows unreviewed badge");
+  click("#study-close");
+  await wait(() => !$("#unit-detail").hidden, "closed study card");
+  const spRadio2 = frame.contentDocument.querySelector('input[name="unit-direction"][value="spelling"]');
+  spRadio2.checked = true;
+  spRadio2.dispatchEvent(new Event("change", {bubbles: true}));
+  change("#unit-limit", "all");
+  click("#start-quiz");
+  await wait(() => !$("#quiz-screen").hidden && $("#quiz-options input"), "spelling started for sense example feedback check");
+  check($("#quiz-sense-example").hidden, "sense example hidden before answer");
   return timings.join(",");
 }
 
