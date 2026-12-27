@@ -529,6 +529,7 @@
         </div>
 
         <div id="quiz-options" class="quiz-options" role="group" aria-labelledby="question-meaning"></div>
+        <button id="unsure-answer" type="button" class="btn btn-block quiz-unsure" hidden>不確定</button>
         <p id="quiz-other-senses" class="quiz-other-senses" hidden></p>
         <div id="quiz-sense-example" class="quiz-sense-example" hidden></div>
 
@@ -571,6 +572,10 @@
             <dt>答錯題數</dt>
             <dd id="wrong-total"></dd>
           </div>
+          <div id="unsure-total-item" hidden>
+            <dt>不確定題數</dt>
+            <dd id="unsure-total"></dd>
+          </div>
         </dl>
 
         <div id="result-mistakes-section" class="group-section" hidden>
@@ -593,7 +598,7 @@
         <section id="result-review-guide" class="result-review-guide" aria-label="錯題複習引導" hidden>
           <div class="result-review-guide-body">
             <p id="result-guide-title" class="result-review-guide-title"></p>
-            <p id="result-guide-desc" class="result-review-guide-desc">可趁記憶猶新，再練一次本次答錯的單字。</p>
+            <p id="result-guide-desc" class="result-review-guide-desc">可趁記憶猶新，再練一次這些單字。</p>
           </div>
           <button id="result-drill-mistakes" type="button" class="btn btn-tinted btn-lg btn-block">立即加強錯題</button>
           <p id="result-guide-error" class="form-error" role="alert" hidden></p>
@@ -959,7 +964,7 @@
             </div>
             <div class="list-row list-row-static">
               <span class="row-label">版本</span>
-              <span class="row-value app-version">v0.19.6</span>
+              <span class="row-value app-version">v0.19.7</span>
             </div>
             <div class="list-row list-row-static">
               <span class="row-label">離線狀態</span>

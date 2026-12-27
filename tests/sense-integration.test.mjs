@@ -4,7 +4,7 @@ import {makeFixture,makeRealFixture,makeV017Catalog} from "./sense-fixtures.mjs"
 import {BANK_STORAGE_KEY} from "../bank.js";
 import {STORAGE_KEY, createStudyStorage} from "../storage.js";
 import {RESTORE_REVISION} from "../learning-data.js";
-import {exportRow, senseSkillKey} from "../learning-record.js";
+import {UNSURE, exportRow, senseSkillKey} from "../learning-record.js";
 import {migrateSenses, readProjection, rollbackSenseMigration, parseSenseBackup} from "../sense-migration.js";
 import {reviewEngine,senseReviewEngine,senseView,adaptiveSummary} from "../review.js";
 import {writeSyncStorageAtomically} from "../sheets.js";
@@ -531,4 +531,36 @@ test("a paused v0.17.0 catalog never promotes by spelling only to demote after r
     assert.equal((await migrate({forceEnable: true})).changed, true);
     assert.equal(await level(), quizAllowed ? 2 : 3);
   }
+});
+
+test("an unsure answer enters sense review, survives migration and backup, and never raises mastery", async () => {
+  const {bank, source, data, rows} = createMockSenseData();
+  const migrate = () => data.withSense(null, tx => migrateSenses(tx, bank, source));
+  await migrate();
+  const engine = senseReviewEngine(data, null), now = Date.parse("2026-04-01T02:00:00Z");
+  const senseId = (await engine.snapshot()).catalog.words.find(w => w.wordId === "apple").senses[0].senseId;
+  const {questions: [q], beforeStates} = await engine.plan(bank, {unitIds: ["u"], senseIds: [senseId], limit: 1, random: () => 0});
+  const {event, snapshot} = await engine.quiz(q, UNSURE, {sessionId: "s", mode: "自適應", now},
+    {id: "s", unitId: "u", totalQuestions: 0, correctCount: 0});
+  assert.deepEqual([snapshot.totalQuestions, snapshot.correctCount], [1, 0]);
+  assert.equal(rows.at(-1).event.unsure, true);
+  assert.deepEqual((await engine.adaptiveSummary(beforeStates, [event])).up, []);
+  const {state} = (await engine.query(bank, now)).items.find(i => i.sense.senseId === senseId);
+  assert.ok(state.unresolvedMistake && state.mastery === 0 && state.wrongCount === 1);
+
+  const session = await engine.start(bank, {mode: "daily", now});
+  assert.equal(session.questions[0].senseId, senseId);
+  const next = await engine.submit(session.questions[0].id, UNSURE, {now});
+  await assert.rejects(engine.submit(session.questions[0].id, 0, {now}));
+  const reopened = await senseReviewEngine(data, null).resume();
+  assert.deepEqual(reopened.answers, next.answers);
+  assert.equal(reopened.answers[0].unsure, true);
+  assert.equal(reopened.questions[reopened.index].attempt, 1);
+  await engine.abandon(session.id);
+  assert.equal((await migrate()).changed, false);
+  await data.withSense(null, async tx => {
+    const backup = await tx.capture();
+    const restored = parseSenseBackup(JSON.stringify(backup), tx.scope);
+    assert.equal(readProjection(restored).events.filter(e => e.unsure).length, 2);
+  });
 });

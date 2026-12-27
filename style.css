@@ -1564,6 +1564,22 @@ body.is-selecting .unit-row .row-chevron { display: none; }
   animation: answer-fade 180ms ease-out;
 }
 
+/* Not a fifth option: no letter, no card, and set apart from the four above. */
+.quiz-unsure {
+  margin-top: 0.875rem;
+  border: 1.5px dashed var(--separator-strong);
+  background: transparent;
+  color: var(--label-secondary);
+  font-size: 0.9375rem;
+}
+
+.quiz-unsure.is-chosen:disabled {
+  border-style: solid;
+  background: var(--orange-tint);
+  color: var(--orange);
+  opacity: 1;
+}
+
 .quiz-spelling-form {
   display: grid;
   gap: 0.75rem;
@@ -1638,6 +1654,14 @@ body.is-selecting .unit-row .row-chevron { display: none; }
   background: var(--bg-surface);
   font-size: 0.875rem;
   color: var(--label-secondary);
+}
+
+/* iPhone SE sizes: make room for 不確定 so 下一題 stays on screen. The device
+   height does not change when the browser toolbar collapses, so nothing jumps. */
+@media (max-device-height: 700px) {
+  .quiz-prompt { margin-block: 0.75rem; padding-block: 1rem; }
+  .quiz-unsure { margin-top: 0.75rem; }
+  .speech-bar { margin-block: 0.75rem; }
 }
 
 .speech-rate {
@@ -1724,7 +1748,8 @@ body.is-selecting .unit-row .row-chevron { display: none; }
 
 .stat-strip {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
   border-radius: var(--radius-group);
   background: var(--bg-surface);
   margin-top: 0.5rem;
@@ -1750,6 +1775,7 @@ body.is-selecting .unit-row .row-chevron { display: none; }
 
 .mistake-list strong { font-size: 1rem; font-weight: 600; }
 .mistake-list span { color: var(--label-secondary); font-size: 0.9375rem; }
+.mistake-list .mistake-unsure-tag { color: var(--orange); font-size: 0.8125rem; }
 
 .result-schedule-row {
   display: flex;

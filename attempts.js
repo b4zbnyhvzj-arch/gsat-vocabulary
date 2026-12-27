@@ -27,17 +27,20 @@ async function transaction(action,mode="readwrite") {
   });
 }
 // pending: 0 not queued or sent, 1 ready to send, 2 waiting for a service that
-// accepts spelling. Turning this on sends the waiting rows with their original
-// event IDs, which the service already uses to drop duplicates.
+// accepts it. Turning this on sends the waiting spelling rows with their original
+// event IDs, which the service already uses to drop duplicates. Unsure answers
+// have a correct option but no selected one, so they keep waiting even then.
 const SPELLING_UPLOAD = false;
 const READY = 1, HELD = 2;
+const sendable = (row, spelling) => acceptedByService(row) ||
+  (spelling && row[8] === null && row[10] === null);
 export async function pending(spelling=SPELLING_UPLOAD) {
-  if (spelling) return transaction(s=>s.index("pending").getAll(IDBKeyRange.bound(READY,HELD),50),"readonly");
-  const rows = await transaction(s=>s.index("pending").getAll(READY),"readonly");
+  const range = spelling ? IDBKeyRange.bound(READY,HELD) : READY;
+  const rows = await transaction(s=>s.index("pending").getAll(range),"readonly");
   // Queued by a version that did not separate them yet.
-  const held = rows.filter(r=>!acceptedByService(r.row));
+  const held = rows.filter(r=>r.pending===READY && !sendable(r.row,spelling));
   if (held.length) await transaction(s=>{for (const r of held) s.put({...r,pending:HELD});});
-  return rows.filter(r=>acceptedByService(r.row)).slice(0,50);
+  return rows.filter(r=>sendable(r.row,spelling)).slice(0,50);
 }
 export const markSent=events=>transaction(s=>{for (const e of events) s.put({...e,pending:0});});
 export const historyRows=()=>transaction(s=>s.getAll(IDBKeyRange.upperBound([],true)),"readonly");
@@ -88,7 +91,7 @@ export async function commitAnswer({storage, studyKey, revision, event, alias, u
   const state = schedule(sense ? sense.prior ?? prior?.value : prior?.value, event);
   const row = exportRow(event, alias);
   const queue = !upload || event.skill === "context-sense" ? 0 :
-    SPELLING_UPLOAD || acceptedByService(row) ? READY : HELD;
+    sendable(row,SPELLING_UPLOAD) ? READY : HELD;
   storage.setItem(marker, event.id);
   const write = s => {
     if (order === 1) s.add({id: meta(revision, "before-v2"), raw: before});

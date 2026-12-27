@@ -264,7 +264,7 @@ async function exercise() {
   let stale=false;
   try { await engine.resume(); } catch { stale=true; }
   check(stale,"stale tab permitted");
-  await wait(async()=> (await caches.keys()).some(k=>k.includes("v0.19.6")),"sw install");
+  await wait(async()=> (await caches.keys()).some(k=>k.includes("v0.19.7")),"sw install");
   for(const path of ["review","review-session","mastery","confusion","learning-record","review-scheduler","sense-model","sense-migration","sense-mastery-config","sense-mastery","adaptive-config","adaptive-quiz","sense-review"])
     await wait(async()=>!!await caches.match("/"+path+".js"),"offline "+path);
   await navigator.serviceWorker.ready;
@@ -1037,6 +1037,91 @@ async function exercise() {
     const sent=[];
     for(let rows;(rows=await pending(true)).length;){sent.push(...rows.map(r=>r.id));await markSent(rows);}
     check(sent.length===61 && new Set(sent).size===61 && await heldCount()===0,"later upload is complete and unique");
+  }
+  {
+    // 不確定 sits apart from the four options, never moves them, and ends as a miss.
+    const {UNSURE}=await import("/learning-record.js");
+    localStorage["gsat-vocabulary:bank:v1"]=JSON.stringify(bank);
+    await load();
+    const revision=(await data.open()).revision;
+    const oldWidth=frame.style.width;
+    frame.style.width="320px";
+    const missesOf=()=>mistakes().reduce((n,m)=>n+m.missCount,0);
+    click(".unit-row");
+    await wait(()=>!$("#unit-detail").hidden,"unsure unit");
+    const radio=frame.contentDocument.querySelector('input[name="unit-direction"][value="adaptive"]');
+    radio.checked=true; radio.dispatchEvent(new Event("change",{bubbles:true}));
+    change("#unit-limit","custom"); $("#unit-limit-custom").value="2";
+    click("#start-quiz");
+    await wait(()=>!$("#quiz-screen").hidden && $(".quiz-option"),"unsure quiz");
+    await wait(()=>!/nav-enter/.test($("#quiz-screen").className),"unsure quiz settled");
+    const opts=[...frame.contentDocument.querySelectorAll(".quiz-option")], unsure=$("#unsure-answer");
+    const rects=()=>[...opts,unsure].map(b=>b.getBoundingClientRect());
+    const before=rects(), rowCount=(await historyRows()).length, missed=missesOf();
+    check(opts.length===4 && !unsure.closest("#quiz-options") && !unsure.hidden && unsure.textContent==="不確定","unsure is not a fifth option");
+    check(before[4].height>=44 && before[4].top>before[3].bottom+10,"unsure is easy to tap and set apart");
+    let spoken="";
+    Object.defineProperty(frame.contentWindow,"speechSynthesis",{configurable:true,value:{getVoices:()=>[],cancel(){},
+      speak(u){spoken=u.text;}}});
+    if($("#auto-speech").getAttribute("aria-pressed")==="false") click("#auto-speech");
+    const zhEn=$("#quiz-mode").textContent.includes("中選英");
+    unsure.click(); unsure.click(); opts[0].click();
+    check(!zhEn || spoken,"unsure answer must start speech during the click");
+    await wait(()=>!$("#next-question").hidden,"unsure stops for manual advance");
+    delete frame.contentWindow.speechSynthesis;
+    click("#auto-speech");
+    const after=rects();
+    check(before.every((r,i)=>["left","top","width","height"].every(k=>Math.abs(r[k]-after[i][k])<=2)),"unsure moves the layout");
+    check(opts.filter(b=>b.dataset.state==="correct").length===1 && !opts.some(b=>b.dataset.state==="wrong"),"unsure shows only the right answer");
+    check(unsure.textContent.includes("不確定") && unsure.disabled && (zhEn || $(".quiz-option-translation")),"unsure feedback");
+    const saved=(await historyRows()).filter(r=>r.event?.unsure);
+    check((await historyRows()).length===rowCount+1 && saved.length===1 && missesOf()===missed+1,"unsure saved exactly once");
+    click("#next-question");
+    await wait(()=>$("#question-count").textContent==="2 / 2","unsure next");
+    check(!unsure.disabled && unsure.textContent==="不確定" && !unsure.classList.contains("is-chosen"),"unsure resets");
+    unsure.click();
+    await wait(()=>!$("#next-question").hidden,"second unsure");
+    click("#next-question");
+    await wait(()=>!$("#result-screen").hidden,"unsure result");
+    check($("#correct-total").textContent==="0 / 2" && $("#wrong-total").textContent==="0" && $("#unsure-total").textContent==="2" &&
+      !$("#unsure-total-item").hidden,"unsure totals");
+    check($("#mistakes-title").textContent==="本輪不確定的單字" && frame.contentDocument.querySelectorAll(".mistake-unsure-tag").length===2 &&
+      $("#result-guide-title").textContent.endsWith("單字不確定"),"unsure is not called wrong");
+    // The drill resumes after a reload with the same record.
+    click("#result-drill-mistakes");
+    await wait(()=>!$("#quiz-screen").hidden,"unsure drill");
+    unsure.click();
+    await wait(()=>!$("#next-question").hidden,"unsure in a review");
+    await load(); click("#review-tab");
+    await wait(()=>!$("#review-resume").hidden,"unsure resume");
+    click("#review-resume");
+    await wait(()=>!$("#quiz-screen").hidden,"unsure reopened");
+    const s2=senseReviewEngine(data,revision), session=await s2.activeSession();
+    check(session.index===1 && session.answers[0].unsure===true && $("#question-count").textContent.startsWith("2 /"),"unsure kept after reload");
+    click("#end-review-quiz");
+    await wait(()=>$("#quiz-screen").hidden,"unsure drill ended");
+    // With upload on, as in PROD, the row waits on the device and later rows still go out.
+    const ready=await pendingCount(), held=await heldCount(), store=await openV1();
+    const ids=(await s2.snapshot()).catalog.words.find(w=>w.wordId==="w1").senses.map(s=>s.senseId);
+    const send=async (sessionId,pick)=>{
+      const {questions:[q]}=await s2.plan(bank,{unitIds:["u"],senseIds:ids,limit:1});
+      return (await s2.quiz(q,pick(q),{sessionId,mode:"自適應",upload:true},{id:sessionId,unitId:"u",totalQuestions:0,correctCount:0})).event.id;
+    };
+    const heldId=await send("up1",()=>UNSURE), sentId=await send("up2",q=>q.options.findIndex(o=>o.isCorrect));
+    check(await heldCount()===held+1 && await pendingCount()===ready+1,"unsure is held, the next answer is ready");
+    // An unsure row must stay out even if something queued it, or spelling upload is enabled.
+    await new Promise((resolve,reject)=>{
+      const tx=store.transaction("events","readwrite"), events=tx.objectStore("events"), r=events.get(heldId);
+      r.onsuccess=()=>events.put({...r.result,pending:1});
+      tx.oncomplete=resolve;tx.onabort=reject;
+    });
+    store.close();
+    for(const spelling of [false,true]){
+      const batch=(await pending(spelling)).map(r=>r.id);
+      check(batch.includes(sentId) && !batch.includes(heldId),"unsure row can block the queue");
+    }
+    check(await heldCount()===held+1,"unsure row is kept, not dropped");
+    frame.style.width=oldWidth;
   }
   return timings.join(",");
 }

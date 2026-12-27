@@ -9,7 +9,7 @@ import {selectSenses, recommendSenses} from "./sense-review.js";
 import {migrateSenses, rollbackSenseMigration, restoreSenseBackup} from "./sense-migration.js";
 import {quizSenseExamples, resolveEvent, senseExamplesFor} from "./sense-model.js";
 import {contrast} from "./confusion.js";
-import {randomId as newRoundId} from "./learning-record.js";
+import {randomId as newRoundId, UNSURE, UNSURE_TEXT} from "./learning-record.js";
 import {pendingCount, heldCount, pending as pendingEvents, markSent, historyRows} from "./attempts.js";
 import {isBaseOnlyVerb} from "./verb-lexicon.js";
 import {ADVANCED_QUESTION_TYPE, createAdvancedQuiz, createMixedQuiz, createQuiz, createSpellingQuiz, drawQuestions} from "./quiz.js";
@@ -102,6 +102,7 @@ const questionMeaning = document.querySelector("#question-meaning");
 const progressBar = document.querySelector("#quiz-progress-bar");
 const optionList = document.querySelector("#quiz-options");
 const nextButton = document.querySelector("#next-question");
+const unsureButton = document.querySelector("#unsure-answer");
 const letters = ["A", "B", "C", "D"];
 
 const mixToggle = document.querySelector("#mix-toggle");
@@ -1506,7 +1507,7 @@ const MASTERY_LABELS = ["Lv0 待加強", "Lv1 待加強", "Lv2 鞏固中", "Lv3 
 const SKILL_LABELS = { "zh-en": "中選英", "en-zh": "英選中", spelling: "拼寫", "context-sense": "語境判義" };
 const ADAPTIVE_REASON_LABELS = {
   new: "第一次練這個意思",
-  "recent-mistake": "最近答錯，再練一次",
+  "recent-mistake": "最近沒答對，再練一次",
   stale: "有一陣子沒練了",
   strengthen: "待加強",
   consolidate: "鞏固中",
@@ -1647,6 +1648,10 @@ function showQuestion() {
     spellingInput = input;
   }
   optionList.replaceChildren(...buttons);
+  unsureButton.hidden = spelling;
+  unsureButton.disabled = false;
+  unsureButton.classList.remove("is-chosen");
+  unsureButton.textContent = UNSURE_TEXT;
   // Keep compact 56px cards by default; only reserve extra card minHeight when a post-answer translation would exceed it.
   if (!spelling && question.options?.length) {
     question.options.forEach((option, i) => {
@@ -1731,6 +1736,7 @@ async function answerQuestion(currentRound, index, position) {
   const elapsedMs = clicked - round.started;
   round.answer = "saving";
   for (const control of controls) control.disabled = true;
+  unsureButton.disabled = true;
   let event;
   try {
     if (round.isReview) {
@@ -1838,18 +1844,24 @@ async function answerQuestion(currentRound, index, position) {
       wordId: question.wordId,
       senseId: event.evidence?.senseId ?? question.senseId ?? null,
       event,
+      unsure: event.unsure === true,
       english: question.english,
       meaning: question.meaning,
       partOfSpeech: question.partOfSpeech ?? "",
     });
   }
   if (!spelling) {
-    buttons[position].classList.add("is-wrong");
-    buttons[position].dataset.state = "wrong";
-    const errSlot = buttons[position].querySelector(".quiz-option-state-slot");
-    if (errSlot) {
-      errSlot.setAttribute("aria-label", "答錯");
-      errSlot.replaceChildren(crossIcon("quiz-option-state"));
+    if (event.unsure) {
+      unsureButton.classList.add("is-chosen");
+      unsureButton.textContent = `${UNSURE_TEXT} · 已標示正確答案`;
+    } else {
+      buttons[position].classList.add("is-wrong");
+      buttons[position].dataset.state = "wrong";
+      const errSlot = buttons[position].querySelector(".quiz-option-state-slot");
+      if (errSlot) {
+        errSlot.setAttribute("aria-label", "答錯");
+        errSlot.replaceChildren(crossIcon("quiz-option-state"));
+      }
     }
     question.options.forEach((option, i) => {
       const extra = option.translation ?? (currentRound.reverse ? wordsById.get(option.wordId)?.english : null);
@@ -2030,7 +2042,12 @@ function showResults(completed) {
   }
   resultBack.textContent = isReview ? (lastResultFromHome ? "返回首頁" : "返回錯題本") : "返回單元";
   document.querySelector("#correct-total").textContent = `${correctCount} / ${total}`;
-  document.querySelector("#wrong-total").textContent = mistakes.length;
+  const unsureCount = mistakes.filter(m => m.unsure).length;
+  document.querySelector("#wrong-total").textContent = mistakes.length - unsureCount;
+  document.querySelector("#unsure-total").textContent = unsureCount;
+  document.querySelector("#unsure-total-item").hidden = !unsureCount;
+  const missedLabel = !unsureCount ? "答錯" : unsureCount === mistakes.length ? UNSURE_TEXT : `答錯或${UNSURE_TEXT}`;
+  document.querySelector("#mistakes-title").textContent = `本輪${missedLabel}的單字`;
   document.querySelector("#accuracy").textContent = accuracyFormat.format(accuracy);
 
   const ring = document.querySelector("#accuracy-ring-fill");
@@ -2046,14 +2063,14 @@ function showResults(completed) {
     guideError.textContent = "";
     if (!isReview && lastResultMistakeWordIds.length > 0) {
       document.querySelector("#result-guide-title").textContent =
-        `本次有 ${numberFormat.format(lastResultMistakeWordIds.length)} 個單字答錯`;
+        `本次有 ${numberFormat.format(lastResultMistakeWordIds.length)} 個單字${missedLabel}`;
       guide.hidden = false;
     } else {
       guide.hidden = true;
     }
   }
 
-  const items = mistakes.map(({ english, meaning, partOfSpeech }) => {
+  const items = mistakes.map(({ english, meaning, partOfSpeech, unsure }) => {
     const item = document.createElement("li");
     const word = document.createElement("strong");
     word.lang = "en";
@@ -2063,6 +2080,12 @@ function showResults(completed) {
     const rawMeaning = String(meaning ?? "");
     definition.textContent = pos && !rawMeaning.startsWith(pos + " ") ? `${pos} ${rawMeaning}` : rawMeaning;
     item.append(word, definition);
+    if (unsure) {
+      const tag = document.createElement("span");
+      tag.className = "mistake-unsure-tag";
+      tag.textContent = UNSURE_TEXT;
+      item.append(tag);
+    }
     return item;
   });
   const mistakesSection = document.querySelector("#result-mistakes-section");
@@ -2257,7 +2280,7 @@ function createReviewRow(record) {
   if (mistake) {
     const latest = document.createElement("time");
     latest.dateTime = mistake.lastMissedAt;
-    latest.textContent = `最近答錯 ${dateFormat.format(new Date(mistake.lastMissedAt))}`;
+    latest.textContent = `最近未答對 ${dateFormat.format(new Date(mistake.lastMissedAt))}`;
     metadata.append(latest);
   }
   if (isPolySenseCard) main.append(titleRow, metadata);
@@ -2868,6 +2891,7 @@ function openReviewSession(saved, titleOverride = null, { fromHome = false } = {
       wordId: e.wordId,
       english: saved.questions.find(q => q.wordId === e.wordId)?.english ?? e.wordId,
       meaning: e.meaning,
+      unsure: e.unsure === true,
     }))};
   const baseTitle = titleOverride ?? REVIEW_MODES[saved.mode]?.label ?? "錯題智慧複習";
   document.querySelector("#quiz-title").textContent =
@@ -4560,6 +4584,9 @@ document.querySelector("#leave-quiz").addEventListener("click", async () => {
     showUnitDetail();
   }
 });
+unsureButton.addEventListener("click", () => {
+  if (round) answerQuestion(round, round.index, UNSURE);
+});
 nextButton.addEventListener("click", () => {
   if (round?.answer === "wrong") advanceQuestion();
 });
@@ -4680,7 +4707,7 @@ async function showQueue() {
   try {
     const [waiting, held] = await Promise.all([pendingCount(), heldCount()]);
     label.textContent = (production ? "待上傳作答 " : "本機待傳紀錄（DEV 不上傳）") + waiting + " 筆" +
-      (held ? `。另有 ${held} 筆拼字先存在本機，暫不上傳，不影響同步。` : "");
+      (held ? `。另有 ${held} 筆拼字或不確定的作答先存在本機，暫不上傳，不影響同步。` : "");
   }
   catch { label.textContent = "無法讀取逐題紀錄，請確認瀏覽器儲存空間。"; }
 }

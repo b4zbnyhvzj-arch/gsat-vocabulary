@@ -1,5 +1,8 @@
 // Only this boundary turns an actual response into evidence. UI supplies no score.
 export const skills = ["en-zh", "zh-en", "spelling", "cloze", "context-sense"];
+// Passed instead of an option index when the learner is not sure.
+export const UNSURE = "unsure";
+export const UNSURE_TEXT = "不確定";
 export const senseKey = ({wordId, partOfSpeech, meaning}) =>
   JSON.stringify([wordId, partOfSpeech ?? null, meaning ?? null]);
 export const skillKey = event => JSON.stringify([senseKey(event), event.skill]);
@@ -33,8 +36,12 @@ export function recordAnswer(question, response, {sessionId, mode, hinted = fals
       !Number.isFinite(now) || !Number.isFinite(elapsedMs) || elapsedMs < 0)
     throw Error("作答資料不完整。");
   const spelling = skill === "spelling";
-  const position = spelling ? null : response;
+  const unsure = !spelling && response === UNSURE;
   const correct = spelling ? null : options.findIndex(o => o.isCorrect);
+  // Versions before 0.19.7 reject the whole history if an answer has no option
+  // number. An unsure answer names a wrong option only so they read it as not
+  // correct. It was never chosen: check `unsure` before using position/userAnswer.
+  const position = spelling ? null : unsure ? options.findIndex(o => !o.isCorrect) : response;
   if (spelling ? (!text(response) || !text(question.english) || response.length > 200) :
       (!Number.isInteger(position) || !options[position] || options[correct]?.wordId !== wordId ||
        options.filter(o => o.isCorrect).length !== 1)) throw Error("無效的答案。");
@@ -46,7 +53,7 @@ export function recordAnswer(question, response, {sessionId, mode, hinted = fals
     const source = question.evidence ?? question;
     const evidence = {v:1,senseId:source.senseId,rootId:source.rootId,
       exampleId:source.exampleId ?? null,generation:source.generation,
-      selectedSenseId:spelling ? null : options[position].senseId ?? null};
+      selectedSenseId:spelling || unsure ? null : options[position].senseId ?? null};
     if (!validEvidence(evidence,skill) || (question.evidence && question.evidence.v !== 1) ||
         (question.senseId && evidence.senseId !== question.senseId) ||
         ((attempt === 0) !== (evidence.rootId === id)) ||
@@ -57,21 +64,24 @@ export function recordAnswer(question, response, {sessionId, mode, hinted = fals
         (skill === "context-sense" && !text(question.prompt))) throw Error("題目詞義證據無效。");
     extra.evidence = evidence;
   }
+  if (unsure) extra.unsure = true;
   return {...extra, version: 2, id, sessionId, mode, wordId, unitId, textbook: textbook ?? null,
     material: material ?? null, skill, meaning, partOfSpeech: partOfSpeech ?? null,
     attempt, first: attempt === 0, hinted, isCorrect, correctAnswer, userAnswer,
-    selectedWordId: spelling || isCorrect ? null : options[position].wordId,
+    selectedWordId: spelling || unsure || isCorrect ? null : options[position].wordId,
     at: new Date(now).toISOString(), elapsedMs: Math.round(elapsedMs), position, correct,
     prompt: question.prompt ?? meaning, choices: spelling ? [] : options.map(o => o.text)};
 }
 
 // Preserve the existing 15-column export. Never infer an option ID from text.
 // The sync service only accepts answers with both option numbers, and refuses
-// the whole batch otherwise. Spelling has none, so it stays on this device.
+// the whole batch otherwise. Spelling has none and an unsure answer has no
+// selected one, so they stay on this device.
 export const acceptedByService = row => row[8] !== null && row[10] !== null;
 export function exportRow(e, alias) {
   return [e.id, e.at, e.elapsedMs, e.mode, e.unitId, alias ?? e.wordId, e.prompt,
-    JSON.stringify(e.choices), e.position === null ? null : e.position + 1, e.userAnswer,
+    JSON.stringify(e.choices), e.position === null || e.unsure ? null : e.position + 1,
+    e.unsure ? UNSURE_TEXT : e.userAnswer,
     e.correct === null ? null : e.correct + 1, e.correctAnswer, e.isCorrect, e.hinted, e.wordId];
 }
 
@@ -92,6 +102,8 @@ export function readEvent(entry) {
     const e = entry.event;
     if (e.version !== 2 || !text(e.id) || e.id !== entry.id || !text(e.wordId) ||
         !skills.includes(e.skill) ||
+        (e.unsure !== undefined && (e.unsure !== true || e.isCorrect !== false ||
+          e.skill === "spelling" || e.selectedWordId !== null || (e.evidence?.selectedSenseId ?? null) !== null)) ||
         ((e.evidence !== undefined || e.skill === "context-sense") && !validSenseEvent(e)) ||
         !Number.isFinite(Date.parse(e.at)) ||
         ![e.first, e.hinted, e.isCorrect].every(v => typeof v === "boolean")) return null;
