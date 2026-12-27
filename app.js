@@ -1894,7 +1894,7 @@ function renderSpeechLog() {
   const frozen = navigator.userAgent.match(/OS (\d+[_\d]*) like Mac/)?.[1].replaceAll("_", ".");
   const system = !frozen ? "" : real ? " · iOS " + real : ` · 系統標示 ${frozen}`;
   const mode = navigator.standalone || matchMedia("(display-mode: standalone)").matches ? "主畫面" : "瀏覽器";
-  const errors = {blocked: "系統未允許自動播放", "not-allowed": "系統未允許自動播放", silent: "引擎沒有開始",
+  const errors = {blocked: "系統未允許自動播放", "not-allowed": "系統未允許自動播放",
     "no-start": "引擎沒有開始", "queue-stalled": "引擎卡住"};
   const rows = speechLog().map(row => {
     const parts = [new Date(row.at).toLocaleString("zh-TW", {hour12: false}), row.kind,

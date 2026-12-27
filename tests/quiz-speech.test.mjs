@@ -676,7 +676,8 @@ for (const refusal of ["not-allowed", "ignored", "not-allowed later"]) {
     await tick(1800);
     await second.done;
     assert.equal(second.count, 1);
-    assert.equal(status.textContent, "");
+    // No event came back either, so the page says that it cannot tell.
+    assert.match(status.textContent, /無法確認/);
     // The next words, prompts included, stay on the page. No loop of new frames.
     for (const tap of [true, false]) {
       const next = ask("pen", tap);
@@ -874,71 +875,121 @@ test("iOS: a tap never cuts a word that is already speaking", async t => {
   assert.deepEqual([heard, cut, count], [["apple"], [], 1]);
 });
 
-test("a dead engine that looks busy is retried, reported and rebuilt in the next tap", async t => {
-  const {tap, wait, play, stopSpeech, heard, frames, kill, status, speechLog, startSpeech, finishSpeech} = await iosSetup(t);
+// A word that reports normally proves nothing about the next one. Its events may
+// be late or lost while it is heard, so it must never be said twice.
+for (const events of ["late", "lost", "boundary first"]) for (const how of ["quiz", "study"]) {
+  test(`after a normal word, ${events} events never repeat the next one (${how})`, async t => {
+    const {tap, wait, play, readEnglish, stopSpeech, synth, heard} = await iosSetup(t);
+    const messages = [], status = document.querySelector("#speech-status");
+    const say = word => how === "quiz" ? play(word, null) : readEnglish(word, false, m => messages.push(m));
+    const message = () => how === "quiz" ? status.textContent : messages.at(-1);
+    await tap();
+    void say("pear");
+    await wait(700);
+    assert.deepEqual(heard, ["pear"]);
+    let calls = 0, player;
+    synth.speak = function (u) { calls++; player = u; this.player = u; this.speaking = true; };
+    void say("apple");
+    if (events === "boundary first") { await wait(300); player.onboundary(); }
+    await wait(1600 - (events === "boundary first" ? 300 : 0));
+    assert.equal(calls, 1);
+    if (events === "late") {
+      player.onstart(); player.onboundary();
+      await wait(400);
+      assert.equal(message(), "");
+      synth.speaking = false; synth.player = null; player.onend();
+    }
+    await wait(1400);
+    if (events === "lost") assert.match(message(), /無法確認/);
+    else assert.equal(message(), "");
+    // An unrelated tap must not say it either: it may have been heard.
+    await wait(9000);
+    await tap();
+    await wait(200);
+    assert.equal(calls, 1);
+    stopSpeech();
+  });
+}
+
+test("a late start withdraws the study card's doubt without another word", async t => {
+  const {tap, wait, readEnglish, synth} = await iosSetup(t);
+  const messages = [];
+  let calls = 0, player;
   await tap();
+  synth.speak = function (u) { calls++; player = u; this.player = u; this.speaking = true; };
+  void readEnglish("apple", false, m => messages.push(m));
+  await wait(1900);
+  assert.match(messages.at(-1), /無法確認/);
+  player.onstart(); player.onboundary();
+  assert.equal(messages.at(-1), "");
+  synth.speaking = false; synth.player = null; player.onend();
+  await wait(100);
+  assert.deepEqual([calls, messages.at(-1)], [1, ""]);
+});
+
+test("a cold engine without any event says it cannot tell, on time, and is rebuilt in the next tap", async t => {
+  const {tap, wait, play, startSpeech, finishSpeech, stopSpeech, kill, status, frames, heard, speechLog} = await iosSetup(t);
+  await tap();
+  kill(true);
   void play("apple", null);
-  await wait(700);
-  kill(true);
-  void play("pear", null);
-  await wait(3300);
-  assert.match(status.textContent, /再播一次/);
-  assert.equal(frames.length, 0);
-  assert.deepEqual([speechLog()[0].error, speechLog()[0].attempts, speechLog()[0].ok], ["silent", 2, false]);
-  assert.doesNotMatch(JSON.stringify(speechLog()), /pear|apple/);
-  kill(false);
-  await tap();
-  await wait(700);
-  assert.equal(frames.length, 1);
-  assert.deepEqual(heard, ["apple","pear"]);
+  await wait(1750);
   assert.equal(status.textContent, "");
-  // One silent word in between recovers on its own, once, and then advances.
+  await wait(50);
+  assert.match(status.textContent, /無法確認.*再播一次/);
+  assert.doesNotMatch(JSON.stringify(speechLog()), /apple/);
+  assert.equal(frames.length, 0);
+  // A correct answer still moves on at the same moment, and the note survives that.
   let count = 0;
-  kill(true);
-  const handle = await tap(() => startSpeech("desk", false, true));
+  const handle = await tap(() => startSpeech("pear", false, true));
+  assert.equal(frames.length, 1);
   void finishSpeech(handle, () => { count++; stopSpeech(); });
-  await wait(1400);
-  kill(false);
-  await wait(200);
+  await wait(1750);
   assert.equal(count, 0);
-  await wait(700);
-  assert.deepEqual([heard.at(-1), heard.length, count], ["desk", 3, 1]);
-});
-
-test("the study card recovers from a dead engine and never repeats a word it may have said", async t => {
-  const {tap, wait, readEnglish, heard, kill, listeners, synth} = await iosSetup(t);
-  await tap(() => void readEnglish("apple", false, () => {}));
-  await wait(700);
-  kill(true);
-  void readEnglish("pear", false, () => {});
-  await wait(1400);
+  await wait(50);
+  assert.equal(count, 1);
+  assert.match(status.textContent, /無法確認/);
+  assert.doesNotMatch(status.textContent, /pear/);
   kill(false);
-  await wait(900);
-  assert.deepEqual(heard, ["apple","pear"]);
-  // Back from the background the events may be gone although the word is heard.
-  listeners.visibilitychange();
-  kill(true);
-  let spoken = 0;
-  const speak = synth.speak;
-  synth.speak = function (u) { spoken++; speak.call(this, u); };
-  void readEnglish("desk", false, () => {});
-  await wait(5000);
-  assert.equal(spoken, 1);
+  await tap(() => startSpeech("desk", false, true));
+  await wait(100);
+  assert.equal(status.textContent, "");
+  assert.deepEqual(heard, ["desk"]);
 });
 
-test("the study card gets past a word that never ended, even before any event arrived", async t => {
-  const {tap, wait, readEnglish, synth, heard} = await iosSetup(t);
+for (const [when, error] of [["after", "interrupted"], ["after", "canceled"], ["after", "not-allowed"], ["just before", "not-allowed"]]) {
+  test(`a prompt that fails with ${error} ${when} its answer is not said by later taps`, async t => {
+    const {tap, wait, play, endPromptRetries, synth} = await iosSetup(t);
+    await tap();
+    let calls = 0, player;
+    synth.speak = function (u) { calls++; player = u; this.player = u; this.speaking = true; };
+    const fail = () => { synth.speaking = false; synth.player = null; player.onerror({error}); };
+    void play("apple", null);
+    await wait(200);
+    await tap(() => { if (when !== "after") fail(); endPromptRetries(); });
+    if (when === "after") fail();
+    await wait(200);
+    await tap();
+    await tap();
+    await wait(200);
+    assert.equal(calls, 1);
+  });
+}
+
+test("speech cut off after it started is not said again by an unrelated tap", async t => {
+  const {tap, wait, play, readEnglish, synth} = await iosSetup(t);
   await tap();
-  const speak = synth.speak;
-  synth.speak = function (u) {
-    // iOS 27: queued behind a word whose end is lost, until cancel().
-    synth.speak = speak;
-    this.speaking = this.pending = true;
-    this.cancel = () => { delete this.cancel; this.cancel = () => {}; this.speaking = this.pending = false; };
-  };
-  void readEnglish("apple", false, () => {});
-  await wait(2300);
-  assert.deepEqual(heard, ["apple"]);
+  for (const say of [w => play(w, null), w => readEnglish(w, false, () => {})]) {
+    let calls = 0, player;
+    synth.speak = function (u) { calls++; player = u; this.player = u; this.speaking = true; };
+    void say("apple");
+    player.onstart();
+    await wait(200);
+    synth.speaking = false; synth.player = null; player.onerror({error:"interrupted"});
+    await wait(200);
+    await tap();
+    await wait(200);
+    assert.equal(calls, 1);
+  }
 });
 
 test("returning to the page clears a dead word but not one that is playing", async t => {
