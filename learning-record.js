@@ -98,7 +98,9 @@ export function readEvent(entry) {
   if (!Array.isArray(r) || !text(r[0]) || !text(r[14]) || typeof r[12] !== "boolean" ||
       !Number.isFinite(Date.parse(r[1]))) return null;
   const mode = r[3];
-  const skill = mode === "進階" ? "cloze" : /^(基礎|錯題|多單元|多單元錯題)( · 英選中)?$/.test(mode)
+  const skill = mode === "進階" ? "cloze"
+    : (mode === "拼字" || mode === "多單元 · 拼字") ? "spelling"
+    : /^(基礎|錯題|多單元|多單元錯題)( · 英選中)?$/.test(mode)
     ? (mode.endsWith("英選中") ? "en-zh" : "zh-en") : null;
   return {version: 1, id: r[0], at: r[1], elapsedMs: r[2] ?? null, mode, skill, unitId: r[4],
     wordId: r[14], prompt: r[6], userAnswer: r[9], correctAnswer: r[11], isCorrect: r[12],

@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {createSpellingQuiz} from "../quiz.js";
+import {readEvent} from "../learning-record.js";
 
 const makeWord = (id, unitId, english, partOfSpeech, chineseMeanings) => ({
   id,
@@ -38,4 +39,24 @@ test("createSpellingQuiz supports multiple units and limit", () => {
   assert.equal(skipped, 0);
   assert.equal(questions.length, 2);
   assert.equal(new Set(questions.map(q => q.wordId)).size, 2);
+});
+
+test("createSpellingQuiz keeps non-colliding secondary senses when first sense collides", () => {
+  const words = [
+    makeWord("w1", "u1", "address", "n.", ["地址；v. 演講；v. 處理"]),
+    makeWord("w2", "u2", "location", "n.", ["地址"]),
+  ];
+  const {questions, skipped} = createSpellingQuiz(words, ["u1"], {random: () => 0.1});
+  assert.equal(skipped, 1);
+  assert.equal(questions.length, 2);
+  assert.deepEqual(questions.map(q => q.meaning).sort(), ["演講", "處理"]);
+});
+
+test("readEvent recovers spelling skill from 15-column legacy rows for permanent spelling modes", () => {
+  for (const mode of ["拼字", "多單元 · 拼字"]) {
+    const row = ["id-1", "2026-12-27T00:00:00.000Z", 1200, mode, "u1", "w1", "蘋果", "[]", null, "apple", null, "apple", true, false, "w1"];
+    const ev = readEvent({row});
+    assert.equal(ev?.skill, "spelling");
+    assert.equal(ev?.mode, mode);
+  }
 });

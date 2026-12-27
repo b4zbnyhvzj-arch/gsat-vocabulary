@@ -149,6 +149,41 @@ export function reviewQuestions(bank) {
   };
 }
 
+function spellingSenses(word, setting) {
+  const entry = prepareWord(word, false, setting);
+  const posRe = /^(n\.|v\.|vt\.|vi\.|adj\.|adv\.|prep\.|conj\.|pron\.|int\.|art\.|aux\.|phr\.)\s+(.+)$/iu;
+  const out = [];
+  const seen = new Set();
+  const push = (pos, meaning) => {
+    const p = String(pos ?? "").trim();
+    const m = String(meaning ?? "").trim();
+    if (!p || !m) return;
+    const key = p.toLowerCase() + "\0" + m;
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push({partOfSpeech: p, meaning: m});
+  };
+  if (Array.isArray(word.senses) && word.senses.length) {
+    for (const s of word.senses) push(s.partOfSpeech, s.meaning);
+  } else {
+    const basePos = entry.partOfSpeech ?? (entry.parts.length === 1 ? entry.parts[0] : "");
+    for (const raw of word.chineseMeanings ?? []) {
+      const segments = String(raw ?? "").split(/[;；\r\n]+/u).map(s => s.trim()).filter(Boolean);
+      let currentPos = basePos;
+      for (const seg of segments) {
+        const match = seg.match(posRe);
+        if (match) {
+          currentPos = match[1];
+          push(currentPos, match[2]);
+        } else {
+          push(currentPos, seg);
+        }
+      }
+    }
+  }
+  return out;
+}
+
 export function createSpellingQuiz(words, unitIds, { quizSettings, random = Math.random, limit } = {}) {
   if (!Array.isArray(unitIds) || unitIds.length === 0) throw Error("請選擇至少一個單元。");
   if (limit !== undefined && limit !== null && (!Number.isInteger(limit) || limit < 1)) {
@@ -157,18 +192,13 @@ export function createSpellingQuiz(words, unitIds, { quizSettings, random = Math
   const settings = quizSettings?.wordSettings ?? {};
   const posKey = pos => String(pos ?? "").trim().toLowerCase().replace(/^v[ti]\.$/u, "v.");
   const index = new Map();
+  const sensesByWord = new Map();
   for (const word of words) {
     const headword = String(word.english ?? "").trim().toLowerCase();
     if (!headword) continue;
-    const entry = prepareWord(word, false, Object.hasOwn(settings, word.id) ? settings[word.id] : undefined);
-    const allPos = entry.parts.length ? entry.parts : (entry.partOfSpeech ? [entry.partOfSpeech] : []);
-    const pairs = [];
-    for (const s of word.senses ?? []) pairs.push([s.partOfSpeech, s.meaning]);
-    for (const m of word.chineseMeanings ?? []) {
-      for (const p of allPos) pairs.push([p, m]);
-    }
-    for (const [p, m] of pairs) {
-      if (!p || !m) continue;
+    const senses = spellingSenses(word, Object.hasOwn(settings, word.id) ? settings[word.id] : undefined);
+    sensesByWord.set(word.id, senses);
+    for (const {partOfSpeech: p, meaning: m} of senses) {
       for (const key of meaningKeys(m)) {
         const bucketKey = posKey(p) + ":" + key;
         if (!index.has(bucketKey)) index.set(bucketKey, new Set());
@@ -182,24 +212,28 @@ export function createSpellingQuiz(words, unitIds, { quizSettings, random = Math
   for (const word of words) {
     if (!scope.has(word.unitId)) continue;
     const english = String(word.english ?? "").trim();
-    const entry = prepareWord(word, false, Object.hasOwn(settings, word.id) ? settings[word.id] : undefined);
-    const keys = entry.meaning ? meaningKeys(entry.meaning) : [];
-    const unique = Boolean(
-      english && english.length <= 200 && entry.partOfSpeech && entry.meaning && keys.length &&
-      keys.every(k => (index.get(posKey(entry.partOfSpeech) + ":" + k)?.size ?? 0) === 1),
-    );
-    if (!unique) {
+    const senses = sensesByWord.get(word.id) ?? [];
+    if (!english || english.length > 200 || !senses.length) {
       skipped++;
       continue;
     }
-    buildable.push(Object.freeze({
-      wordId: word.id,
-      unitId: word.unitId,
-      english,
-      partOfSpeech: entry.partOfSpeech,
-      meaning: entry.meaning,
-      options: Object.freeze([]),
-    }));
+    for (const {partOfSpeech, meaning} of senses) {
+      const keys = meaningKeys(meaning);
+      const unique = Boolean(keys.length &&
+        keys.every(k => (index.get(posKey(partOfSpeech) + ":" + k)?.size ?? 0) === 1));
+      if (!unique) {
+        skipped++;
+        continue;
+      }
+      buildable.push(Object.freeze({
+        wordId: word.id,
+        unitId: word.unitId,
+        english,
+        partOfSpeech,
+        meaning,
+        options: Object.freeze([]),
+      }));
+    }
   }
   const mixed = shuffled(buildable, random);
   const selected = limit == null ? mixed : mixed.slice(0, limit);

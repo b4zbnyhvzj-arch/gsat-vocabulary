@@ -602,22 +602,78 @@ async function resolveActiveSession() {
   return null;
 }
 
-let senseCatalogCache = { catalogByWord: new Map(), states: new Map(), loaded: false };
+let senseCatalogCache = { catalog: null, catalogByWord: new Map(), states: new Map(), loaded: false };
 let senseCatalogSeq = 0;
+const unitSpellingCounts = new Map();
 function invalidateSenseCatalogCache() {
   senseCatalogSeq++;
-  senseCatalogCache = { catalogByWord: new Map(), states: new Map(), loaded: false };
+  senseCatalogCache = { catalog: null, catalogByWord: new Map(), states: new Map(), loaded: false };
 }
 function updateSenseCatalogCache(snap) {
   if (!snap?.catalog) {
-    senseCatalogCache = { catalogByWord: new Map(), states: new Map(), loaded: true };
+    senseCatalogCache = { catalog: null, catalogByWord: new Map(), states: new Map(), loaded: true };
     return;
   }
   senseCatalogCache = {
+    catalog: snap.catalog,
     catalogByWord: new Map((snap.catalog.words ?? []).map(w => [w.wordId, w])),
     states: snap.states ?? new Map(),
     loaded: true,
   };
+}
+function buildSpellingPool(bank, unitIds, catalog = senseCatalogCache.catalog, random = Math.random) {
+  if (catalog) {
+    const factory = createSenseFactory({ bank, catalog });
+    const scope = new Set(unitIds);
+    const built = [];
+    let skipped = 0;
+    for (const cw of catalog.words ?? []) {
+      if (!scope.has(cw.unitId)) continue;
+      for (const s of cw.senses ?? []) {
+        const q = factory.build(s.senseId, "spelling", random);
+        if (q) built.push(q);
+        else skipped++;
+      }
+    }
+    if (built.length) {
+      for (let i = built.length - 1; i > 0; i--) {
+        const j = Math.floor(random() * (i + 1));
+        [built[i], built[j]] = [built[j], built[i]];
+      }
+      return { questions: built, skipped, senseMode: true };
+    }
+  }
+  const fallback = createSpellingQuiz(bank.words, unitIds, { quizSettings: bank.quizSettings, random });
+  const source = questionSource(bank);
+  const seen = new Set();
+  const questions = fallback.questions.map(q => {
+    const item = source(q, "spelling", Number(seen.has(q.wordId)));
+    seen.add(q.wordId);
+    return item;
+  });
+  return { questions, skipped: fallback.skipped, senseMode: false };
+}
+function recomputeUnitQuizState(bank) {
+  unitQuizErrors.clear();
+  unitSpellingCounts.clear();
+  for (const unit of bank.units) {
+    try {
+      if (quizDirection === "spelling") {
+        const { questions } = buildSpellingPool(bank, [unit.id], senseCatalogCache.catalog, () => 0.5);
+        unitSpellingCounts.set(unit.id, questions.length);
+        if (!questions.length) throw new Error("此單元目前沒有可唯一作答的拼字題目。");
+      } else {
+        createQuiz(quizReadyWords(bank.words), unit.id, { quizSettings: bank.quizSettings, reverse: reverseMode, random: () => 0.5 });
+      }
+    } catch (error) {
+      unitQuizErrors.set(unit.id, error.message);
+    }
+  }
+}
+function unitQuestionTotal(unitId, words) {
+  if (unitQuizErrors.has(unitId)) return 0;
+  if (quizDirection === "spelling") return unitSpellingCounts.get(unitId) ?? 0;
+  return quizReadyWords(words).length;
 }
 async function refreshSenseCatalogUI(bank = activeBank) {
   const seq = senseCatalogSeq;
@@ -627,11 +683,20 @@ async function refreshSenseCatalogUI(bank = activeBank) {
     const snap = await senseEngine().snapshot();
     if (seq !== senseCatalogSeq || bank !== activeBank) return;
     updateSenseCatalogCache(snap);
+    if (quizDirection === "spelling") {
+      recomputeUnitQuizState(bank);
+      if (!home.hidden) renderHome(bank.units, bank.words);
+    }
     if (!wordManager.hidden && selectedUnitId) renderManagedWords();
     if (!detail.hidden && selectedUnitId) {
       const curWords = selectedUnitWords();
-      const curReady = (unitQuizErrors.get(selectedUnitId) ?? "") ? 0 : quizReadyWords(curWords).length;
+      const err = unitQuizErrors.get(selectedUnitId) ?? "";
+      quizError.textContent = err;
+      quizError.hidden = !err;
+      startQuizButton.disabled = Boolean(err);
+      const curReady = err ? 0 : quizReadyWords(curWords).length;
       detailCount.textContent = formatDetailSubtitle(curWords, curReady);
+      syncMixLimitOptions(unitQuestionTotal(selectedUnitId, curWords), unitLimit, unitCustom);
     }
     if (snap?.catalog && !home.hidden && !reviewTab.disabled && !reminderState.isSense) {
       void refreshReviewReminder({ force: true });
@@ -776,7 +841,7 @@ function showUnitDetail() {
   detailProgress.hidden = [...detailProgress.children].every(child => child.hidden);
   if (words.length > 0 && (reminderDirty || !unitMastery.has(unitId))) void refreshReviewReminder();
 
-  syncMixLimitOptions(ready, unitLimit, unitCustom);
+  syncMixLimitOptions(unitQuestionTotal(unitId, words), unitLimit, unitCustom);
   startQuizButton.disabled = Boolean(message);
   quizError.hidden = !message;
   quizError.textContent = message;
@@ -976,7 +1041,7 @@ async function startQuiz(advanced = false, retryLimit) {
     return;
   }
   try {
-    const total = quizReadyWords(selectedUnitWords()).length;
+    const total = unitQuestionTotal(unitId, selectedUnitWords());
     const limit = advanced ? null : retryLimit === undefined
       ? readMixLimit(total, {strict: true}, unitLimit, unitCustom) : retryLimit;
     await launchQuiz(unitId, advanced, examples, null, limit);
@@ -1035,6 +1100,7 @@ for (const radio of directions) {
         const words = selectedUnitWords();
         const ready = error ? 0 : quizReadyWords(words).length;
         detailCount.textContent = formatDetailSubtitle(words, ready);
+        syncMixLimitOptions(unitQuestionTotal(selectedUnitId, words), unitLimit, unitCustom);
       }
       if (!reviewScreen.hidden) {
         if (reviewLoaded && reviewReport) updateReviewPractice();
@@ -1203,41 +1269,7 @@ async function beginSpellingQuiz(unitId, mixed, mixLimitValue) {
   if (snap) updateSenseCatalogCache(snap);
   if (round || !screen || screen.hidden || bank !== activeBank || (screen === detail && selectedUnitId !== unitId)) return;
 
-  let questions = [];
-  let skipped = 0;
-  let senseMode = false;
-  if (snap?.catalog) {
-    const factory = createSenseFactory({ bank, catalog: snap.catalog });
-    const scope = new Set(unitIds);
-    const built = [];
-    for (const cw of snap.catalog.words ?? []) {
-      if (!scope.has(cw.unitId)) continue;
-      for (const s of cw.senses ?? []) {
-        const q = factory.build(s.senseId, "spelling");
-        if (q) built.push(q);
-        else skipped++;
-      }
-    }
-    if (built.length) {
-      for (let i = built.length - 1; i > 0; i--) {
-        const j = Math.floor(Math.random() * (i + 1));
-        [built[i], built[j]] = [built[j], built[i]];
-      }
-      questions = built;
-      senseMode = true;
-    }
-  }
-  if (!questions.length) {
-    const fallback = createSpellingQuiz(bank.words, unitIds, { quizSettings: bank.quizSettings });
-    skipped = fallback.skipped;
-    const source = questionSource(bank);
-    const seen = new Set();
-    questions = fallback.questions.map(q => {
-      const item = source(q, "spelling", Number(seen.has(q.wordId)));
-      seen.add(q.wordId);
-      return item;
-    });
-  }
+  let { questions, skipped, senseMode } = buildSpellingPool(bank, unitIds, snap?.catalog ?? null);
   if (!questions.length) {
     const error = new Error("目前沒有可唯一作答的拼字題目（請確認單字中文釋義是否完整且不重複）。");
     if (mixed) throw error;
@@ -3055,6 +3087,8 @@ function createUnitRow(unit, count, ready, stats) {
   meta.className = "unit-meta";
   const countSpan = document.createElement("span");
   countSpan.textContent = count === 0 ? "尚無單字"
+    : quizDirection === "spelling"
+      ? (ready > 0 ? `${formatWordCount(count)} · ${numberFormat.format(ready)} 題` : unitWordCounts(count, 0))
     : count === ready ? formatWordCount(count)
       : unitWordCounts(count, ready);
   meta.append(countSpan);
@@ -3099,8 +3133,14 @@ function renderHome(units, words) {
     }
     counts.set(word.unitId, counts.get(word.unitId) + 1);
   }
-  for (const word of quizReadyWords(words)) {
-    if (!unitQuizErrors.has(word.unitId)) readyCounts.set(word.unitId, readyCounts.get(word.unitId) + 1);
+  if (quizDirection === "spelling") {
+    for (const unit of units) {
+      if (!unitQuizErrors.has(unit.id)) readyCounts.set(unit.id, unitSpellingCounts.get(unit.id) ?? 0);
+    }
+  } else {
+    for (const word of quizReadyWords(words)) {
+      if (!unitQuizErrors.has(word.unitId)) readyCounts.set(word.unitId, readyCounts.get(word.unitId) + 1);
+    }
   }
   for (const id of selectedUnits) if (!readyCounts.get(id)) selectedUnits.delete(id);
 
@@ -3163,19 +3203,9 @@ function showBankStatus(message, isError = false) {
 }
 
 function applyBank(bank) {
-  unitQuizErrors.clear();
-  for (const unit of bank.units) {
-    try {
-      if (quizDirection === "spelling") {
-        const { questions } = createSpellingQuiz(bank.words, [unit.id], { quizSettings: bank.quizSettings, random: () => 0.5 });
-        if (!questions.length) throw new Error("此單元目前沒有可唯一作答的拼字題目。");
-      } else {
-        createQuiz(quizReadyWords(bank.words), unit.id, { quizSettings: bank.quizSettings, reverse: reverseMode, random: () => 0.5 });
-      }
-    } catch (error) {
-      unitQuizErrors.set(unit.id, error.message);
-    }
-  }
+  const bankChanged = bank !== activeBank;
+  if (bankChanged) invalidateSenseCatalogCache();
+  recomputeUnitQuizState(bank);
   activeBank = bank;
   unitNames.clear();
   wordsById.clear();
@@ -3192,12 +3222,11 @@ function applyBank(bank) {
   }
   for (const word of bank.words) wordsById.set(word.id, word);
   invalidateReviewReminder();
-  invalidateSenseCatalogCache();
   renderReviewUnitsPicker();
   renderHome(bank.units, bank.words);
   if (!settingsUnitsScreen.hidden) renderSettingsUnits();
   if (!home.hidden && !reviewTab.disabled) void refreshReviewReminder();
-  if (bank.units.length) void ensureSenseMigration(bank);
+  if (bankChanged && bank.units.length) void ensureSenseMigration(bank);
 }
 
 function formSnapshot(form) {

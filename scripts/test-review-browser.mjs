@@ -616,11 +616,20 @@ async function exercise() {
   } finally {
     frame.contentWindow.IDBObjectStore.prototype.get = origGet;
   }
-  // Permanent spelling quiz mode E2E: wrong stops for manual advance, correct advances to summary
+  // Permanent spelling quiz mode E2E: displayed count matches actual pool, wrong pauses, correct advances to summary
   const spellingRadio = frame.contentDocument.querySelector('input[name="unit-direction"][value="spelling"]');
   spellingRadio.checked = true;
   spellingRadio.dispatchEvent(new Event("change", {bubbles: true}));
   check($("#unit-direction-desc").textContent === "看中文，拼出英文單字。", "spelling direction description");
+  const spDisplayedAll = $("#unit-limit option[value='all']").textContent;
+  check(!$("#start-quiz").disabled, "spelling start enabled");
+  change("#unit-limit", "all");
+  click("#start-quiz");
+  await wait(() => !$("#quiz-screen").hidden && $("#quiz-mode").textContent === "拼字" && $("#quiz-options input"), "permanent spelling all-mode started");
+  const spActualTotal = $("#question-count").textContent.split("/")[1].trim();
+  check(spDisplayedAll.includes(spActualTotal + " 題"), "spelling displayed count matches actual built pool: " + spDisplayedAll + " vs " + spActualTotal);
+  click("#leave-quiz");
+  await wait(() => !$("#unit-detail").hidden, "left spelling all-mode");
   change("#unit-limit", "custom");
   $("#unit-limit-custom").value = "2";
   click("#start-quiz");
