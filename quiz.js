@@ -39,6 +39,17 @@ export function meaningKeys(text) {
     .map(part=>part.replace(/\s+/g,"")).filter(Boolean);
 }
 
+// Every meaning the word is given anywhere in the bank, for the rows in this pool.
+function meaningsByHeadword(pool, words) {
+  const heads = new Map(pool.map(entry => [entry.headword, new Set()]));
+  for (const word of words) {
+    const keys = heads.get(word.english.toLowerCase());
+    if (keys) for (const meaning of word.chineseMeanings ?? []) for (const key of meaningKeys(meaning)) keys.add(key);
+  }
+  for (const entry of pool) entry.same = heads.get(entry.headword);
+  return heads;
+}
+
 function selectOptions(answer, candidates, exclusions, reverse, probe) {
   const selected = [answer];
   let bestSize = 1;
@@ -81,14 +92,18 @@ function createQuestion(answer, pool, random, exclusions, reverse, blockedKeys) 
   // Availability uses exactly the same four-option search, without shuffling
   // or materializing the entire distractor list for every word.
   if (!random) return selectOptions(answer, pool, exclusions, reverse, eligible);
-  const preferred = [], fallback = [];
+  // Another row can make an option a second right answer. Use those only when a
+  // question could not be asked without them.
+  const asked = reverse ? null : meaningKeys(answer.meaning);
+  const alsoRight = c => reverse ? c.keys.some(k => answer.same.has(k)) : asked.some(k => c.same.has(k));
+  const preferred = [], fallback = [], last = [];
   for (const candidate of pool) {
     if (!eligible(candidate)) continue;
-    const tier = candidate.parts.includes(answer.partOfSpeech) ? preferred : fallback;
+    const tier = alsoRight(candidate) ? last : candidate.parts.includes(answer.partOfSpeech) ? preferred : fallback;
     tier.push(candidate);
   }
 
-  const selected = selectOptions(answer, [...shuffled(preferred, random), ...shuffled(fallback, random)], exclusions, reverse);
+  const selected = selectOptions(answer, [...shuffled(preferred, random), ...shuffled(fallback, random), ...shuffled(last, random)], exclusions, reverse);
   const options = shuffled(selected, random).map(candidate => {
     // Source headwords provide the singular form for noun options.
     return Object.freeze({
@@ -139,6 +154,7 @@ export function reviewQuestions(bank) {
     for (const meaning of word.chineseMeanings)
       for (const key of meaningKeys(meaning)) unit.get(entry.headword).add(key);
   }
+  const heads = meaningsByHeadword([...pools.values()].flat(), bank.words);
   return (word, {skill, meaning, partOfSpeech}, random) => {
     if (!partOfSpeech || word.pendingVerbForms) return null;
     if (skill === "spelling") return {wordId: word.id, meaning, partOfSpeech};
@@ -146,6 +162,7 @@ export function reviewQuestions(bank) {
     if (!pool || pool.length < 4) return null;
     const answer = prepareWord(word, true, {...wordSettings[word.id], sense: {meaning, partOfSpeech}});
     answer.keys = meaningKeys(meaning);
+    answer.same = heads.get(answer.headword);
     return createQuestion(answer, pool, random, exclusions, skill === "en-zh",
       blocked.get(word.unitId).get(answer.headword));
   };
@@ -236,6 +253,7 @@ export function createQuiz(words, unitId, { random = Math.random, wordIds, quizS
   const exclusions = exclusionMap(quizSettings?.excludedPairs);
   const pool = unitWords.map(word => prepareWord(word, !requested || requested.has(word.id),
     Object.hasOwn(settings, word.id) ? settings[word.id] : undefined));
+  meaningsByHeadword(pool, words);
   if (reverse) for (const entry of pool) entry.keys=meaningKeys(entry.meaning??"");
   const answers = requested ? pool.filter(candidate => requested.has(candidate.word.id)) : pool;
   const questions = shuffled(answers, random).map(answer => createQuestion(answer, pool, random, exclusions, reverse));

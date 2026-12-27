@@ -123,7 +123,8 @@ function sharedTabs() {
   const history = new Map();
   let slot = null;
   const store = {
-    savedQuizId: async () => slot?.id ?? null,
+    savedQuiz: async () => slot,
+    attempt: async id => history.get(id) ?? null,
     saveQuiz: async plan => { slot = plan; },
     loadQuiz: async () => {
       if (!slot) return null;
@@ -136,11 +137,11 @@ function sharedTabs() {
   let queue = Promise.resolve();
   const data = {withRecords: (_, action) => queue = queue.catch(() => {}).then(() => action(store))};
   const bank = makeBank();
-  const open = id => {
-    const {plan} = round(bank, createQuiz(bank.words, "u"), "zh-en", {id}), engine = reviewEngine(data, null);
+  const open = (id, shared) => {
+    const plan = shared ?? round(bank, createQuiz(bank.words, "u"), "zh-en", {id}).plan, engine = reviewEngine(data, null);
     let index = 0, held = false;
-    return {plan, engine, start: replacing => engine.saveQuiz(plan, replacing), answer: async () => {
-      const {kept} = await engine.quiz(plan.questions[index++], 0, {sessionId: id, mode: "基礎", keep: {plan, held}}, {totalQuestions: 0, correctCount: 0});
+    return {plan, engine, reopen: at => { index = at; held = true; }, start: replacing => engine.saveQuiz(plan, replacing), answer: async () => {
+      const {kept} = await engine.quiz(plan.questions[index], 0, {sessionId: id, mode: "基礎", keep: {plan, held, index: index++}}, {totalQuestions: 0, correctCount: 0});
       held ||= kept;
       return kept;
     }};
@@ -194,13 +195,65 @@ test("a wrong option whose row was replaced under a new ID still counts as the w
 test("leaving out a changed question never brings back a round ended in another tab", async () => {
   const tabs = sharedTabs(), a = tabs.open("a"), b = tabs.open("b");
   const shorter = {...a.plan, questions: a.plan.questions.filter((_, i) => i !== 1)};
+  const trim = () => a.engine.trimQuiz(shorter, {answered: 1, dropped: [a.plan.questions[1].id]});
   await a.start(); await a.answer();
-  assert.equal(await a.engine.trimQuiz(shorter), true);
+  assert.equal(await trim(), "saved");
   assert.equal((await a.engine.loadQuiz()).plan.questions.length, 4);
   assert.equal(await b.engine.abandonQuiz("a"), true);
-  assert.equal(await a.engine.trimQuiz(shorter), false);
+  assert.equal(await trim(), "gone");
   assert.equal(tabs.slot(), null);
   await b.start();
-  assert.equal(await a.engine.trimQuiz(shorter), false);
+  assert.equal(await trim(), "gone");
   assert.equal(tabs.slot(), "b");
+});
+
+test("a tab that fell behind in the same round cannot leave out a question answered elsewhere", async () => {
+  const tabs = sharedTabs(), a = tabs.open("r"), b = tabs.open("r", a.plan), [, second] = a.plan.questions;
+  const shorter = {...a.plan, questions: a.plan.questions.filter(q => q !== second)};
+  const trim = () => b.engine.trimQuiz(shorter, {answered: 1, dropped: [second.id]});
+  await a.start(); await a.answer(); b.reopen(1); await a.answer();
+  assert.equal(await trim(), "stale");
+  const saved = await b.engine.loadQuiz();
+  assert.deepEqual([saved.plan.questions.length, saved.answers.length, tabs.history.size], [5, 2, 2]);
+  // Also when the round has lost its place since, or was finished.
+  await a.answer(); await a.answer(); await a.answer();
+  assert.equal(await trim(), "stale");
+  assert.equal((await b.engine.loadQuiz()).answers.length, 5, "a finished round stays finished");
+  await b.engine.abandonQuiz("r");
+  assert.equal(await trim(), "stale");
+  assert.equal(tabs.slot(), null);
+});
+
+test("an answer from a tab whose questions no longer match the stored round is not recorded", async () => {
+  const tabs = sharedTabs(), a = tabs.open("r"), b = tabs.open("r", a.plan), [first, second, ...rest] = a.plan.questions;
+  await a.start(); await a.answer(); b.reopen(1);
+  assert.equal(await a.engine.trimQuiz({...a.plan, questions: [first, ...rest]}, {answered: 1, dropped: [second.id]}), "saved");
+  await assert.rejects(b.answer(), {code: "quiz-moved"});
+  assert.equal(tabs.history.size, 1);
+});
+
+test("another row spelling a wrong option with the asked meaning stops the question", () => {
+  const bank = named(["bank", "shore", "apple", "dog"], ["銀行", "岸", "蘋果", "狗"]);
+  const twin = (english, meaning, unitId) => ({...bank, words: [...bank.words, {...bank.words[1], id: "twin", unitId, english, chineseMeanings: [meaning]}]});
+  for (const unitId of ["u", "v"]) {
+    const zh = round(bank, createQuiz(bank.words, "u"), "zh-en"), en = round(bank, createQuiz(bank.words, "u", {reverse: true}), "en-zh");
+    const only = saved => ({...saved, plan: {...saved.plan, questions: saved.plan.questions.filter(q => q.wordId === "w0")}});
+    assert.equal(resumeQuiz(only(zh), twin("Shore", "銀行", unitId), null), null, "zh-en " + unitId);
+    assert.equal(resumeQuiz(only(en), twin("bank", "岸", unitId), null), null, "en-zh " + unitId);
+    assert.ok(resumeQuiz(only(zh), twin("shore", "撐住", unitId), null), "unrelated row " + unitId);
+    assert.ok(!reviewStillFits({...only(zh).plan, index: 0}, twin("shore", "銀行", unitId)));
+  }
+});
+
+test("a new question avoids options that another row makes right, unless there is no other way", () => {
+  const bank = named(["bank", "shore", "apple", "dog", "cat"], ["銀行", "岸", "蘋果", "狗", "貓"]);
+  const words = [...bank.words, {...bank.words[1], id: "twin", unitId: "v", chineseMeanings: ["銀行"]}];
+  const wide = {...bank, words};
+  for (const reverse of [false, true]) for (let i = 0; i < 20; i++) {
+    const saved = round(wide, createQuiz(words, "u", {reverse}), reverse ? "en-zh" : "zh-en");
+    if (!reverse) assert.ok(saved.plan.questions.find(q => q.wordId === "w0").options.every(o => o.wordId !== "w1"));
+    assert.ok(resumeQuiz(saved, wide, null), "an unchanged bank goes on");
+  }
+  const small = words.filter(w => w.id !== "w4");
+  assert.equal(createQuiz(small, "u").length, 4, "a small unit can still be practised");
 });

@@ -1764,6 +1764,29 @@ async function exercise() {
       pick(ended[2],true); await wait(()=>!$("#result-screen").hidden,"last question left out");
       check((await saved())===null && await size()===total && $("#result-skipped").getClientRects().length &&
         $("#result-skipped").textContent.includes("略過 2 題") && $("#correct-total").textContent==="0 / 1","result explains what was left out");
+      // The same round in two tabs. One answers the second question, which then changes
+      // in the bank. The page still showing it must stop instead of leaving it out.
+      localStorage[bankKey]=original; await load(); await openUnit(); await start("adaptive",3);
+      const both=(await saved()).plan.questions;
+      pick(both[0],false); await wait(()=>!$("#next-question").hidden,"shared round started"); click("#next-question");
+      const peer=document.createElement("iframe"); document.body.append(peer);
+      await new Promise(resolve=>{peer.onload=resolve;peer.src="/";});
+      const peer$=q=>peer.contentDocument.querySelector(q);
+      await wait(()=>peer$(".unit-row") && !peer$(homeBox).hidden,"round offered to the peer");
+      peer$(homeBox+" .review-resume-banner").click();
+      await wait(()=>!peer$("#quiz-screen").hidden && peer$("#question-count").textContent==="2 / 3","peer continues");
+      if(both[1].skill==="spelling"){ peer$("#quiz-options input").value="nope"; peer$("#quiz-options button").click(); }
+      else peer$("#unsure-answer").click();
+      await wait(()=>!peer$("#next-question").hidden,"peer answered"); peer.remove();
+      const ahead=JSON.parse(original);
+      ahead.words.find(w=>w.id===both[1].wordId).chineseMeanings=["換了意思"];
+      localStorage[bankKey]=JSON.stringify(ahead); total=await size();
+      pick(both[1],true);
+      await wait(()=>!$("#unit-detail").hidden && $("#quiz-error").getClientRects().length,"stale page stops");
+      check($("#quiz-error").textContent.includes("其他分頁") && await size()===total,"stale page explained");
+      check((await saved()).plan.questions.length===3 && (await saved()).answers.length===2,"both answers still count");
+      await wait(()=>!$(detailBox).hidden && $(detailBox+" .review-resume-meta").textContent.includes("第 3 / 3 題"),"round read again");
+      await slots.abandonQuiz((await saved()).plan.id);
       localStorage[bankKey]=original;
     }
   }

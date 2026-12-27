@@ -3,7 +3,7 @@ import {randomId} from "./learning-record.js";
 import {BANK_STORAGE_KEY, createBankStorage, validateBank} from "./bank.js";
 import {readSenseRecord, hasSenseRecord, readDecisions, decisionCount, readAttempt, extendBindings,
   historyRows, readReviewMeta, readSenseMeta, readSenseHead, stageSenseBackup, finishSenseStage,
-  writeSenseMeta, commitAnswer, finishAnswer, marker, eventSequence, eventsFor, loadReview, saveReview, loadQuiz, saveQuiz, savedQuizId} from "./attempts.js";
+  writeSenseMeta, commitAnswer, finishAnswer, marker, eventSequence, eventsFor, loadReview, saveReview, loadQuiz, saveQuiz, savedQuiz} from "./attempts.js";
 import {STORAGE_KEY, createStudyStorage} from "./storage.js";
 
 export const APP_VERSION = "0.19.21";
@@ -228,7 +228,8 @@ export function createLearningData(storage, locks) {
       senseSession: async () => (await readSenseRecord(revision,"session"))?.value,
       save: session => saveReview(revision, session),
       loadQuiz: () => loadQuiz(revision),
-      savedQuizId: () => savedQuizId(revision),
+      savedQuiz: () => savedQuiz(revision),
+      attempt: id => readAttempt(revision, id),
       saveQuiz: plan => saveQuiz(revision, plan),
       commit: ({event, snapshot, alias, upload, session, schedule, sense}) => {
         if (sense && (sense.guard.revision!==revision ||

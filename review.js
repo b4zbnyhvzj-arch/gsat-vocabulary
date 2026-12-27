@@ -283,7 +283,7 @@ function dailyQuestions(picks) {
 async function keepQuiz(store, keep) {
   if (!keep) return undefined;
   try {
-    if (await store.savedQuizId() === keep.plan.id) return true;
+    if ((await store.savedQuiz())?.id === keep.plan.id) return true;
     if (keep.held || quizInProgress(await store.loadQuiz())) return false;
     await store.saveQuiz(keep.plan);
     return true;
@@ -293,6 +293,18 @@ async function keepQuiz(store, keep) {
     return false;
   }
 }
+
+// The same round can be open in two tabs. When the other one has left out questions,
+// an answer from this one may no longer belong to the stored round. Checked before
+// anything is written. A question already answered is refused by the commit itself.
+async function checkPlace(store, keep) {
+  if (!keep) return;
+  const saved = await store.savedQuiz(), {plan, index} = keep;
+  if (saved?.id === plan.id && !samePrefix(saved, plan, index + 1))
+    throw Object.assign(Error("這一輪已在其他分頁往下作答。"), {code: "quiz-moved"});
+}
+const samePrefix = (a, b, length) =>
+  a.questions.length >= length && b.questions.slice(0, length).every((q, i) => q.id === a.questions[i].id);
 
 // App constructs short-lived engines. Share only the replay index, keyed by
 // the locked data owner, restore revision and atomic IndexedDB sequence.
@@ -375,12 +387,18 @@ export function reviewEngine(data, revision, policy = schedule) {
       await store.saveQuiz(plan);
       return true;
     }),
-    // Stores a shorter plan for a round that still has its place. Never brings back
-    // one that was ended or replaced in another tab.
-    trimQuiz: plan => locked(async store => {
-      if (await store.savedQuizId() !== plan.id) return false;
+    // Leaves `dropped` out of a round with `answered` answers. "stale" when another tab
+    // has gone further, so this one must read the round again. "gone" when the round was
+    // ended or replaced elsewhere: it may be finished here, but is not brought back.
+    trimQuiz: (plan, {answered, dropped}) => locked(async store => {
+      for (const id of dropped) if (await store.attempt(id)) return "stale";
+      const saved = await store.loadQuiz();
+      if (saved?.plan.id !== plan.id) return "gone";
+      const left = new Set(dropped), rest = saved.plan.questions.filter(q => !left.has(q.id));
+      if (saved.answers.length !== answered || rest.length !== plan.questions.length ||
+          !samePrefix({questions: rest}, plan, rest.length)) return "stale";
       await store.saveQuiz(plan);
-      return true;
+      return "saved";
     }),
     loadQuiz: () => locked(store => store.loadQuiz()),
     abandonQuiz: id => locked(async store => {
@@ -392,6 +410,7 @@ export function reviewEngine(data, revision, policy = schedule) {
     quiz: (q, response, context, progress) => {
       const event = recordAnswer(q, response, context);
       return locked(async store => {
+        await checkPlace(store, context.keep);
         const snapshot = {...progress, completedAt: event.at, totalQuestions: progress.totalQuestions + 1,
           correctCount: progress.correctCount + Number(event.isCorrect)};
         await store.commit({event, snapshot, alias: context.alias, upload: context.upload, schedule: policy});
@@ -623,6 +642,7 @@ export function senseReviewEngine(data, revision, policy = schedule) {
       return data.withSense(null, async tx => {
         checkRevision(tx);
         const head = await get(tx, "head"), fits = await bankCheck(tx, head, context.kinds);
+        await checkPlace(tx, context.keep);
         if (fits && !fits(q)) throw Object.assign(Error(BANK_CHANGED), {code: "bank-changed"});
         const prior = await get(tx, "schedule", senseSkillKey(q.senseId, q.skill)) ?? null;
         const snapshot = {

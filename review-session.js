@@ -1,7 +1,6 @@
 import {reviewQuestions, createSpellingQuiz, meaningKeys} from "./quiz.js";
 import {createOptionCheck, createSpellingCheck, shownWords} from "./adaptive-quiz.js";
 import {previewSenseWord} from "./sense-model.js";
-import {quizReadyWords} from "./bank.js";
 import {randomId, skillKey, senseSkillKey, skills} from "./learning-record.js";
 import {masteryIndex, mastery} from "./mastery.js";
 
@@ -102,33 +101,27 @@ export const scoreId = (round, unitId) => round.mixed ? round.id + ":" + round.m
 
 // Options are fixed when a round starts. Since then the asked word may have gained
 // the meaning of a wrong option, or a wrong option the asked meaning. Either way a
-// right answer would be marked wrong. Compares like createQuestion, so an unchanged
-// bank always passes. Returns whether a question still has one right answer.
+// right answer would be marked wrong. Counts every row that spells the word shown,
+// in any unit and under any ID. Returns whether a question still has one right answer.
 function oneAnswerCheck(bank) {
-  const words = new Map(bank.words.map(w => [w.id, w]));
-  const headword = word => JSON.stringify([word.unitId, word.english.toLowerCase()]);
-  const own = new Map();
-  for (const word of quizReadyWords(bank.words)) {
-    const name = headword(word);
-    own.set(name, (own.get(name) ?? []).concat(word.chineseMeanings.flatMap(meaningKeys)));
+  const rows = new Map(), heads = new Map();
+  for (const {id, english, chineseMeanings} of bank.words) {
+    const keys = chineseMeanings.flatMap(meaningKeys), name = english.toLowerCase();
+    rows.set(id, keys);
+    heads.set(name, (heads.get(name) ?? []).concat(keys));
   }
+  const meaningsOf = text => heads.get(text.toLowerCase()) ?? [];
   return q => {
     const wrong = q.options.filter(o => !o.isCorrect);
     if (q.skill === "en-zh") {
-      const keys = new Set([...own.get(headword(q)) ?? [],
-        ...words.get(q.wordId)?.chineseMeanings.flatMap(meaningKeys) ?? []]);
+      const keys = new Set([...meaningsOf(q.english), ...rows.get(q.wordId) ?? []]);
       return !wrong.some(o => meaningKeys(o.text).some(k => keys.has(k)));
     }
     const asked = new Set(meaningKeys(q.meaning));
     return !wrong.some(o => {
-      if (typeof o.translation !== "string") return false;
-      // Overlaps the round already started with are the author's choice.
-      const before = new Set(meaningKeys(o.translation));
-      // The word on screen counts, even if its row was replaced under a new ID.
-      const shown = shownWords(o.text).map(text => text.toLowerCase()), row = words.get(o.wordId);
-      const rows = row && shown.includes(row.english.toLowerCase()) ? [row]
-        : bank.words.filter(w => shown.includes(w.english.toLowerCase()));
-      return rows.some(w => w.chineseMeanings.flatMap(meaningKeys).some(k => asked.has(k) && !before.has(k)));
+      // An overlap this option's own row already started with is the author's choice.
+      const before = new Set(meaningKeys(o.translation ?? ""));
+      return shownWords(o.text).flatMap(meaningsOf).some(k => asked.has(k) && !before.has(k));
     });
   };
 }

@@ -1454,7 +1454,9 @@ async function resumeSavedQuiz(box) {
     const next = resumeQuiz(saved, activeBank, catalog, sheetKinds);
     if (!next) throw Error("題庫已更新，這次測驗無法接續。請提前結束後重新開始，已作答的紀錄會保留。");
     if (next.newSkips) {
-      if (!await engine().trimQuiz(next.plan)) return await refreshStaleResume(box);
+      const kept = new Set(next.plan.questions.map(q => q.id));
+      const dropped = saved.plan.questions.map(q => q.id).filter(id => !kept.has(id));
+      if (await engine().trimQuiz(next.plan, {answered: next.index, dropped}) !== "saved") return await refreshStaleResume(box);
       if (round || currentScreen !== screen) return;
     }
     const {labels, unitId} = saved.plan;
@@ -2014,13 +2016,35 @@ function adoptReview(target, {questions, skipped, initial}) {
   Object.assign(target, {questions, skipped, initial});
 }
 
+// Another tab went further in this same round. What is stored there is right, so
+// this page stops, and continuing reads it again.
+function stopStaleQuiz() {
+  const {mixed} = round;
+  discardRound();
+  if (mixed) showHome();
+  else showUnitDetail();
+  const target = mixed ? mixError : quizError;
+  target.textContent = "這一輪已在其他分頁往下作答，這一頁已停止，剛才的選擇沒有記錄。還沒做完的話，可以按「繼續上次測驗」接著做。";
+  target.hidden = false;
+  target.scrollIntoView({block: "nearest"});
+}
+
 // The bank changed this question while it was on screen, so the answer was not
 // recorded. `next` is the stored review without it, or null when nothing is left.
-function skipChanged(currentRound, next) {
+async function skipChanged(currentRound, next) {
   stopSpeech();
   invalidateReviewReminder();
   if (round !== currentRound) return;
   const {index, isReview, fromHome, mixed} = round;
+  if (!isReview) {
+    const plan = {...round.plan, questions: round.questions.filter((_, i) => i !== index)};
+    const kept = await engine().trimQuiz(plan, {answered: index, dropped: [round.questions[index].id]})
+      .catch(error => { console.warn("無法保存測驗進度：", error); return "gone"; });
+    if (round !== currentRound) return;
+    if (kept === "stale") return stopStaleQuiz();
+    round.plan = plan;
+    if (kept === "gone" && round.held) quizUnsaved.hidden = false;
+  }
   if (isReview) {
     if (next) adoptReview(round, next);
     else round.questions = [];
@@ -2028,10 +2052,6 @@ function skipChanged(currentRound, next) {
     round.newSkips = 1;
     round.bankSkipped = (round.bankSkipped ?? 0) + 1;
     round.questions = round.questions.filter((_, i) => i !== index);
-    round.plan = {...round.plan, questions: round.questions};
-    engine().trimQuiz(round.plan)
-      .then(saved => { if (!saved && currentRound.held && round === currentRound) quizUnsaved.hidden = false; })
-      .catch(error => console.warn("無法保存測驗進度：", error));
   }
   round.answer = null;
   if (index < round.questions.length) {
@@ -2098,7 +2118,7 @@ async function answerQuestion(currentRound, index, position) {
         sessionId: round.id, elapsedMs, alias: aliases.get(question.wordId),
         upload: production && question.skill !== "context-sense",
         kinds: sheetKinds,
-        keep: {plan: round.plan, held: round.held === true},
+        keep: {plan: round.plan, held: round.held === true, index},
         mode: round.adaptive
           ? "自適應"
           : round.spellingMode
@@ -2113,6 +2133,7 @@ async function answerQuestion(currentRound, index, position) {
   } catch (error) {
     stopSpeech();
     if (round !== currentRound) return;
+    if (error.code === "quiz-moved") return stopStaleQuiz();
     if (error.code === "bank-changed") return skipChanged(currentRound);
     const warning = document.querySelector("#answer-error");
     warning.hidden = false;
