@@ -2535,8 +2535,8 @@ function showResults(completed) {
   window.scrollTo(0, 0);
   document.querySelector("#result-title").focus({ preventScroll: true });
 
-  if (adaptiveSection && completed.adaptive && completed.beforeStates && completed.events?.length) {
-    void senseEngine().adaptiveSummary(completed.beforeStates, completed.events).then(summary => {
+  if (adaptiveSection && completed.adaptive && completed.events?.length) {
+    void senseEngine().adaptiveSummary(completed.events).then(summary => {
       if (summaryToken !== adaptiveSummarySeq || resultScreen.hidden) return;
       const catalogWords = completed.senseCatalog?.words ?? [...senseCatalogCache.catalogByWord.values()];
       const senseLookup = new Map();
@@ -2580,7 +2580,7 @@ function showResults(completed) {
       } else {
         adaptiveList.replaceChildren();
         adaptiveList.hidden = true;
-        adaptiveNote.textContent = "等級沒有變化。同一個意思要多次答對才會升級。";
+        adaptiveNote.textContent = "等級沒有變化。同一個意思每天第一次作答答對才算一天，滿 3 天就是已掌握。";
         adaptiveNote.hidden = false;
       }
       adaptiveSection.hidden = false;

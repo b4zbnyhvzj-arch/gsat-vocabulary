@@ -226,6 +226,11 @@ export function createLearningData(storage, locks) {
       history: () => eventsFor(revision),
       load: () => loadReview(revision),
       senseSession: async () => (await readSenseRecord(revision,"session"))?.value,
+      senseGeneration: async () => {
+        const head = (await readSenseHead(revision))?.value;
+        return head?.enabled ? head.generation : null;
+      },
+      senseCatalog: async generation => (await readSenseRecord(revision,"generation",generation))?.value ?? null,
       save: (session, endOther) => saveReview(revision, session, endOther),
       loadQuiz: () => loadQuiz(revision),
       savedQuiz: () => savedQuiz(revision),

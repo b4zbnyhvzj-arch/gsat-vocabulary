@@ -1,5 +1,5 @@
 import {splitGloss, validateBank} from "./bank.js";
-import {randomId} from "./learning-record.js";
+import {randomId, senseKey} from "./learning-record.js";
 import {contextExample} from "./adaptive-quiz.js";
 
 const text = s => typeof s === "string" && !!s.trim();
@@ -375,4 +375,54 @@ export function resolveEvent(event,catalog) {
   if (entries.length!==1 || catalog.conflicts.some(c=>c.wordId===event.wordId)) return null;
   const word = catalog.words.find(w=>w.wordId===event.wordId);
   return word ? bind(matches[0],word.kind==="phrase" ? "phrase":"single") : null;
+}
+
+const piecesOf = ({partOfSpeech, meaning}) => {
+  // Most cells hold one meaning and no label. Those need no parsing.
+  const parts = typeof meaning === "string" && /[;；\r\n.]/.test(meaning) ? splitGloss(meaning,partOfSpeech) : [];
+  return parts.length ? parts.map(p=>({pos:p.pos,gloss:normalizeGloss(p.meaningZh)}))
+    : [{pos:partOfSpeech ?? null,gloss:typeof meaning === "string" ? normalizeGloss(meaning) : null}];
+};
+
+// Which senses an answer, or a cell of the bank, speaks for. The word view and the sense
+// view both ask here, so they always count the same days. A cell can hold several senses:
+// a question on the whole cell speaks for each. Words without catalog senses use their text.
+export function senseMapping(catalog) {
+  const words = new Map(), cache = new Map();
+  for (const word of catalog?.words ?? []) if (word.senses.length)
+    words.set(word.wordId,{word,ids:new Set(word.senses.map(s=>s.senseId)),former:[]});
+  for (const entry of catalog?.map?.entries ?? []) {
+    const own = words.get(entry.wordId);
+    if (own?.ids.has(entry.senseId)) own.former.push(entry);
+  }
+  function resolve({wordId,partOfSpeech,meaning}) {
+    const pieces = piecesOf({partOfSpeech,meaning}), own = words.get(wordId);
+    if (!own) return pieces.map(p=>senseKey({wordId,partOfSpeech:p.pos,meaning:p.gloss}));
+    const {word,former} = own;
+    const find = ({pos,gloss}) => {
+      const fits = (p,g) => g===gloss && (!pos || p===pos);
+      const now = word.senses.filter(s=>fits(s.pos,normalizeGloss(s.meaningZh))).map(s=>s.senseId);
+      // Earlier wordings of a sense, unless another one has that wording by now.
+      const hits = now.length ? now : former.filter(e=>e.fingerprints.some(fp=>fits(...JSON.parse(fp).slice(2)))).map(e=>e.senseId);
+      return hits.length===1 ? hits : [];
+    };
+    const whole = typeof meaning === "string" ? find({pos:partOfSpeech,gloss:normalizeGloss(meaning)}) : [];
+    if (whole.length) return whole;
+    if (word.kind==="phrase") {
+      // A phrase is one sense, however many cells it has and whatever label they carry.
+      const all = new Set(piecesOf({partOfSpeech:"phr.",meaning:word.senses[0].meaningZh}).map(p=>p.gloss));
+      return pieces.every(p=>all.has(p.gloss)) ? [word.senses[0].senseId] : [];
+    }
+    return [...new Set(pieces.flatMap(find))];
+  }
+  return {
+    // Null for a word without catalog senses.
+    sensesOf:wordId=>words.has(wordId) ? [...words.get(wordId).ids] : null,
+    idsOf(item,key=senseKey(item)) {
+      const id = item.evidence?.senseId;
+      if (id && words.get(item.wordId)?.ids.has(id)) return [id];
+      if (!cache.has(key)) cache.set(key,resolve(item));
+      return cache.get(key);
+    }
+  };
 }

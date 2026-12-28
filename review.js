@@ -3,7 +3,7 @@ import {buildSession, current, quizInProgress, nextSession, summary,
   quizQuestionCheck, reviewQuestionCheck, targetChange, dropChanged, BANK_CHANGED} from "./review-session.js";
 export {questionSource, quizInProgress, quizPlan, resumeQuiz, missedQuestion, scoreId, reviewStillFits, BANK_CHANGED} from "./review-session.js";
 import {recordAnswer, randomId, skillKey, senseKey, senseSkillKey, independentRecall} from "./learning-record.js";
-import {masteryIndex, mastery, proofKeys, overall, masteryRatio, schoolDay, DAY, MASTERY} from "./mastery.js";
+import {masteryIndex, mastery, dayCounter, levelOf, proven, overall, masteryRatio, schoolDay, DAY, MASTERY} from "./mastery.js";
 import {schedule} from "./review-scheduler.js";
 import {confusions} from "./confusion.js";
 import {reviewQuestions} from "./quiz.js";
@@ -22,10 +22,10 @@ const modes = ["smart", "weak", "study", "custom", "drill"];
 const types = ["zh-en", "en-zh", "spelling"];
 const categories = Object.keys(REVIEW.shares);
 
-function historyIndex(events) {
+function historyIndex(events, catalog) {
   const counts = {answers: events.length, correct: 0, first: 0, retries: 0, unknown: 0};
   const states = new Map(), previous = new Map(), misses = new Map(), sessions = new Map();
-  const wordLevels = new Map(), proofs = new Map();
+  const wordLevels = new Map(), counter = dayCounter(catalog);
   const dailyDone = new Map();
   let lastReview;
   const groups = masteryIndex(events, (e, key) => {
@@ -41,7 +41,7 @@ function historyIndex(events) {
     if (e.mode === "daily" && e.skill === "en-zh") dailyDone.set(e.wordId, schoolDay(Date.parse(e.at)));
     if (e.mode === "daily" || modes.includes(e.mode)) lastReview = e;
     states.set(key, e.schedule ?? schedule(states.get(key), e));
-  }, wordLevels, proofs);
+  }, wordLevels, counter);
   const recentPairs = new Map();
   const pairs = confusions(events, (id, at) => {
     if (!recentPairs.has(id)) recentPairs.set(id, []);
@@ -51,13 +51,13 @@ function historyIndex(events) {
   });
   // Drop the per-answer windows and session IDs before caching. Only the
   // latest valid event per ability and the last encounter per word are needed.
-  for (const [key, group] of groups) groups.set(key, mastery(group));
+  for (const [key, group] of groups) groups.set(key, mastery(group, []));
   const ages = new Map();
   for (const [id, e] of previous) {
     const n = sessions.get(e.sessionId);
     if (n != null) ages.set(id, sessions.size - 1 - n);
   }
-  return {groups, proofs, wordLevels, states, previous, misses, counts, pairs, recentPairs, lastReview, ages, dailyDone};
+  return {groups, counter, wordLevels, states, previous, misses, counts, pairs, recentPairs, lastReview, ages, dailyDone};
 }
 
 function wordSenses(word, preferred) {
@@ -85,8 +85,8 @@ function statistics(items) {
   return stats;
 }
 
-export function analyze(bank, mistakes, events, now = Date.now()) {
-  return reportFor(bank, mistakes, historyIndex(events), now);
+export function analyze(bank, mistakes, events, now = Date.now(), catalog = null) {
+  return reportFor(bank, mistakes, historyIndex(events, catalog), now);
 }
 
 const validMistake = m => Number.isSafeInteger(m?.missCount) && m.missCount > 0 &&
@@ -104,7 +104,7 @@ function hasUnresolvedMistake(mistake, last, missCount) {
 }
 
 function reportFor(bank, mistakes, index, now = Date.now()) {
-  const {groups, proofs, wordLevels, states, previous, misses, counts, pairs, recentPairs, lastReview, ages, dailyDone} = index;
+  const {groups, counter, wordLevels, states, previous, misses, counts, pairs, recentPairs, lastReview, ages, dailyDone} = index;
   const errors = new Map(mistakes.filter(validMistake).map(m => [m.wordId, m]));
   const books = new Map(bank.units.map(u => [u.id, u.textbook]));
   const playable = reviewQuestions(bank);
@@ -118,11 +118,12 @@ function reportFor(bank, mistakes, index, now = Date.now()) {
     const pairCount = recentPairs.get(wordId)?.filter(t => now - t <= REVIEW.confusionDays * DAY).length ?? 0;
     const abilities = [];
     for (const sense of wordSenses(word, bank.quizSettings.wordSettings[wordId]?.sense)) {
-      const known = proofKeys({wordId, ...sense}).map(id => proofs.get(id));
-      const untouched = mastery(null, known.every(Boolean) ? known : []);
+      const known = counter.proofsOf(counter.idsOf({wordId, ...sense}));
+      const days = known.length ? Math.min(...known.map(p => p.days)) : 0;
       for (const skill of types) {
         const spec = {wordId, ...sense, skill};
-        const key = skillKey(spec), m = groups.get(key) ?? untouched;
+        const key = skillKey(spec), practised = groups.get(key) ?? mastery();
+        const m = {...practised, days, level: levelOf(known, practised.level)};
         const available = !!playable(word, spec);
         const assessment = !available ? "unavailable" : !m.total ? "untested" :
           m.assessed ? "assessed" : "insufficient";
@@ -133,7 +134,9 @@ function reportFor(bank, mistakes, index, now = Date.now()) {
       }
     }
     const untested = !last && !missCount;
-    const aggregate = overall(abilities.map(a => ({...a, available: a.supported})), wordLevels.get(wordId));
+    const own = counter.sensesOf(wordId);
+    const aggregate = overall(abilities.map(a => ({...a, available: a.supported})), wordLevels.get(wordId),
+      own && counter.proofsOf(own).every(proven));
     const assessment = untested ? "untested" : !aggregate.complete ? "unavailable" :
       aggregate.assessed ? "assessed" : "insufficient";
     items.push({word, wordId, textbook: books.get(word.unitId), mistake, missCount,
@@ -374,13 +377,26 @@ const indexes = new WeakMap();
 export function reviewEngine(data, revision, policy = schedule) {
   const locked = action => data.withRecords(revision, action);
   async function replay(store) {
-    const sequence = await store.sequence?.();
+    const sequence = await store.sequence?.(), senses = await catalogOf(store);
     let cached = indexes.get(data);
-    if (sequence == null || !cached || cached.revision !== revision || cached.sequence !== sequence) {
-      cached = {revision, sequence, index: historyIndex(await store.history())};
-      if (sequence != null) indexes.set(data, cached);
+    if (sequence == null || senses.failed || !cached || cached.revision !== revision ||
+        cached.sequence !== sequence || cached.generation !== senses.generation) {
+      cached = {revision, sequence, ...senses, index: historyIndex(await store.history(), senses.catalog)};
+      if (sequence != null && !senses.failed) indexes.set(data, cached);
     }
     return cached.index;
+  }
+  // The senses the learner sees now. A stored generation never changes. The sense view tells
+  // about records it cannot read. The word view then goes on by the text of each cell.
+  async function catalogOf(store) {
+    try {
+      const generation = await store.senseGeneration?.() ?? null, cached = indexes.get(data);
+      if (generation === null) return {generation, catalog: null};
+      const known = cached?.revision === revision && cached.generation === generation;
+      return {generation, catalog: known ? cached.catalog : await store.senseCatalog(generation)};
+    } catch {
+      return {generation: null, catalog: null, failed: true};
+    }
   }
   async function inspect(store, bank, now) {
     return reportFor(bank, store.mistakes(), await replay(store), now);
@@ -477,7 +493,8 @@ export function reviewEngine(data, revision, policy = schedule) {
     finish: id => locked(async store => {
       const session = await store.load();
       if (session?.id !== id || session.status !== "completed") throw Error("工作階段未完成或已變更。");
-      return summary(session, await store.history());
+      const {catalog} = await catalogOf(store);
+      return summary(session, await store.history(), catalog);
     }),
     // Never overwrites answered progress unless it is the round the learner gave up.
     saveQuiz: (plan, replacing = null, kinds) => locked(async store => {
@@ -650,10 +667,15 @@ export function senseReviewEngine(data, revision, policy = schedule) {
       return {...planAdaptive(ctx, scope), beforeStates: states};
     }),
 
-    // Result screen only. This replays history once, so never call it per answer.
-    adaptiveSummary: (beforeStates, answers) => data.withSense(null, async tx => {
-      const {states} = await loadEvidence(tx);
-      return adaptiveSummary(beforeStates, states, answers);
+    // Result screen only. This replays history twice, so never call it per answer. The levels
+    // before are worked out again without the answers of the round: those kept with an
+    // unfinished round can come from a version with other rules.
+    adaptiveSummary: answers => data.withSense(null, async tx => {
+      const {evidence, states} = await loadEvidence(tx);
+      if (!evidence.catalog) return adaptiveSummary(states, states, answers);
+      const own = new Set((answers ?? []).map(e => e.id));
+      const before = replaySenses({...evidence, events: evidence.events.filter(e => !own.has(e.id))});
+      return adaptiveSummary(before, states, answers);
     }),
 
     start: (bank, options = {}) => data.withSense(null, async tx => {

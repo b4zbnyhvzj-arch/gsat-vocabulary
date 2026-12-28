@@ -1,7 +1,5 @@
 import {SENSE_MASTERY_CONFIG as config} from "./sense-mastery-config.js";
-import {newProof, countDay, proven, glossesOf} from "./mastery.js";
-import {independentRecall} from "./learning-record.js";
-import {normalizeGloss} from "./sense-model.js";
+import {newProof, dayCounter, levelOf, byTime} from "./mastery.js";
 export {config as SENSE_MASTERY_CONFIG};
 
 export function initialState(senseId) {
@@ -30,39 +28,6 @@ function record(state, event) {
   }
 }
 
-function takeSlot(event, senseId, roots, slots) {
-  if (event.first !== true || event.attempt !== 0 || typeof event.sessionId !== "string" ||
-      !event.sessionId.trim() || event.mode === "drill" || event.skill === "cloze") return false;
-  // Legacy events have no shared root. Their retries are excluded by first/attempt.
-  const root = event.evidence?.rootId;
-  if (root != null) {
-    if (roots.has(root)) return false;
-    roots.add(root);
-  }
-  const key = [event.sessionId, senseId];
-  if (event.mode === "daily") key.push(event.skill);
-  const slot = JSON.stringify(key);
-  if (slots.has(slot)) return false;
-  slots.add(slot);
-  return true;
-}
-
-// Lv1, 2 and 3 are one, two and three right days, in any kind of question. Before the
-// third a miss changes nothing. After it a miss costs Lv3 until the next right day.
-function grade(state, event) {
-  if (event.hinted || !countDay(state.proof, event)) return;
-  state.mastery = proven(state.proof) ? 3 : Math.min(state.proof.days, 2);
-}
-
-// An ordinary question can show a whole cell, "a；b". It is bound to no single sense, and
-// a miss names none of them, but its day counts for each one, as it does for the word.
-function sensesInCell(event, word) {
-  if (!word || !independentRecall(event) || event.evidence) return [];
-  const parts = glossesOf(event);
-  if (parts.length < 2) return [];
-  return word.senses.filter(s => parts.some(p => p.partOfSpeech === s.pos && p.meaning === normalizeGloss(s.meaningZh)));
-}
-
 function eventOrder(a, b) {
   return (a.order ?? 0) - (b.order ?? 0) || Date.parse(a.at) - Date.parse(b.at) ||
     (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
@@ -76,9 +41,8 @@ export function replaySenses({catalog, events, bindings, decisions}) {
       owners.set(senseId, word.wordId);
     }
   }
-  const words = new Map(catalog.words.map(w => [w.wordId, w]));
   const bound = new Map(bindings.map(b => [b.eventId, b.senseId]));
-  const seen = new Set(), roots = new Set(), slots = new Set();
+  const seen = new Set(), counter = dayCounter(catalog);
   const ordered = [...decisions].sort((a, b) => a.sequence - b.sequence || a.order - b.order);
   let next = 0;
   // A decision at sequence N follows answer N and precedes every later answer.
@@ -89,23 +53,26 @@ export function replaySenses({catalog, events, bindings, decisions}) {
       if (state) state.familiar = decision.familiar;
     }
   }
-  for (const event of [...events].sort(eventOrder)) {
+  const committed = [...events].sort(eventOrder);
+  for (const event of committed) {
     applyBefore(event.order ?? 0);
     const id = event.evidence?.senseId ?? bound.get(event.id);
     const state = states.get(id);
-    if (seen.has(event.id)) continue;
-    if (!id) {
-      seen.add(event.id);
-      for (const {senseId} of sensesInCell(event, words.get(event.wordId)))
-        if (takeSlot(event, senseId, roots, slots)) grade(states.get(senseId), event);
-      continue;
-    }
-    if (!state || owners.get(id) !== event.wordId) continue;
+    if (!state || owners.get(id) !== event.wordId || seen.has(event.id)) continue;
     seen.add(event.id);
     record(state, event);
-    if (takeSlot(event, id, roots, slots)) grade(state, event);
   }
   applyBefore(Infinity);
+  // Separate from the bindings above: an ordinary question on a cell with several senses
+  // is bound to none of them, and a miss names none, but its day counts for each.
+  for (const event of byTime(committed)) counter.add(event);
+  for (const [id, proof] of counter.proofs) {
+    const state = states.get(id);
+    if (!state) continue;
+    state.proof = proof;
+    // Lv1, 2 and 3 are one, two and three right days, in any kind of question.
+    state.mastery = levelOf([proof], Math.min(proof.days, 2));
+  }
   return states;
 }
 

@@ -1,6 +1,6 @@
 import {makeFingerprint,reconcileCatalog,resolveEvent} from "../sense-model.js";
 import {readEvent,recordAnswer} from "../learning-record.js";
-import {newProof,countDay} from "../mastery.js";
+import {newProof,schoolDay} from "../mastery.js";
 
 export function makeFixture() {
   const now = Date.parse("2026-12-26T05:00:00Z");
@@ -47,7 +47,8 @@ export function makeFixture() {
       correctCount:+right,wrongCount:+wrong,
       lastAt:event?.at ?? null,hintIds:[],bySkill,everWrong:wrong,unresolvedMistake:wrong,
       familiar:false,proof:newProof()});
-    if (event?.first) countDay(states.get(s.senseId).proof,event);
+    if (event?.first) Object.assign(states.get(s.senseId).proof,
+      {tried:new Set([schoolDay(Date.parse(event.at))]),days:+right,right});
     states.get(s.senseId).mastery = +right;
   }
   const ids = [...states.keys()];

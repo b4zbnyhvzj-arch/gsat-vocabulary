@@ -3,7 +3,7 @@ import {createOptionCheck, createSpellingCheck, shownWords} from "./adaptive-qui
 import {previewSenseWord, normalizeGloss} from "./sense-model.js";
 import {splitGloss} from "./bank.js";
 import {randomId, skillKey, senseSkillKey, skills} from "./learning-record.js";
-import {masteryIndex, mastery} from "./mastery.js";
+import {masteryIndex, mastery, dayCounter} from "./mastery.js";
 
 export function questionSource(bank) {
   const words = new Map(bank.words.map(w => [w.id, w]));
@@ -56,11 +56,11 @@ export function nextSession(session, event) {
   return {...session, index, questions, answers, status: index === questions.length ? "completed" : "active"};
 }
 
-export function summary(session, events) {
+export function summary(session, events, catalog = null) {
   // Later ordinary quizzes cannot retroactively change a completed result.
   const end = events.findLastIndex(e => e.id === session.answers.at(-1).id);
   if (end < 0) throw Error("找不到本輪最後一筆作答。");
-  const groups = masteryIndex(events.slice(0, end + 1));
+  const groups = masteryIndex(events.slice(0, end + 1), null, null, dayCounter(catalog));
   const first = session.answers.filter(e => e.first);
   const next = new Map();
   for (const e of events) if (e.sessionId === session.id) next.set(skillKey(e), e);

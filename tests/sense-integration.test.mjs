@@ -427,7 +427,7 @@ test("writeSyncStorageAtomically rolls back cleanly at every failure point inclu
 const progress = i => ({id: "p" + i, unitId: "u", totalQuestions: 0, correctCount: 0});
 const respond = (q, ok) => q.skill === "spelling" ? (ok ? q.english : "wrong") : q.options.findIndex(o => o.isCorrect === ok);
 
-test("a v0.17.0 device upgrades once: merged answers stay as unassigned history and children start at Lv0", async () => {
+test("a v0.17.0 device upgrades once: merged answers stay as unassigned history, yet their day counts for each child", async () => {
   const {bank, source, data, meta, rows, scope} = createMockSenseData(makeRealFixture());
   const old = makeV017Catalog(bank, source);
   const engine = senseReviewEngine(data, null);
@@ -460,6 +460,7 @@ test("a v0.17.0 device upgrades once: merged answers stay as unassigned history 
   const children = catalog.words.find(w => w.wordId === "entry").senses;
   assert.equal(children.length, 3);
   assert.ok(children.every(s => states.get(s.senseId).history.length === 0));
+  assert.deepEqual(children.map(s => states.get(s.senseId).mastery), [1, 1, 1], "one right day on the merged sense");
   assert.equal(states.has(parent), false);
   assert.equal(states.get(kept).wrongCount, 1);
   const report = await engine.query(bank);
@@ -502,7 +503,9 @@ test("a sense without sentences reaches Lv3 in three days and keeps it after a s
   }
   assert.deepEqual(levels, [1, 2, 3]);
   assert.deepEqual(events.map(e => e.skill), ["zh-en", "en-zh", "spelling"]);
-  const summary = await engine.adaptiveSummary(first.beforeStates, events);
+  // Whatever levels an older version left in the unfinished round, only its own answers matter.
+  const summary = await engine.adaptiveSummary(events);
+  assert.deepEqual((await engine.adaptiveSummary(events.slice(2))).up, [{wordId: "apple", senseId: id, from: 2, to: 3}]);
   assert.deepEqual(summary, {up: [{wordId: "apple", senseId: id, from: 0, to: 3}], down: [], same: []});
   assert.deepEqual(adaptiveSummary(first.beforeStates, (await engine.snapshot()).states, events), summary);
   assert.equal(senseView(word, (await engine.snapshot()).states).mastered, 1);
@@ -551,12 +554,12 @@ test("an unsure answer enters sense review, survives migration and backup, and n
   await migrate();
   const engine = senseReviewEngine(data, null), now = Date.parse("2026-04-01T02:00:00Z");
   const senseId = (await engine.snapshot()).catalog.words.find(w => w.wordId === "apple").senses[0].senseId;
-  const {questions: [q], beforeStates} = await engine.plan(bank, {unitIds: ["u"], senseIds: [senseId], limit: 1, random: () => 0});
+  const {questions: [q]} = await engine.plan(bank, {unitIds: ["u"], senseIds: [senseId], limit: 1, random: () => 0});
   const {event, snapshot} = await engine.quiz(q, UNSURE, {sessionId: "s", mode: "自適應", now},
     {id: "s", unitId: "u", totalQuestions: 0, correctCount: 0});
   assert.deepEqual([snapshot.totalQuestions, snapshot.correctCount], [1, 0]);
   assert.equal(rows.at(-1).event.unsure, true);
-  assert.deepEqual((await engine.adaptiveSummary(beforeStates, [event])).up, []);
+  assert.deepEqual((await engine.adaptiveSummary([event])).up, []);
   const {state} = (await engine.query(bank, now)).items.find(i => i.sense.senseId === senseId);
   assert.ok(state.unresolvedMistake && state.mastery === 0 && state.wrongCount === 1);
 

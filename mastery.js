@@ -1,6 +1,5 @@
-import {skillKey, senseKey, independentRecall} from "./learning-record.js";
-import {splitGloss} from "./bank.js";
-import {normalizeGloss} from "./sense-model.js";
+import {skillKey, senseKey, independentRecall, firstEncounter} from "./learning-record.js";
+import {senseMapping} from "./sense-model.js";
 import {SENSE_MASTERY_CONFIG} from "./sense-mastery-config.js";
 
 export const DAY = 86400000;
@@ -18,32 +17,58 @@ export function masteryRatio({total, mastered, consolidating}) {
   return total ? (mastered + consolidating / 2) / total : null;
 }
 
+// Answers can be stored later than they were given, or after the clock was put right.
+// Days and "the last answer" follow the time of the answer. Equal times keep their order.
+export function byTime(events) {
+  const times = events.map(e => Date.parse(e.at) || 0);
+  if (times.every((t, i) => !i || times[i - 1] <= t)) return events;
+  return events.map((e, i) => i).sort((a, b) => times[a] - times[b] || a - b).map(i => events[i]);
+}
+
 // The one rule for "mastered", shared by words and senses: right on enough different
 // Taiwan days, and right the last time that counted. Only the first answer of a day
 // counts. A miss never takes a day away, so one more right day restores the level.
 export const newProof = () => ({tried: new Set(), days: 0, right: false});
-export function countDay(proof, event) {
-  const day = schoolDay(Date.parse(event.at));
-  if (!Number.isFinite(day) || proof.tried.has(day)) return false;
-  proof.tried.add(day);
-  proof.right = event.isCorrect;
-  if (event.isCorrect) proof.days++;
-  return true;
-}
 const settled = proof => proof.days >= MASTERY.days;
 export const proven = proof => settled(proof) && proof.right;
 
-// One cell can hold several meanings. A question on the whole cell shows them all, and
-// a smart quiz asks one of them, so days are kept for each meaning by itself.
-export function glossesOf({partOfSpeech, meaning}) {
-  // Most cells hold one meaning and no label. Those need no parsing.
-  const parts = typeof meaning === "string" && /[;；\r\n.]/.test(meaning) ? splitGloss(meaning, partOfSpeech) : [];
-  return parts.length ? parts.map(p => ({partOfSpeech: p.pos, meaning: normalizeGloss(p.meaningZh)}))
-    : [{partOfSpeech, meaning: typeof meaning === "string" ? normalizeGloss(meaning) : meaning}];
+// Feed it answers in the order of `byTime`.
+export function dayCounter(catalog) {
+  const {sensesOf, idsOf} = senseMapping(catalog);
+  const proofs = new Map(), slots = new Set(), roots = new Set();
+  const proofOf = id => {
+    if (!proofs.has(id)) proofs.set(id, newProof());
+    return proofs.get(id);
+  };
+  return {proofs, sensesOf, idsOf,
+    // True when the answer is the first of its day for at least one of its senses.
+    add(e, key) {
+      const day = schoolDay(Date.parse(e.at)), root = e.evidence?.rootId;
+      // The first encounter of a round takes its place there, even when hinted.
+      if (!Number.isFinite(day) || e.skill === "cloze" || !firstEncounter(e) ||
+          (root != null && roots.has(root))) return false;
+      if (root != null) roots.add(root);
+      let counted = false;
+      for (const id of idsOf(e, key)) {
+        const slot = `${e.sessionId}\n${id}\n${e.mode === "daily" ? e.skill : ""}`;
+        if (slots.has(slot)) continue;
+        slots.add(slot);
+        const proof = proofOf(id);
+        if (e.hinted !== false || proof.tried.has(day)) continue;
+        proof.tried.add(day);
+        proof.right = e.isCorrect;
+        if (e.isCorrect) proof.days++;
+        counted = true;
+      }
+      return counted;
+    },
+    proofsOf: ids => ids.map(id => proofs.get(id) ?? newProof())};
 }
-export const proofKeys = spec => glossesOf(spec).map(g => senseKey({wordId: spec.wordId, ...g}));
+// Mastery belongs to the sense, so it overrides what one direction shows by itself.
+export const levelOf = (proofs, practised = 0) => !proofs.length ? practised :
+  proofs.every(proven) ? 3 : proofs.every(settled) ? 2 : practised;
 
-function advance(g, e, counted) {
+function advance(g, e, counted, held) {
   const p = MASTERY, at = Date.parse(e.at);
   if (!Number.isFinite(at)) return;
   g.valid++;
@@ -61,33 +86,34 @@ function advance(g, e, counted) {
   g.recentErrors++;
   g.failures++;
   // Later answers of a day do not count, and enough right days hold Lv2.
-  if (!counted || g.proofs.every(settled)) return;
+  if (!counted || held) return;
   if (g.level === 2 &&
       g.recent.slice(-p.lapseWindow).filter(x => !x.isCorrect).length >= p.repeatedErrors) g.level = 1;
   else if (g.level === 1 && g.failures >= p.consecutiveErrors) g.level = 0;
 }
 
-// Replay in commit order. The first encounter consumes the session slot even
-// when hinted. Legacy rows can affect the word label but never supply independent evidence.
-export function masteryIndex(events, observe, words, proofs = new Map()) {
-  const groups = new Map(), sessions = new Map();
+// `observe` sees commit order, levels follow the time of the answers. The first encounter
+// consumes the session slot even when hinted. Legacy rows can affect the word label but never supply independent evidence.
+export function masteryIndex(events, observe, words, counter = dayCounter()) {
+  const groups = new Map(), sessions = new Map(), keys = new Map();
   for (const e of events) {
     // Share the stable composite key with the schedule index on full replay.
-    const key = e.version === 2 ? skillKey(e) : null;
-    observe?.(e, key);
+    keys.set(e, e.version === 2 ? skillKey(e) : null);
+    observe?.(e, keys.get(e));
+  }
+  for (const e of byTime(events)) {
+    const key = keys.get(e);
     if (key === null) {
       if (e.version === 1 && e.skill && e.isCorrect && !e.hinted) words?.set(e.wordId, 2);
       continue;
     }
     if (e.first == null) continue;
     if (!groups.has(key)) groups.set(key, {total: 0, errors: 0, lastError: null, recent: [],
-      valid: 0, recentErrors: 0, level: 0, failures: 0, sense: senseKey(e), proofs: proofKeys(e).map(id => {
-        if (!proofs.has(id)) proofs.set(id, newProof());
-        return proofs.get(id);
-      })});
+      valid: 0, recentErrors: 0, level: 0, failures: 0, sense: senseKey(e), ids: counter.idsOf(e), proofs: []});
     const group = groups.get(key);
     group.total++;
     if (!e.isCorrect) group.errors++;
+    const counted = counter.add(e, group.sense);
     if (typeof e.sessionId !== "string" || !e.sessionId.trim()) continue;
     if (!sessions.has(group.sense)) sessions.set(group.sense, new Set());
     const seen = sessions.get(group.sense);
@@ -97,10 +123,7 @@ export function masteryIndex(events, observe, words, proofs = new Map()) {
     seen.add(slot);
     if (independent) {
       const before = group.level;
-      if (e.skill !== "cloze") {
-        const counted = group.proofs.map(proof => countDay(proof, e)).some(Boolean);
-        advance(group, e, counted);
-      }
+      if (e.skill !== "cloze") advance(group, e, counted, levelOf(counter.proofsOf(group.ids)) >= 2);
       // Keep demotion windows separate by sense and direction. Only a real
       // downgrade may undo consolidation earned by a previous answer.
       if (e.isCorrect) words?.set(e.wordId, 2);
@@ -114,26 +137,25 @@ export function masteryIndex(events, observe, words, proofs = new Map()) {
       group.level = Math.max(2, group.level);
     }
   }
+  for (const group of groups.values()) group.proofs = counter.proofsOf(group.ids);
   return groups;
 }
 
-// `proofs` stands in for a direction never asked: mastery belongs to the sense.
 export function mastery(group, proofs = group?.proofs ?? []) {
   const {level: practised = 0, total = 0, valid = 0, errors = 0, lastError = null, recent = [],
     recentErrors = 0} = group ?? {};
   const samples = recent.length, assessed = samples >= MASTERY.minAssessment;
   const accuracy = assessed ? (samples - recentErrors) / samples : null;
-  const known = proofs.length > 0;
-  const level = known && proofs.every(proven) ? 3 : known && proofs.every(settled) ? 2 : practised;
-  return {level, assessed, accuracy, samples, valid, days: known ? Math.min(...proofs.map(p => p.days)) : 0,
+  return {level: levelOf(proofs, practised), assessed, accuracy, samples, valid,
+    days: proofs.length ? Math.min(...proofs.map(p => p.days)) : 0,
     total, errors, lastError, recentErrors, last: recent.at(-1) ?? null};
 }
 
-export function overall(abilities, wordLevel = 0) {
+// `mastered` is known from the catalog senses. Without them every cell has to be mastered.
+export function overall(abilities, wordLevel = 0, mastered = null) {
   const core = abilities.filter(a => a.skill !== "spelling");
   const complete = core.length > 0 && core.every(a => a.available);
-  // Every sense has to be mastered, in whichever direction it was asked.
-  const level = core.length > 0 && core.every(a => a.mastery.level === 3) ? 3 : wordLevel;
+  const level = (mastered ?? (core.length > 0 && core.every(a => a.mastery.level === 3))) ? 3 : wordLevel;
   return {level, category: level === 3 ? "mastered" : level === 2 ? "consolidating" : "strengthen",
     complete, assessed: complete && core.every(a => a.mastery.assessed), stable: level === 3};
 }

@@ -1,20 +1,23 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {DAY} from "../mastery.js";
-import {analyze} from "../review.js";
+import {analyze, reviewEngine} from "../review.js";
 import {replaySenses, summarizeWord} from "../sense-mastery.js";
-import {reconcileCatalog, resolveEvent} from "../sense-model.js";
-import {makeFixture, makeRealFixture} from "./sense-fixtures.mjs";
+import {reconcileCatalog, resolveEvent, SENSE_RENAMES} from "../sense-model.js";
+import {createQuiz} from "../quiz.js";
+import {recordAnswer} from "../learning-record.js";
+import {questionSource, summary} from "../review-session.js";
+import {makeFixture, makeRealFixture, makeV017Catalog} from "./sense-fixtures.mjs";
 
 const start = Date.parse("2026-01-01T02:00:00Z");
 // Both views of the same answers: the word report behind unit progress and the sense states.
-function views(bank, source) {
+function views(bank, source, prior = null) {
   let n = 0;
-  const catalog = reconcileCatalog(bank, source, null, () => (++n).toString(16).padStart(32, "0"));
+  const catalog = reconcileCatalog(bank, source, prior, () => (++n).toString(16).padStart(32, "0"));
   return {catalog, read(events) {
     const bindings = events.map(e => resolveEvent(e, catalog)).filter(Boolean);
     const states = replaySenses({catalog, events, bindings, decisions: []});
-    const report = analyze(bank, [], events, start + 400 * DAY);
+    const report = analyze(bank, [], events, start + 400 * DAY, catalog);
     return {states, item: id => report.items.find(i => i.wordId === id),
       word: id => report.items.find(i => i.wordId === id).level,
       senses: id => summarizeWord(catalog.words.find(w => w.wordId === id), states).level};
@@ -66,11 +69,72 @@ test("a cell with several meanings: the whole cell counts for each, one meaning 
   assert.ok(senses.every(s => !missed.states.get(s.senseId).everWrong), "a missed cell does not name the missed meaning");
 });
 
+test("a labelled cell, asked by an ordinary quiz, counts in both views", () => {
+  const {bank, source} = makeFixture();
+  bank.words.find(w => w.id === "apple").chineseMeanings = ["n. 蘋果"];
+  const {read} = views(bank, source), ask = questionSource(bank);
+  const events = [0, 1, 2].map(day => {
+    const q = ask(createQuiz(bank.words, "u", {quizSettings: bank.quizSettings}).find(q => q.wordId === "apple"), "zh-en");
+    return {...recordAnswer(q, q.options.findIndex(o => o.isCorrect), {sessionId: "q" + day, mode: "基礎", now: start + day * DAY}), order: day + 1};
+  });
+  assert.equal(events[0].meaning, "n. 蘋果");
+  assert.deepEqual([read(events).word("apple"), read(events).senses("apple")], [3, 3]);
+  assert.equal(analyze(bank, [], events).items.find(i => i.wordId === "apple").level, 3, "and before there is a catalog");
+});
+
+test("answers on a merged sense count for the senses it was split into, in both views", () => {
+  const {bank, source} = makeRealFixture(), old = makeV017Catalog(bank, source);
+  const merged = old.words.find(w => w.wordId === "entry").senses[0];
+  const rows = [0, 1, 2].map(day => smart(merged, day));
+  const {catalog, read} = views(bank, source, old.map), {length} = catalog.words.find(w => w.wordId === "entry").senses;
+  assert.equal(length, 3);
+  assert.deepEqual([read(rows).word("entry"), read(rows).senses("entry")], [3, 3]);
+  const lost = read([...rows, smart(merged, 3, {isCorrect: false})]);
+  assert.deepEqual([lost.word("entry"), lost.senses("entry")], [2, 2]);
+});
+
+test("a reworded sense and a phrase with several cells count alike in both views", () => {
+  const {bank, source} = makeFixture(), apple = bank.words.find(w => w.id === "apple");
+  const [, pos, before, , after] = SENSE_RENAMES.find(([english]) => english === "facility");
+  Object.assign(apple, {english: "facility", partOfSpeech: pos, chineseMeanings: [before]});
+  bank.words.find(w => w.id === "look up").chineseMeanings = ["查閱", "好轉；拜訪"];
+  const old = reconcileCatalog(bank, source, null);
+  apple.chineseMeanings = [after];
+  const {read} = views(bank, source, old.map);
+  const got = read([0, 1, 2].flatMap(day => [answer("apple", pos, before, day), answer("look up", "phr.", "查閱", day)]));
+  for (const id of ["apple", "look up"]) assert.deepEqual([got.word(id), got.senses(id)], [3, 3], id);
+});
+
+test("days and the last answer follow the time of the answers, not the order they were stored", () => {
+  const {bank, source} = makeFixture(), {read} = views(bank, source);
+  const at = (day, extra) => answer("apple", "n.", "蘋果", day, extra), miss = {isCorrect: false};
+  const levels = rows => [read(rows).word("apple"), read(rows).senses("apple")];
+  assert.deepEqual(levels([at(0), at(1), at(2), at(5, miss), at(4)]), [2, 2], "day 4 stored after the miss of day 5");
+  assert.deepEqual(levels([at(0), at(1), at(2), at(5.2), at(5.1, miss)]), [2, 2], "an earlier miss stored later that day");
+  assert.deepEqual(levels([at(0), at(1), at(2), at(5.2, miss), at(5.1)]), [3, 3], "an earlier right answer stored later");
+  const rows = [at(2), at(0), at(1)];
+  assert.deepEqual(levels(rows), [3, 3]);
+});
+
+test("the result of a review reads the same senses", () => {
+  const {bank, source} = makeRealFixture(), {catalog} = views(bank, source);
+  const {senses} = catalog.words.find(w => w.wordId === "scheme");
+  const rows = [0, 1, 2].flatMap(day => senses.map(s => smart(s, day)));
+  const last = {...answer("scheme", "n.", bank.words.find(w => w.id === "scheme").chineseMeanings[0], 3), schedule: {due: 0}};
+  const done = summary({id: last.sessionId, answers: [last]}, [...rows, last], catalog);
+  assert.deepEqual([done.targets[0].level, done.unmastered.length], [3, 0]);
+});
+
 test("both views agree on mastered for random histories", () => {
   let seed = 7;
   const random = n => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) % n;
   let mastered = 0;
-  for (const fixture of [makeFixture, makeRealFixture]) {
+  const labelled = () => {
+    const f = makeFixture();
+    for (const [id, cell] of [["apple", "n. 蘋果"], ["river", "河流；n. 江"]]) f.bank.words.find(w => w.id === id).chineseMeanings = [cell];
+    return f;
+  };
+  for (const fixture of [makeFixture, makeRealFixture, labelled]) {
     const {bank, source} = fixture(), {catalog, read} = views(bank, source);
     const words = bank.words.filter(w => w.partOfSpeech !== "phr.");
     for (let round = 0; round < 60; round++) {
@@ -84,12 +148,39 @@ test("both views agree on mastered for random histories", () => {
           events.push(answer(word.id, sense.partOfSpeech, sense.meaning, day, extra));
         }
       }
-      const got = read(events);
+      // Half of the rounds are stored out of order.
+      if (round % 2) for (let i = events.length - 1; i; i--) {
+        const j = random(i + 1);
+        [events[i], events[j]] = [events[j], events[i]];
+      }
+      events.forEach((e, i) => { e.order = i + 1; });
+      const got = read(events), cold = analyze(bank, [], events);
       for (const {id} of words) {
+        assert.equal(cold.items.find(i => i.wordId === id).level === 3, got.word(id) === 3, "without a catalog: " + id);
         assert.equal(got.word(id) === 3, got.senses(id) === 3, id + " in round " + round);
         mastered += got.word(id) === 3;
       }
     }
   }
   assert.ok(mastered > 50, "enough mastered words to mean something: " + mastered);
+});
+
+test("the word engine follows the stored catalog, and goes on without it when it cannot be read", async () => {
+  const {bank, source} = makeRealFixture(), old = makeV017Catalog(bank, source), {catalog} = views(bank, source, old.map);
+  const merged = old.words.find(w => w.wordId === "entry").senses[0];
+  const rows = [0, 1, 2].map(day => smart(merged, day));
+  let generation = null, broken = false, reads = 0;
+  const store = {mistakes: () => [], history: async () => rows, sequence: async () => 3,
+    senseGeneration: async () => { if (broken) throw Error("unreadable"); return generation; },
+    senseCatalog: async g => { reads++; return g === 1 ? old : catalog; }};
+  const engine = reviewEngine({withRecords: (_, action) => action(store)}, null);
+  const level = async () => (await engine.query(bank)).items.find(i => i.wordId === "entry").level;
+  assert.equal(await level(), 3);
+  for (generation of [1, 2, 2]) assert.equal(await level(), 3);
+  assert.equal(reads, 2, "each generation is read once");
+  broken = true;
+  assert.equal(await level(), 3);
+  broken = false;
+  assert.equal(await level(), 3);
+  assert.equal(reads, 2, "the unreadable moment is not remembered");
 });

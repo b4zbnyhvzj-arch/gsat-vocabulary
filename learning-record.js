@@ -23,9 +23,11 @@ function validEvidence(e, skill) {
 
 // A result-screen drill has a separate score/session, but the answer has
 // just been shown. Preserve its real first-attempt flag for round scoring.
-export function independentRecall(e) {
+export const independentRecall = e => e.hinted === false && firstEncounter(e);
+// The same, whether or not a hint was used.
+export function firstEncounter(e) {
   return e.version === 2 && text(e.sessionId) && e.mode !== "drill" && e.first === true &&
-    (e.attempt == null || e.attempt === 0) && e.hinted === false && typeof e.isCorrect === "boolean";
+    (e.attempt == null || e.attempt === 0) && typeof e.isCorrect === "boolean";
 }
 
 export function recordAnswer(question, response, {sessionId, mode, hinted = false,
