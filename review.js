@@ -322,6 +322,14 @@ function storedBankCheck(data, store, build, kinds) {
   return cached.fits;
 }
 
+// Refuses to start while a review is unfinished, unless it is the one the learner chose
+// to stop. The error names it, so that the page can ask about exactly that review.
+function refuseUnfinished(sessions, replacing) {
+  const other = sessions.find(s => s?.status === "active" && (s.id ?? "unknown") !== replacing);
+  if (other) throw Object.assign(Error("請先繼續未完成的複習。"), {code: "review-active", session: {
+    id: other.id ?? "unknown", mode: other.mode, index: other.index, total: other.questions?.length}});
+}
+
 // App constructs short-lived engines. Share only the replay index, keyed by
 // the locked data owner, restore revision and atomic IndexedDB sequence.
 const indexes = new WeakMap();
@@ -375,10 +383,12 @@ export function reviewEngine(data, revision, policy = schedule) {
         ? dailyQuestions(recommendReview(report, options.fallback).picks)
         : selectReview(report, options);
       if (options.mode === "study") return {status: picks.length ? "study" : "empty", words: picks.map(p => p.word)};
-      if ((await store.load())?.status === "active" || (await store.senseSession?.())?.status === "active") throw Error("請先繼續未完成的複習。");
+      const sense = await store.senseSession?.();
+      refuseUnfinished([await store.load(), sense], options.replacing);
       if (!picks.length) return {status:"empty", skipped:[], reason:"no-eligible-mistakes"};
       const session = buildSession(bank, picks, options);
-      if (session.status === "active") await store.save(session);
+      // One write starts this review and ends the replaced one. Nothing to ask leaves it alone.
+      if (session.status === "active") await store.save(session, sense?.status === "active");
       return session;
     }),
     // Without a new answer in the returned session, the question was left out
@@ -544,15 +554,16 @@ export function senseReviewEngine(data, revision, policy = schedule) {
 
     start: (bank, options = {}) => data.withSense(null, async tx => {
       checkRevision(tx);
-      if (options.mode !== "study" && ((await get(tx,"session"))?.status === "active" ||
-          (await tx.load())?.status === "active")) {
-        throw Error("請先繼續未完成的複習。");
-      }
+      const legacy = options.mode === "study" ? null : await tx.load();
+      if (options.mode !== "study") refuseUnfinished([legacy, await get(tx,"session")], options.replacing);
       const {evidence, states} = await loadEvidence(tx);
       if (!evidence.catalog) return {status: "empty", skipped: []};
       const now = options.now ?? Date.now();
       const ctx = makeContext(bank, evidence, states, now, options);
-      const {probe, build} = createSenseFactory(ctx);
+      const {probe, build: make} = createSenseFactory(ctx);
+      // The replaced review may have held back the migration, so the catalog can be older.
+      const fits = await bankCheck(tx, await get(tx,"head"), options.kinds);
+      const build = (...args) => { const q = make(...args); return q && fits && !fits(q) ? null : q; };
       const report = analyzeSenses(evidence, ctx, probe, summarizeWord);
       const mode = options.mode ?? "smart";
       const picks = selectSenses(report, options);
@@ -589,7 +600,7 @@ export function senseReviewEngine(data, revision, policy = schedule) {
         const id = event.evidence?.senseId;
         if (wanted.has(id) && event.isCorrect===false) session.wrongIds[id]=event.id;
       }
-      await tx.put([metaRow(tx.guard.revision, "session", "current", session)]);
+      await tx.put([metaRow(tx.guard.revision, "session", "current", session)], legacy?.status === "active");
       return session;
     }),
 

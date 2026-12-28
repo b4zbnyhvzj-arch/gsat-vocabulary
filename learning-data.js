@@ -6,7 +6,7 @@ import {readSenseRecord, hasSenseRecord, readDecisions, decisionCount, readAttem
   writeSenseMeta, commitAnswer, finishAnswer, marker, eventSequence, eventsFor, loadReview, saveReview, loadQuiz, saveQuiz, savedQuiz} from "./attempts.js";
 import {STORAGE_KEY, createStudyStorage} from "./storage.js";
 
-export const APP_VERSION = "0.19.21";
+export const APP_VERSION = "0.19.22";
 export const RESTORE_JOURNAL = "gsat-vocabulary:restore-undo:v1";
 export const RESTORE_REVISION = "gsat-vocabulary:restore-revision:v1";
 const keys = [BANK_STORAGE_KEY, STORAGE_KEY, RESTORE_REVISION];
@@ -226,7 +226,7 @@ export function createLearningData(storage, locks) {
       history: () => eventsFor(revision),
       load: () => loadReview(revision),
       senseSession: async () => (await readSenseRecord(revision,"session"))?.value,
-      save: session => saveReview(revision, session),
+      save: (session, endOther) => saveReview(revision, session, endOther),
       loadQuiz: () => loadQuiz(revision),
       savedQuiz: () => savedQuiz(revision),
       attempt: id => readAttempt(revision, id),
@@ -295,9 +295,9 @@ export function createLearningData(storage, locks) {
           current();
           return extendBindings(guard,generation,extra);
         },
-        put:rows=>{
+        put:(rows,endOther)=>{
           current();
-          return writeSenseMeta({...guard,previousBankToken:head?.bankToken},rows);
+          return writeSenseMeta({...guard,previousBankToken:head?.bankToken},rows,endOther);
         },
         read:async ()=>{
           const {readProjection} = await import("./sense-migration.js");

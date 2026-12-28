@@ -69,6 +69,23 @@
         </div>
       </dialog>
 
+      <dialog id="review-replace-sheet" class="bottom-sheet" aria-labelledby="review-replace-title" aria-describedby="review-replace-meta review-replace-note">
+        <div class="bottom-sheet-panel">
+          <div class="bottom-sheet-body review-actions-body">
+            <div class="group-list">
+              <div class="review-actions-text">
+                <h2 id="review-replace-title" tabindex="-1">上次的複習還沒做完</h2>
+                <p id="review-replace-meta" class="footnote"></p>
+                <p id="review-replace-note" class="footnote">停止後，已作答的紀錄會保留，還沒作答的題目不再繼續。</p>
+              </div>
+              <button id="review-replace-resume" type="button" class="list-row list-row-button review-action-choice">繼續上次複習</button>
+              <button id="review-replace-stop" type="button" class="list-row list-row-button review-action-danger"></button>
+            </div>
+            <button id="review-replace-cancel" type="button" class="btn btn-lg btn-block">取消</button>
+          </div>
+        </div>
+      </dialog>
+
       <!-- 首頁：直接呈現單元列表 -->
       <section id="home" aria-label="單元列表" hidden>
         <div class="home-toolbar">
@@ -1117,7 +1134,7 @@
             </div>
             <div class="list-row list-row-static">
               <span class="row-label">版本</span>
-              <span class="row-value app-version">v0.19.21</span>
+              <span class="row-value app-version">v0.19.22</span>
             </div>
             <div class="list-row list-row-static">
               <span class="row-label">離線狀態</span>

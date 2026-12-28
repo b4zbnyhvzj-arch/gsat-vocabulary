@@ -2644,6 +2644,14 @@ html.is-sheet-open { overflow: hidden; }
   font-size: 1.0625rem;
   font-weight: 600;
 }
+.review-action-choice {
+  justify-content: center;
+  border-top: 1px solid var(--separator);
+  color: var(--accent);
+  font-size: 1.0625rem;
+}
+/* The full-width line above is enough. */
+.group-list > .review-action-choice + .review-action-danger::before { display: none; }
 
 @media (min-width: 48rem) and (min-height: 40rem) {
   .bottom-sheet {

@@ -50,7 +50,13 @@ const meta = (revision, key) => ["review-v1", revision ?? "", key];
 const sessionKey = revision => meta(revision, "session");
 export const eventSequence = async revision => (await get(meta(revision, "sequence")))?.value ?? 0;
 export const loadReview = async revision => (await get(sessionKey(revision)))?.value ?? null;
-export const saveReview = (revision, value) => transaction(s => s.put({id: sessionKey(revision), value}));
+// Only one review is unfinished at a time, in either format. `endOther` ends the one in
+// the other format in the same transaction, so a failure keeps the old review.
+const senseSessionKey = revision => ["sense-v1", revision ?? "", "session", "current"];
+export const saveReview = (revision, value, endOther = false) => transaction(s => {
+  if (endOther) s.put({id: senseSessionKey(revision), value: null});
+  s.put({id: sessionKey(revision), value});
+});
 
 // An unfinished ordinary quiz. Only its questions are stored: each answer already
 // has a row whose ID is the question ID, so position and score come from the
@@ -203,8 +209,9 @@ export function extendBindings(expected,generation,extra) {
   }));
 }
 
-export function writeSenseMeta(expected,rows) {
+export function writeSenseMeta(expected,rows,endOther = false) {
   return transaction(store => guarded(store,expected,()=>{
+    if (endOther) store.put({id:sessionKey(expected.revision),value:null});
     for (const {id,value} of rows) {
       const [,revision,kind,key] = id;
       if (!Array.isArray(id) || id.length!==4 || id[0]!=="sense-v1" ||

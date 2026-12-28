@@ -2822,7 +2822,7 @@ let listCategory = ""; // chosen on the statistics card, only for the word list
 // Sheets are modal dialogs: the page behind is inert, Escape closes them, and the
 // browser gives the focus back to the button that opened them.
 function syncSheetLock() {
-  document.documentElement.classList.toggle("is-sheet-open", Boolean(reviewScreen.querySelector("dialog[open]")));
+  document.documentElement.classList.toggle("is-sheet-open", Boolean(document.querySelector("dialog.bottom-sheet[open]")));
 }
 let sheetOpening = 0; // a tap belongs to one opening of a sheet
 let endingSession = null; // the review that the open confirmation is about
@@ -3494,16 +3494,80 @@ function openReviewSession(saved, titleOverride = null, { fromHome = false } = {
   showQuestion();
 }
 
+const replaceSheet = document.querySelector("#review-replace-sheet");
+// Resolves to "resume", "stop", or null when the learner changes nothing.
+function askReplaceReview(session, label, {canResume, changed}) {
+  const part = name => document.querySelector("#review-replace-" + name);
+  part("title").textContent = changed ? "未完成的複習剛才有變動" : "上次的複習還沒做完";
+  part("meta").textContent = (REVIEW_MODES[session.mode]?.label ?? "錯題智慧複習") +
+    (Number.isInteger(session.index) && session.total ? ` · 已作答 ${session.index} 題，還有 ${session.total - session.index} 題` : "") +
+    (canResume ? "" : "。題庫或版本已更新，無法接續。");
+  part("resume").hidden = !canResume;
+  part("stop").textContent = `停止上次，改做${label}`;
+  return new Promise(resolve => {
+    let choice = null;
+    const pick = value => () => { choice = value; replaceSheet.close(); };
+    part("resume").onclick = pick("resume");
+    part("stop").onclick = pick("stop");
+    part("cancel").onclick = pick(null);
+    replaceSheet.onclick = event => { if (event.target === replaceSheet) replaceSheet.close(); };
+    replaceSheet.onclose = () => { syncSheetLock(); resolve(choice); };
+    replaceSheet.showModal();
+    syncSheetLock();
+    part("title").focus({preventScroll: true});
+  });
+}
+
+// Every way to start a review comes through here. `begin` starts it, and gets the ID of
+// the unfinished review that the learner chose to stop. The engine compares that ID inside
+// its lock, and ends the old review in the same write that saves the new one.
+// Returns null when nothing is to be opened.
+async function startReviewOrAsk(begin, label, left) {
+  const opener = document.activeElement;
+  let replacing = null;
+  for (;;) {
+    let unfinished;
+    try {
+      const saved = await begin(replacing);
+      if (replacing && saved?.status === "active") invalidateReviewReminder();
+      else if (replacing) throw Error(`目前沒有可以做${label}的題目，上次的複習沒有變動。`);
+      return {saved};
+    } catch (error) {
+      if (error.code !== "review-active") throw error;
+      unfinished = error.session;
+    }
+    if (left()) return null;
+    const isShown = session => session?.status === "active" && session.id === unfinished.id;
+    const current = await resolveActiveSession().catch(() => null);
+    if (left()) return null;
+    const choice = await askReplaceReview(unfinished, label, {canResume: isShown(current), changed: Boolean(replacing)});
+    if (left()) return null;
+    if (!choice) {
+      // The button is usable again once its handler has finished.
+      setTimeout(() => { if (!round && opener?.isConnected) opener.focus({preventScroll: true}); });
+      return null;
+    }
+    if (choice === "resume") {
+      const saved = await resolveActiveSession();
+      if (!isShown(saved)) throw Error("未完成的複習剛才有變動，請再操作一次。");
+      return {saved, resumed: true};
+    }
+    replacing = unfinished.id;
+  }
+}
+
 async function startSenseSingleReview(senseId, label) {
   if (round || openingReview) return;
   openingReview = true;
   const visit = reviewVisit;
   try {
     await ensureSenseMigration(activeBank);
-    const saved = await senseEngine().start(activeBank, { mode: "smart", senseIds: [senseId], source: { studyRows } });
-    if (leftReview(visit)) return;
+    const started = await startReviewOrAsk(replacing => senseEngine().start(activeBank,
+      { mode: "smart", senseIds: [senseId], source: { studyRows }, kinds: sheetKinds, replacing }), "單義複習", () => leftReview(visit));
+    if (!started || leftReview(visit)) return;
+    const {saved, resumed} = started;
     if (saved?.status !== "active") throw Error("此詞義目前沒有可練習題目。");
-    openReviewSession(saved, `單義複習 · ${label}`);
+    openReviewSession(saved, resumed ? null : `單義複習 · ${label}`);
   } catch (error) {
     reviewFailure(error);
   } finally {
@@ -3531,11 +3595,11 @@ async function startReviewQuiz(resume = false) {
       const options = reviewOptions();
       if (reviewReport?.senseReport?.readError) throw reviewReport.senseReport.readError;
       const useSense = Boolean(reviewReport?.senseReport?.enabled);
-      if (useSense) {
-        saved = await senseEngine().start(activeBank, { ...senseReviewOptions(options), source: { studyRows } });
-      } else {
-        saved = await engine().start(activeBank, options);
-      }
+      const started = await startReviewOrAsk(replacing => useSense
+        ? senseEngine().start(activeBank, { ...senseReviewOptions(options), source: { studyRows }, kinds: sheetKinds, replacing })
+        : engine().start(activeBank, { ...options, replacing }), "新的複習", () => leftReview(visit));
+      if (!started) return;
+      ({saved} = started);
     }
     if (leftReview(visit)) return;
     if (saved?.status === "study") return await studyMistakes(saved.words, "錯題學習", saved.senseIds);
@@ -3647,20 +3711,12 @@ async function startHomeReview() {
     }
     const senseState = await querySenseState(activeBank);
     if (senseState?.readError) throw senseState.readError;
-    let saved;
-    if (senseState?.enabled) {
-      saved = await senseEngine().start(activeBank, {
-        mode: "daily",
-        fallback: reverseMode ? "en-zh" : "zh-en",
-        source: { studyRows },
-      });
-    } else {
-      saved = await engine().start(activeBank, {
-        mode: "daily",
-        fallback: reverseMode ? "en-zh" : "zh-en",
-      });
-    }
-    if (home.hidden || round) return;
+    const options = { mode: "daily", fallback: reverseMode ? "en-zh" : "zh-en" };
+    const started = await startReviewOrAsk(replacing => senseState?.enabled
+      ? senseEngine().start(activeBank, { ...options, source: { studyRows }, kinds: sheetKinds, replacing })
+      : engine().start(activeBank, { ...options, replacing }), "今日建議複習", () => home.hidden || Boolean(round));
+    if (!started || home.hidden || round) return;
+    const {saved} = started;
     if (saved?.status !== "active") {
       invalidateReviewReminder();
       await refreshReviewReminder({ force: true });
@@ -3690,7 +3746,7 @@ async function drillResultMistakes() {
   try {
     const senseState = await querySenseState(activeBank);
     if (senseState?.readError) throw senseState.readError;
-    let saved;
+    let begin;
     if (senseState?.enabled) {
       const snap = await senseEngine().snapshot();
       const boundSenseIds = new Set(lastResultMistakeSenseIds);
@@ -3708,35 +3764,41 @@ async function drillResultMistakes() {
       }
       if (boundSenseIds.size > 0) {
         const senseIds = [...boundSenseIds];
-        saved = await senseEngine().start(activeBank, {
+        begin = replacing => senseEngine().start(activeBank, {
           mode: "drill",
           senseIds,
           limit: Math.min(200, senseIds.length),
           fallback: reverseMode ? "en-zh" : "zh-en",
           source: { studyRows },
+          kinds: sheetKinds,
+          replacing,
         });
       } else if (unboundWordIds.size > 0) {
         const wordIds = [...unboundWordIds];
-        saved = await engine().start(activeBank, {
+        begin = replacing => engine().start(activeBank, {
           mode: "drill",
           wordIds,
           limit: Math.min(200, wordIds.length),
           fallback: reverseMode ? "en-zh" : "zh-en",
+          replacing,
         });
       } else {
-        saved = { status: "empty", skipped: [] };
+        begin = async () => ({ status: "empty", skipped: [] });
       }
     } else {
-      saved = await engine().start(activeBank, {
+      begin = replacing => engine().start(activeBank, {
         mode: "drill",
         wordIds: lastResultMistakeWordIds,
         limit: Math.min(200, lastResultMistakeWordIds.length),
         fallback: reverseMode ? "en-zh" : "zh-en",
+        replacing,
       });
     }
-    if (resultScreen.hidden || round) return;
+    const started = await startReviewOrAsk(begin, "本次錯題加強", () => resultScreen.hidden || Boolean(round));
+    if (!started || resultScreen.hidden || round) return;
+    const {saved, resumed} = started;
     if (saved?.status !== "active") throw Error(saved?.skipped?.[0]?.reason ?? "目前無法針對本次錯題建立練習。");
-    openReviewSession(saved, "本次錯題加強");
+    openReviewSession(saved, resumed ? null : "本次錯題加強");
   } catch (error) {
     errorEl.textContent = error.message;
     errorEl.hidden = false;
@@ -3756,15 +3818,17 @@ document.querySelector("#review-legacy-start")?.addEventListener("click", async 
   openingReview = true;
   const visit = reviewVisit;
   try {
-    const saved = await engine().start(activeBank, {
+    const started = await startReviewOrAsk(replacing => engine().start(activeBank, {
       mode: "smart",
       wordIds: legacyWordIds,
       limit: Math.min(200, legacyWordIds.length),
       fallback: reverseMode ? "en-zh" : "zh-en",
-    });
-    if (leftReview(visit)) return;
+      replacing,
+    }), "舊版未歸義錯題練習", () => leftReview(visit));
+    if (!started || leftReview(visit)) return;
+    const {saved, resumed} = started;
     if (saved?.status !== "active") throw Error(saved?.skipped?.[0]?.reason ?? "目前沒有可練習的舊版未歸義錯題。");
-    openReviewSession(saved, "舊版未歸義錯題");
+    openReviewSession(saved, resumed ? null : "舊版未歸義錯題");
   } catch (error) {
     reviewFailure(error);
   } finally {

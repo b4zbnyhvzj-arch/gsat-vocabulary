@@ -54,7 +54,7 @@ function createMockSenseData({bank, source} = addressFixture()) {
   const data = {
     withRecords:(_,action)=>action({
       history:async()=>rows.map(r=>r.event),mistakes:()=>[],
-      load:async()=>legacy,save:async s=>{legacy=s;},
+      load:async()=>legacy,save:async (s,endOther)=>{legacy=s;if(endOther)meta.find(r=>r.id[2]==="session").value=null;},
       senseSession:async()=>meta.find(r=>r.id[2]==="session")?.value
     }),
     async withSense(expected, action) {
@@ -70,7 +70,8 @@ function createMockSenseData({bank, source} = addressFixture()) {
         metadata: async () => structuredClone(meta),
         capture: async () => buildBackup(),
         read: async () => readProjection(buildBackup()),
-        put: async entries => {
+        put: async (entries, endOther) => {
+          if (endOther) legacy = null;
           for (const r of entries) {
             const idx = meta.findIndex(m => JSON.stringify(m.id) === JSON.stringify(r.id));
             if (idx >= 0) meta.splice(idx, 1);
@@ -748,4 +749,59 @@ test("a saved sense quiz goes on without the questions that changed", async () =
   assert.deepEqual(next.plan, {...plan, questions: [plan.questions[0], plan.questions[2]]});
   assert.ok(quizInProgress({plan: next.plan, answers: [event]}));
   assert.equal(rows.at(-1).id, event.id);
+});
+
+test("a new review replaces only the unfinished one that was named", async () => {
+  const {rows, engine, session, bank, stored, right} = await reviewInProgress();
+  const count = rows.length, senseIds = [session.questions[0].senseId];
+  const start = replacing => engine.start(bank, {mode: "drill", senseIds, replacing});
+  const named = {code: "review-active", session: {id: session.id, mode: "smart", index: 1, total: session.questions.length}};
+  await assert.rejects(start(), named);
+  await assert.rejects(start("another"), named);
+  assert.deepEqual(stored(), session);
+  const next = await start(session.id);
+  assert.equal(stored().id, next.id);
+  assert.deepEqual([next.mode, next.index, rows.length], ["drill", 0, count], "earlier answers are kept");
+  // A page still showing the old one can neither answer it nor end the new one.
+  await assert.rejects(engine.submit(session.questions[1].id, right(session.questions[1])));
+  await assert.rejects(engine.abandon(session.id));
+  await assert.rejects(start(session.id), {session: {id: next.id, mode: "drill", index: 0, total: 1}});
+  assert.equal(stored().id, next.id);
+  // Ended elsewhere while the question was open: there is nothing left to end.
+  await engine.abandon(next.id);
+  assert.equal((await start(next.id)).status, "active");
+});
+
+test("the unfinished review stays when the new one cannot be made or saved", async () => {
+  const {data, engine, session, bank, stored} = await reviewInProgress();
+  assert.equal((await engine.start(bank, {mode: "drill", senseIds: ["s_" + "0".repeat(32)], replacing: session.id})).status, "empty");
+  assert.deepEqual(stored(), session);
+  const failing = senseReviewEngine({withSense: (e, action) => data.withSense(e, tx => action({...tx, put: async () => { throw Error("quota"); }}))}, null);
+  await assert.rejects(failing.start(bank, {mode: "drill", senseIds: [session.questions[0].senseId], replacing: session.id}), /quota/);
+  assert.deepEqual(stored(), session);
+  assert.deepEqual((await engine.resume()).questions, session.questions);
+});
+
+test("reviews of either format replace each other in one write", async () => {
+  const {data, engine, session, bank, stored} = await reviewInProgress();
+  const old = reviewEngine({withRecords: (r, action) => data.withRecords(r, store => action({...store,
+    mistakes: () => bank.words.map(w => ({wordId: w.id, missCount: 1, lastMissedAt: "2026-01-01T00:00:00.000Z"}))}))}, null);
+  const legacy = replacing => old.start(bank, {mode: "drill", wordIds: [bank.words[0].id], fallback: "en-zh", replacing});
+  await assert.rejects(legacy(), {code: "review-active", session: {id: session.id, mode: "smart", index: 1, total: session.questions.length}});
+  const v1 = await legacy(session.id);
+  assert.deepEqual([v1.version, v1.status, stored()], [1, "active", null]);
+  assert.equal((await engine.activeSession()).id, v1.id);
+  const start = replacing => engine.start(bank, {mode: "drill", senseIds: [session.questions[0].senseId], replacing});
+  await assert.rejects(start(session.id), {session: {id: v1.id, mode: "drill", index: 0, total: v1.questions.length}});
+  const v2 = await start(v1.id);
+  assert.deepEqual([(await engine.activeSession()).id, await old.resume()], [v2.id, null]);
+});
+
+test("a review that replaces one from an older bank only asks what the bank still says", async () => {
+  const {engine, session, setBank, edit} = await reviewInProgress();
+  const [changedOne, kept] = [session.questions[1], session.questions.find(q => q.wordId !== session.questions[1].wordId)];
+  const bank = edit(changedOne.wordId, () => ({chineseMeanings: ["完全不同"], senses: undefined}));
+  setBank(bank);
+  const next = await engine.start(bank, {mode: "drill", senseIds: [changedOne.senseId, kept.senseId], replacing: session.id});
+  assert.deepEqual(next.questions.map(q => q.senseId), [kept.senseId]);
 });

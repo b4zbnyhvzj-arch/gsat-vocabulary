@@ -300,7 +300,7 @@ async function exercise() {
   let stale=false;
   try { await engine.resume(); } catch { stale=true; }
   check(stale,"stale tab permitted");
-  await wait(async()=> (await caches.keys()).some(k=>k.includes("v0.19.21")),"sw install");
+  await wait(async()=> (await caches.keys()).some(k=>k.includes("v0.19.22")),"sw install");
   for(const path of ["review","review-session","mastery","confusion","learning-record","review-scheduler","sense-model","sense-migration","sense-mastery-config","sense-mastery","adaptive-config","adaptive-quiz","sense-review"])
     await wait(async()=>!!await caches.match("/"+path+".js"),"offline "+path);
   await navigator.serviceWorker.ready;
@@ -633,7 +633,14 @@ async function exercise() {
   localStorage["gsat-vocabulary:bank:v1"] = JSON.stringify(bankForFallback);
   await load();
   click(".unit-row");
+  // The page must have read its senses before the reads below are made to fail.
   await wait(() => !$("#unit-detail").hidden, "open unit detail for study fallback masking");
+  let quiet = 0;
+  await wait(async () => {
+    const {held, pending} = await navigator.locks.query();
+    quiet = held.length || pending.length ? 0 : quiet + 1;
+    return quiet >= 10;
+  }, "page finished reading its senses");
   frame.contentWindow.IDBObjectStore.prototype.get = function(key) {
     if (Array.isArray(key) && key[0] === "sense-v1") throw new Error("force fallback study");
     return origGet.apply(this, arguments);
@@ -1836,13 +1843,62 @@ async function exercise() {
         check(left.every(q=>q.id!==one.id) && $("#question-count").textContent==="1 / "+left.length && left[0].id===two.id,"round goes on "+dir);
         await miss0(); check(await size()===total+1 && $("#answer-error").hidden,"rest recorded "+dir);
         if(left.length>1){
-          click("#leave-quiz"); await wait(()=>!$(detailBox).hidden,"shorter round offered "+dir);
+          click("#leave-quiz"); await wait(async()=>!$(detailBox).hidden && $(detailBox).dataset.quizId===(await saved()).plan.id,"shorter round offered "+dir);
           click(detailBox+" .review-resume-banner");
           await wait(()=>!$("#quiz-screen").hidden && $("#question-count").textContent==="2 / "+left.length,"shorter round continues "+dir);
-          click("#end-review-quiz"); await wait(()=>!$("#unit-detail").hidden,"shorter round ended "+dir);
+          click("#end-review-quiz"); await wait(async()=>!$("#unit-detail").hidden && !await saved(),"shorter round ended "+dir);
         }
         localStorage[bankKey]=original;
       }
+      // Practising this quiz's mistakes while an older review is unfinished asks what to do.
+      await load(); await wait(async()=>(await reviews.snapshot()).catalog.bankToken===original,"catalog follows the bank again");
+      const sheet=()=>$("#review-replace-sheet"), drill="#result-drill-mistakes", active=()=>reviews.activeSession();
+      const older0=await begin();
+      await load(); await openUnit(); await start("adaptive",2);
+      for(const _ of [1,2]){ click("#unsure-answer"); await wait(()=>!$("#next-question").hidden,"missed"); click("#next-question"); }
+      await wait(()=>!$("#result-screen").hidden,"result with mistakes");
+      const asks=async label=>{ click(drill); await wait(()=>sheet().open,"asks "+label); };
+      const settled=label=>wait(()=>!sheet().open && !$(drill).disabled,label);
+      const first0=await active(); total=await size();
+      const oldSize=[frame.style.width,frame.style.height]; [frame.style.width,frame.style.height]=["320px","568px"];
+      await asks("first");
+      check($("#result-guide-error").hidden && sheet().textContent.includes("已作答的紀錄會保留") &&
+        $("#review-replace-meta").textContent.includes("還有 "+first0.questions.length+" 題") && $("#review-replace-stop").textContent==="停止上次，改做本次錯題加強","choice explained");
+      for(const q of ["resume","stop","cancel"]){ await wait(()=>{const r=$("#review-replace-"+q).getBoundingClientRect(); return r.height>=44 && r.left>=0 && r.right<=320 && r.top>=0 && r.bottom<=frame.contentWindow.innerHeight;},"choice fits "+q); }
+      [frame.style.width,frame.style.height]=oldSize;
+      click("#review-replace-cancel"); await settled("cancelled");
+      check(!$("#result-screen").hidden && $("#result-guide-error").hidden && (await active()).id===older0,"cancel changes nothing");
+      await asks("before resume"); click("#review-replace-resume");
+      await wait(()=>!$("#quiz-screen").hidden,"old review continues");
+      check((await active()).id===older0 && $("#quiz-title").textContent.includes("錯題智慧複習"),"the old review is the one opened");
+      // Again from a result, now with the write failing, then with another tab in between.
+      const toResult=async()=>{
+        await load(); await openUnit(); await start("adaptive",2);
+        for(const _ of [1,2]){ click("#unsure-answer"); await wait(()=>!$("#next-question").hidden,"missed"); click("#next-question"); }
+        await wait(()=>!$("#result-screen").hidden,"result again");
+      };
+      await toResult(); total=await size();
+      const stores=frame.contentWindow.IDBObjectStore.prototype, put=stores.put;
+      stores.put=function(row,...rest){ if(row.id?.[2]==="session" && row.value) throw Error("injected"); return put.call(this,row,...rest); };
+      await asks("before a failure"); click("#review-replace-stop"); await wait(()=>!$("#result-guide-error").hidden,"failure shown");
+      stores.put=put; await settled("failed");
+      check((await active()).id===older0 && !$("#result-screen").hidden,"a failed start keeps the old review");
+      await asks("before a swap"); await reviews.abandon(older0); const swapped=await begin();
+      click("#review-replace-stop"); await wait(()=>sheet().open && $("#review-replace-title").textContent.includes("變動"),"asks about the other review");
+      check((await active()).id===swapped,"only the named review can end");
+      click("#review-replace-stop"); await wait(()=>!$("#quiz-screen").hidden,"practice starts");
+      const now0=await active();
+      check(now0.id!==swapped && now0.mode==="drill" && $("#quiz-title").textContent.includes("本次錯題加強") && await size()===total,"practice replaced it and kept every answer");
+      click("#unsure-answer"); await wait(()=>!$("#next-question").hidden,"practice answered");
+      check(await size()===total+1 && $("#answer-error").hidden,"practice is recorded");
+      // The older format, in the real store: one write ends one and starts the other.
+      const plain=reviewEngine(data,(await data.open()).revision);
+      const v1=await plain.start(bank,{mode:"smart",replacing:now0.id});
+      check(v1.version===1 && (await active()).id===v1.id && (await reviews.resume())===null,"older format took over");
+      await toResult(); await asks("older format"); click("#review-replace-stop");
+      await wait(()=>!$("#quiz-screen").hidden,"practice after the older format");
+      check((await active()).version===2 && (await plain.resume())===null,"older format ended");
+      click("#end-review-quiz"); await wait(()=>$("#quiz-screen").hidden,"practice ended");
     }
   }
   return timings.join(",");
