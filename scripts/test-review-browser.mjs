@@ -301,7 +301,7 @@ async function exercise() {
   let stale=false;
   try { await engine.resume(); } catch { stale=true; }
   check(stale,"stale tab permitted");
-  await wait(async()=> (await caches.keys()).some(k=>k.includes("v0.19.26")),"sw install");
+  await wait(async()=> (await caches.keys()).some(k=>k.includes("v0.19.27")),"sw install");
   for(const path of ["review","review-session","mastery","confusion","learning-record","review-scheduler","sense-model","sense-migration","sense-mastery-config","sense-mastery","adaptive-config","adaptive-quiz","sense-review"])
     await wait(async()=>!!await caches.match("/"+path+".js"),"offline "+path);
   await navigator.serviceWorker.ready;
@@ -3082,6 +3082,7 @@ async function exerciseTouchLayout({send, js, go}) {
     navigator.locks.request=async(...a)=>{ const mistakes=document.querySelector("#unit-groups .unit-mistake-tag:not([hidden])");
       if(slow && mistakes) await new Promise(r=>setTimeout(r,slow)); return request(...a); };
     const seen=window.__starts=[]; const look=()=>{ const list=document.querySelector("#unit-groups .group-section"), card=document.querySelector("#home-review-card");
+      if(list && !document.querySelector("#home").hidden) window.__listed??=performance.now();
       if(list?.getClientRects().length && getComputedStyle(list).visibility==="visible")
         seen.push({at:performance.now(),top:Math.round(list.getBoundingClientRect().top),card:!card.hidden,text:document.querySelector("#home-review-title").textContent});
       if(seen.length<400) requestAnimationFrame(look); }; requestAnimationFrame(look); })()`});
@@ -3102,12 +3103,17 @@ async function exerciseTouchLayout({send, js, go}) {
   const starts=async label=>{ await pause(1500); const all=await js("return window.__starts"); check(all.length>10,label+" was drawn");
     const tops=[...new Set(all.map(f=>f.top))]; check(tops.length===1,label+" moves the list: "+tops); return all; };
 
+  // Nothing slow to read: the page does not sit out its time limit.
+  const prompt=async label=>{ const waits=[]; for(let i=0;i<7;i++){ await open(); await wait("window.__starts.length",label); waits.push(Math.round(await js("return window.__starts[0].at-window.__listed"))); }
+    check(waits.toSorted((a,b)=>a-b)[3]<150,label+" keeps the list back, ms: "+waits); };
+
   // Without mistakes: no card and no empty place. The first opening also migrates the bank.
   await seed(); await open(); await pause(500); await open();
-  const none=await starts("start without mistakes"); check(none.every(f=>!f.card),"no card without mistakes"); const bare=none[0].top;
+  const none=await starts("start without mistakes"); check(none.every(f=>!f.card),"no card without mistakes"); const bare=none[0].top; await prompt("start without mistakes");
   await go("manifest.webmanifest"); await miss(); await open(); await pause(800);
   await open(); const quick=await starts("start with mistakes");
   check(quick.every(f=>f.card) && quick[0].top>bare+80,"the card is there from the first frame: "+JSON.stringify(quick[0]));
+  await prompt("start with mistakes");
   await js("sessionStorage.slow=500"); await open(); await wait("document.querySelector('#home-review-title').textContent.startsWith('建議練習')","slow card");
   const slow=await starts("slow start"); check(slow[0].text.startsWith("正在整理") && slow.at(-1).text.startsWith("建議練習"),"the list does not wait for a slow card: "+slow[0].text);
   await js("delete sessionStorage.slow"); await open(); await pause(600);

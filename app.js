@@ -488,6 +488,15 @@ function showArrivedHome() {
   home.classList.remove("is-arriving");
 }
 
+// Another reading may replace the first one, so follow the newest until none is left.
+async function showHomeWhenRead() {
+  for (let seen; seen !== reminderInFlight || quizResumeReading;) {
+    seen = reminderInFlight;
+    await Promise.allSettled([seen, quizResumeReading]);
+  }
+  if (reminderState.ready || !homeReviewCard.hidden) showArrivedHome();
+}
+
 function renderHomeReviewCard() {
   if (!homeReviewCard) return;
   if (!reminderState.ready || !activeBank?.units?.length) {
@@ -1436,7 +1445,12 @@ async function unfinishedQuiz() {
   }
 }
 
-async function renderQuizResume() {
+let quizResumeReading = null; // the newest one, while it runs
+function renderQuizResume() {
+  const reading = readQuizResume().finally(() => { if (quizResumeReading === reading) quizResumeReading = null; });
+  return quizResumeReading = reading;
+}
+async function readQuizResume() {
   if (!activeBank) return;
   const seq = ++quizResumeSeq;
   const saved = await unfinishedQuiz();
@@ -4619,18 +4633,15 @@ async function start() {
     home.classList.add("is-arriving");
     home.hidden = false;
     currentScreen = home;
-    const resumeShown = renderQuizResume();
+    void renderQuizResume();
     setTimeout(showArrivedHome, HOME_WAIT);
     reviewTab.disabled = false;
     settingsTab.disabled = false;
     try {
       await readMistakes();
       renderHome(activeBank.units, activeBank.words);
-      const reminder = refreshReviewReminder({ force: true });
-      // Replaced by a newer reading: that one, or the time limit, shows the page.
-      void Promise.allSettled([resumeShown, reminder]).then(() => {
-        if (reminderState.ready || !homeReviewCard.hidden) showArrivedHome();
-      });
+      void refreshReviewReminder({ force: true });
+      void showHomeWhenRead();
     } catch (error) {
       showArrivedHome();
       showRecovery(error.message);
