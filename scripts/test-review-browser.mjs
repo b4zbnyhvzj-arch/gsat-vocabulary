@@ -2802,6 +2802,17 @@ async function exerciseResultDrill() {
   const drill="#result-drill-mistakes", sheet="#review-replace-sheet", error="#result-guide-error";
   const settled=()=>$(sheet).open || !$("#quiz-screen").hidden || !$(error).hidden;
 
+  // Words missed for the first time while an older review is unfinished, as the owner met it.
+  await useBank(plain); await missAll(2);
+  await load(); await wait(async()=>(await sense.query(bankOf(plain))).items.length===2,"first mistakes known");
+  const first=await sense.start(bankOf(plain),{mode:"smart",limit:2}); check(first.status==="active","older review of the first mistakes");
+  await load(); await missAll(8);
+  const fresh=[...new Set((await saved()).plan.questions.map(q=>q.wordId))];
+  check(fresh.length===8 && !first.questions.some(q=>fresh.includes(q.wordId)),"eight words never missed before");
+  click(drill); await wait(settled,"first misses"); if($(sheet).open){ click("#review-replace-stop"); await wait(()=>!$(sheet).open && settled(),"first misses replaced"); }
+  check($(error).hidden,"words missed for the first time cannot be practised: "+$(error).textContent);
+  check(new Set((await active()).questions.map(q=>q.wordId)).size===8 && (await active()).version===2,"all eight are practised by sense");
+  end("#end-review-quiz"); await wait(async()=>$("#quiz-screen").hidden && !await active(),"first practice ended");
   for(const [name,words] of [["plain",plain],["mixed",[...plain,...special]]]) {
     await useBank(words);
     for(const older of [false,true]) {
