@@ -85,7 +85,7 @@ test("Sites blank build preserves the committed environment and packages without
   const run=(cmd,...args)=>execFileSync(cmd,args,{cwd,env:{...process.env,GSAT_SHEET_ID:""},stdio:"pipe"});
   run("git","clone","-q","--no-local",process.cwd(),".");
   run("git","switch","-C","develop");
-  copyFileSync("scripts/dev.mjs",join(cwd,"scripts/dev.mjs"));
+  for(const name of ["dev.mjs","asset-hashes.mjs"]) copyFileSync("scripts/"+name,join(cwd,"scripts",name));
   const build=(...args)=>run(process.execPath,"scripts/dev.mjs",...args);
   assert.throws(()=>build("build"),/gsat-sheet/);
   writeFileSync(join(cwd,".git/gsat-sheet"),"invalid");

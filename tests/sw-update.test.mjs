@@ -111,6 +111,7 @@ function failureHarness() {
     onReady: () => shown.push("ready"),
     onClear: () => shown.push("clear"),
     onFailed: reason => shown.push("failed:" + reason),
+    onSlow: () => shown.push("slow"),
     onApplying: () => shown.push("applying"),
     onError: () => shown.push("error"),
     reload: () => shown.push("reload"),
@@ -166,14 +167,30 @@ test("a closed failure stays closed during automatic tries, but a ready version 
   assert.deepEqual(shown, ["ready"]);
 });
 
-test("a download that never ends is reported, and still becomes ready later", () => {
-  const { shown, timers, start, finish } = failureHarness();
-  const worker = start();
-  assert.equal(timers.size, 1);
+test("a slow download is not a failure: it says so, then becomes ready or really fails", () => {
+  for (const [state, last] of [["installed", "ready"], ["redundant", "failed:download"]]) {
+    const { ctrl, reg, shown, timers, start, finish } = failureHarness();
+    const worker = start();
+    assert.equal(timers.size, 1);
+    [...timers.values()][0]();
+    assert.equal(ctrl.hasFailed(), false);
+    // Checking by hand does not start the clock again or hide that it is slow.
+    ctrl.watchRegistration(reg, { force: true });
+    assert.deepEqual(shown, ["installing", "slow", "slow"]);
+    assert.equal(ctrl.apply(), false);
+    finish(worker, state);
+    assert.equal(shown.at(-1), last);
+    assert.equal(ctrl.hasFailed(), state === "redundant");
+  }
+});
+
+test("a slow download that was closed stays closed", () => {
+  const { ctrl, shown, timers, start } = failureHarness();
+  start();
+  ctrl.dismiss();
+  shown.length = 0;
   [...timers.values()][0]();
-  assert.equal(shown.at(-1), "failed:stalled");
-  finish(worker, "installed");
-  assert.equal(shown.at(-1), "ready");
+  assert.deepEqual(shown, []);
 });
 
 test("a downloaded version that is replaced is not a failure, nor is a first install", () => {
@@ -196,7 +213,7 @@ function loadWorker(src, { fetch, origin = "https://example.org/" }) {
     clients: { claim: async () => {} },
   };
   runInNewContext(src, {
-    self, URL, Set, Map, Promise, Error, Object, Array, Math, Request, fetch,
+    self, URL, Set, Map, Promise, Error, Object, Array, Math, Request, Uint8Array, crypto, fetch,
     setTimeout: fn => { queueMicrotask(fn); },
     caches: { open: async () => ({ put: async (url, response) => stored.set(url, response) }) },
   });
@@ -224,7 +241,7 @@ test("DEV never stores files of another commit, and installs once every file is 
     if (r.url.endsWith("/app.js")) refused.push(response);
     return response;
   } });
-  await assert.rejects(behind.install(), /another commit.*app\.js/);
+  await assert.rejects(behind.install(), /another release.*app\.js/);
   assert.ok(![...behind.stored.keys()].some(url => url.endsWith("/app.js")));
 
   // Chrome stops an installing worker that leaves refused responses unread.
@@ -241,10 +258,38 @@ test("DEV never stores files of another commit, and installs once every file is 
   assert.ok(mixed.stored.size >= 40);
   assert.ok([...mixed.stored.values()].every(r => r.headers.get("X-DEV-Commit") === sha));
 
-  // Other sites do not name a commit.
-  const plain = loadWorker(text("sw.js"), { fetch: async r => respond(r) });
-  await plain.install();
-  assert.equal(plain.stored.size, mixed.stored.size);
+  // The DEV host adds a script to index.html. The commit still tells that it belongs.
+  const rewritten = loadWorker(src, { fetch: async r => r.url.endsWith("/index.html")
+    ? new Response(text("index.html") + "<script></script>", { headers: { "X-DEV-Commit": sha } }) : respond(r, sha) });
+  await rewritten.install();
+  assert.equal(rewritten.stored.size, mixed.stored.size);
+});
+
+test("sites without a commit store only the exact files of this release", async () => {
+  const src = readFileSync(new URL("../sw.js", import.meta.url), "utf8");
+  for (const origin of ["https://example.org/", "https://example.org/gsat-vocabulary/"]) {
+    const base = new URL(origin).pathname;
+    const file = r => readFileSync(new URL("../" + new URL(r.url).pathname.slice(base.length), import.meta.url));
+    const exact = loadWorker(src, { origin, fetch: async r => new Response(file(r)) });
+    await exact.install();
+    assert.ok(exact.stored.size >= 40);
+
+    // HTTP 200 with the previous app.js, as while a release spreads.
+    const refused = [];
+    let behind = true;
+    const stale = loadWorker(src, { origin, fetch: async r => {
+      const old = behind && r.url.endsWith("/app.js");
+      const response = new Response(old ? file(r) + "// previous release" : file(r));
+      if (old) refused.push(response);
+      return response;
+    } });
+    await assert.rejects(stale.install(), /another release.*app\.js/);
+    assert.ok(![...stale.stored.keys()].some(url => url.endsWith("/app.js")));
+    assert.equal(refused.length, 3);
+    behind = false;
+    await stale.install();
+    assert.equal(stale.stored.size, exact.stored.size);
+  }
 });
 
 test("detects waiting worker, respects dismiss/force, and reloads once on controllerchange after apply", () => {
@@ -332,6 +377,19 @@ test("apply reports timeout error if controllerchange never arrives and allows r
   assert.equal(ctrl.apply(), true);
   serviceWorker.dispatchEvent(new Event("controllerchange"));
   assert.equal(reloadCalls, 1);
+});
+
+test("a build that fills in environment.js gets a sw.js that expects it", async () => {
+  const { stampHashes } = await import("../scripts/asset-hashes.mjs");
+  const read = path => {
+    const data = readFileSync(new URL("../" + path, import.meta.url));
+    return path === "environment.js" ? data.toString().replace('defaultSheet = ""', 'defaultSheet = "example"') : data;
+  };
+  const fetch = async r => new Response(read(new URL(r.url).pathname.slice(1)));
+  await assert.rejects(loadWorker(read("sw.js").toString(), { fetch }).install(), /another release.*environment\.js/);
+  const built = loadWorker(stampHashes(read("sw.js").toString(), read), { fetch });
+  await built.install();
+  assert.ok(built.stored.size >= 40);
 });
 
 test("sw.js calls self.skipWaiting() only when receiving GSAT_SKIP_WAITING message", async () => {

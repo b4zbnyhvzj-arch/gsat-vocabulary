@@ -4,6 +4,7 @@ import {readFileSync,writeFileSync,mkdirSync} from "node:fs";
 import {execFileSync} from "node:child_process";
 import {dirname} from "node:path";
 import {verifySource} from "../sheets.js";
+import {stampHashes} from "./asset-hashes.mjs";
 process.chdir(fileURLToPath(new URL("../",import.meta.url)));
 const branch=()=>execFileSync("git",["branch","--show-current"],{encoding:"utf8"}).trim();
 const target = process.argv[2];
@@ -34,6 +35,8 @@ for(const name of new Set([...tracked, ...modules])){
 }
 for(const name of ["units","words"]) if(JSON.parse(files.get("/data/"+name+".json")).length!==0) throw Error("Expected empty bank");
 if(!files.has("/environment.js")) throw Error("Missing environment.js");
+// environment.js was changed above, so sw.js must expect the served bytes. The blank build stays as committed.
+if(!blank) files.set("/sw.js",Buffer.from(stampHashes(files.get("/sw.js").toString(),path=>files.get("/"+path))));
 if(target==="build" || target==="build-prod"){
   mkdirSync("dist");
   // Pages normally redirects /index.html to /. The SW rejects redirects during install.

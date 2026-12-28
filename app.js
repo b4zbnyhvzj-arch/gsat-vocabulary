@@ -5170,6 +5170,7 @@ function createSwUpdateController({
   onApplying,
   onError,
   onFailed = () => {},
+  onSlow = () => {},
   reload,
   confirmApply = () => true,
   setTimer = setTimeout,
@@ -5185,14 +5186,15 @@ function createSwUpdateController({
   let reloaded = false;
   let controllerBound = false;
   let fallbackTimer = null;
-  let stallTimer = null;
+  let slowTimer = null;
+  let slowWorker = null; // still downloading after a long time, which is not a failure
   let failed = null; // why the last download failed, while nothing newer is ready
   let quiet = false; // closed by the learner: later automatic tries stay silent until one is ready
 
-  function clearStall() {
-    if (stallTimer !== null) {
-      clearTimer(stallTimer);
-      stallTimer = null;
+  function clearSlow() {
+    if (slowTimer !== null) {
+      clearTimer(slowTimer);
+      slowTimer = null;
     }
   }
 
@@ -5202,11 +5204,13 @@ function createSwUpdateController({
     if (!quiet) onFailed(reason);
   }
 
-  function watchStall(worker) {
-    clearStall();
-    stallTimer = setTimer(() => {
-      stallTimer = null;
-      if (worker.state === "installing") fail("stalled");
+  function watchSlow(worker) {
+    clearSlow();
+    slowTimer = setTimer(() => {
+      slowTimer = null;
+      if (worker.state !== "installing") return;
+      slowWorker = worker;
+      if (!failed && !quiet && dismissedWorker !== worker) onSlow();
     }, 90000);
   }
 
@@ -5234,13 +5238,14 @@ function createSwUpdateController({
 
   function notifyInstalling(worker, { force = false } = {}) {
     if (!worker || !serviceWorker?.controller) return false;
-    if (installingWorker !== worker || force) watchStall(worker);
+    if (installingWorker !== worker) watchSlow(worker);
     installingWorker = worker;
     if (force) { failed = null; quiet = false; }
     // After a failure the notice stays as it is while the app tries again by itself.
     if (!failed && !quiet && (force || dismissedWorker !== worker)) {
       dismissedWorker = null;
-      onInstalling(worker);
+      if (slowWorker === worker) onSlow();
+      else onInstalling(worker);
     }
     return true;
   }
@@ -5249,7 +5254,7 @@ function createSwUpdateController({
     if (!worker || !serviceWorker?.controller) return false;
     if (installingWorker === worker) installingWorker = null;
     waitingWorker = worker;
-    clearStall();
+    clearSlow();
     failed = null;
     quiet = false;
     if (force || dismissedWorker !== worker) {
@@ -5275,7 +5280,7 @@ function createSwUpdateController({
         if (installingWorker === worker) installingWorker = null;
         if (waitingWorker === worker) waitingWorker = null;
         if (waitingWorker || installingWorker) return;
-        clearStall();
+        clearSlow();
         if (!downloaded && serviceWorker?.controller) fail("download");
         else onClear();
       }
@@ -5379,8 +5384,8 @@ const DEFAULT_UPDATE_DESC = "點擊立即更新以套用最新內容並重新載
 const UPDATE_FAILED_DESC = {
   download: "新版本下載失敗，目前仍使用原來的版本，學習紀錄不受影響。請確認網路後按「再試一次」，App 稍後也會自動重試。",
   check: "暫時連不上更新伺服器，目前仍使用原來的版本，學習紀錄不受影響。請確認網路後按「再試一次」。",
-  stalled: "新版本下載太久還沒完成，目前仍使用原來的版本，學習紀錄不受影響。可以繼續等，或完全關閉 App 再打開。",
 };
+const UPDATE_SLOW_DESC = "下載比平常久，仍在進行，完成後按鈕會變成「立即更新」。這段時間可以照常使用，學習紀錄不受影響。若一直沒有完成，請完全關閉 App 再打開。";
 const setUpdateTitle = text => { if (updateBannerTitle) updateBannerTitle.textContent = text; };
 const SW_UPDATE_COOLDOWN_MS = 5000;
 const SW_UPDATE_POLL_MS = 30000;
@@ -5391,6 +5396,17 @@ const swUpdater = createSwUpdateController({
     if (!updateBanner) return;
     setUpdateTitle("有新版本可更新");
     if (updateBannerDesc) updateBannerDesc.textContent = "正在下載新版本，完成後即可點擊更新…";
+    if (updateApplyButton) {
+      updateApplyButton.disabled = true;
+      updateApplyButton.textContent = "下載中…";
+    }
+    if (updateDismissButton) updateDismissButton.disabled = false;
+    updateBanner.hidden = false;
+  },
+  onSlow: () => {
+    if (!updateBanner) return;
+    setUpdateTitle("新版本仍在下載");
+    if (updateBannerDesc) updateBannerDesc.textContent = UPDATE_SLOW_DESC;
     if (updateApplyButton) {
       updateApplyButton.disabled = true;
       updateApplyButton.textContent = "下載中…";

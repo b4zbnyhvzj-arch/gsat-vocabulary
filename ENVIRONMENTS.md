@@ -4,7 +4,7 @@
 
 ## DEV
 
-在 develop 執行 `node --test tests/*.mjs` 及 `node scripts/dev.mjs`，開啟 http://127.0.0.1:18765/ 。程式啟動時載入白名單檔案。修改後重啟，關閉舊分頁再開啟。離線資源有變動時更新 sw.js 的快取版號。不要在這個 origin 執行其他專案。
+在 develop 執行 `node --test tests/*.mjs` 及 `node scripts/dev.mjs`，開啟 http://127.0.0.1:18765/ 。程式啟動時載入白名單檔案。修改後重啟，關閉舊分頁再開啟。離線資源有變動時更新 sw.js 的快取版號，最後執行 `node scripts/asset-hashes.mjs` 更新 sw.js 內的檔案雜湊，未更新時測試會失敗。不要在這個 origin 執行其他專案。
 
 本機從 .git/gsat-sheet 或 GSAT_SHEET_ID 讀取指定 ID，驗證後注入環境模組。ID 會對可讀取部署內容的人可見，禁止放入憑證、Token 或私人題庫。現有 Google OAuth 網頁用戶端須允許 DEV 的 JavaScript 來源（不含路徑）。DEV 每次手動同步僅要求唯讀權限，不登記裝置或傳送作答。原介面的自動同步說明只適用於 PROD。
 

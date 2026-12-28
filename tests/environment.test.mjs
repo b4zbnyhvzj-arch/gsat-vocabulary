@@ -37,3 +37,12 @@ test("runtime, settings and offline worker agree on the release", async () => {
   assert.ok(read("index.html").includes('app-version">v'+APP_VERSION+'<'));
   assert.ok(read("sw.js").includes('const VERSION = "v'+APP_VERSION+'";'));
 });
+
+test("sw.js carries the hash of every offline file as it is now", async () => {
+  const {readFileSync} = await import("node:fs");
+  const {stampHashes} = await import("../scripts/asset-hashes.mjs");
+  const read = path => readFileSync(new URL("../"+path, import.meta.url));
+  const sw = read("sw.js").toString();
+  assert.ok(stampHashes(sw, read) === sw, "sw.js hashes are out of date. Run: node scripts/asset-hashes.mjs");
+  assert.notEqual(stampHashes(sw, path => path === "app.js" ? "changed" : read(path)), sw);
+});
