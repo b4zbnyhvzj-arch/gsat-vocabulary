@@ -1899,6 +1899,31 @@ async function exercise() {
       await wait(()=>!$("#quiz-screen").hidden,"practice after the older format");
       check((await active()).version===2 && (await plain.resume())===null,"older format ended");
       click("#end-review-quiz"); await wait(()=>$("#quiz-screen").hidden,"practice ended");
+      // The home button only continues the review that it names. Another tab changes it here.
+      const home="#home-review-action", ready=label=>wait(()=>!$("#home").hidden && !$(home).hidden && !$(home).disabled && $(home).textContent===label,label);
+      await wait(async()=>!await active(),"nothing unfinished"); await load(); await ready("開始複習");
+      const hidden1=await begin(); total=await size();
+      click(home); await wait(()=>sheet().open || !$("#quiz-screen").hidden,"start answered");
+      check(sheet().open && $("#quiz-screen").hidden && $("#review-replace-stop").textContent.includes("今日建議複習"),"start went on with another tab's review");
+      click("#review-replace-cancel"); await ready("繼續複習");
+      check((await active()).id===hidden1 && $("#home-review-error").hidden,"cancel keeps it and names it");
+      click(home); await wait(()=>!$("#quiz-screen").hidden,"continue goes straight on");
+      check((await active()).id===hidden1 && !sheet().open,"the named review continues");
+      await load(); await ready("繼續複習");
+      const hidden2=(await reviews.start(bank,{mode:"smart",replacing:hidden1})).id;
+      click(home); await wait(()=>!$("#home-review-error").hidden || !$("#quiz-screen").hidden,"continue answered");
+      check($("#quiz-screen").hidden && $("#home-review-error").textContent.includes("變動") && (await active()).id===hidden2,"continue opened another review");
+      await reviews.abandon(hidden2); await load(); await ready("開始複習"); await begin();
+      click(home); await wait(()=>sheet().open,"start asks again"); click("#review-replace-stop");
+      await wait(()=>!$("#quiz-screen").hidden,"daily replaces it");
+      check((await active()).mode==="daily","daily review started"); const daily1=(await active()).id;
+      // The review tab: replaced after its own check, just before it is opened.
+      click("#leave-quiz"); await wait(()=>!$("#review-screen").hidden && !$("#review-resume-wrap").hidden && !$("#review-resume").disabled,"review tab offers it");
+      let late; $("#review-resume").addEventListener("click",()=>{ late=reviews.start(bank,{mode:"smart",replacing:daily1}); },{once:true,capture:true});
+      click("#review-resume"); await wait(()=>late,"late swap"); const swapped2=(await late).id;
+      await wait(()=>!$("#review-quiz-error").hidden || !$("#quiz-screen").hidden,"late resume answered");
+      check($("#quiz-screen").hidden && $("#review-quiz-error").textContent.includes("變動") && (await active()).id===swapped2 && await size()===total,"late resume opened another review");
+      await reviews.abandon(swapped2);
     }
   }
   return timings.join(",");

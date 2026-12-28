@@ -495,6 +495,7 @@ function renderHomeReviewCard() {
     `掌握度 ${accuracyFormat.format(stats.masteryRatio)} · 鞏固中 ${stats.consolidating} · 已掌握 ${stats.mastered}`;
   renderMasteryBar(document.querySelector("#home-mastery-bar"), stats);
   homeReviewAction.textContent = activeSession ? "繼續複習" : "開始複習";
+  homeReviewAction.dataset.sessionId = activeSession?.id ?? "";
   homeReviewAction.hidden = incompatible || !activeSession && !roundCount;
   homeReviewAction.disabled = openingReview;
   if (homeReviewAbandon) {
@@ -3494,6 +3495,7 @@ function openReviewSession(saved, titleOverride = null, { fromHome = false } = {
   showQuestion();
 }
 
+const REVIEW_MOVED = "未完成的複習剛才有變動，請確認後再操作一次。";
 const replaceSheet = document.querySelector("#review-replace-sheet");
 // Resolves to "resume", "stop", or null when the learner changes nothing.
 function askReplaceReview(session, label, {canResume, changed}) {
@@ -3549,7 +3551,7 @@ async function startReviewOrAsk(begin, label, left) {
     }
     if (choice === "resume") {
       const saved = await resolveActiveSession();
-      if (!isShown(saved)) throw Error("未完成的複習剛才有變動，請再操作一次。");
+      if (!isShown(saved)) throw Error(REVIEW_MOVED);
       return {saved, resumed: true};
     }
     replacing = unfinished.id;
@@ -3577,6 +3579,7 @@ async function startSenseSingleReview(senseId, label) {
 
 async function startReviewQuiz(resume = false) {
   if (round || openingReview) return;
+  const shown = reviewReport?.sessionId;
   openingReview = true;
   reviewStart.disabled = resumeButton.disabled = true;
   sheetStart.disabled = abandonButton.disabled = true;
@@ -3591,6 +3594,11 @@ async function startReviewQuiz(resume = false) {
     let saved;
     if (resume) {
       saved = await resolveActiveSession();
+      if (leftReview(visit)) return;
+      if (saved?.status !== "active" || saved.id !== shown) {
+        await renderReview();
+        throw Error(REVIEW_MOVED);
+      }
     } else {
       const options = reviewOptions();
       if (reviewReport?.senseReport?.readError) throw reviewReport.senseReport.readError;
@@ -3698,14 +3706,21 @@ document.querySelector("#end-review-quiz")?.addEventListener("click", () => {
 async function startHomeReview() {
   if (round || openingReview || !activeBank) return;
   openingReview = true;
+  // Set only while the button says that it continues this review.
+  const shown = homeReviewAction.dataset.sessionId;
   homeReviewAction.disabled = true;
   if (homeReviewAbandon) homeReviewAbandon.disabled = true;
   homeReviewAction.setAttribute("aria-busy", "true");
   homeReviewError.hidden = true;
   try {
-    const existing = await resolveActiveSession();
-    if (home.hidden || round) return;
-    if (existing?.status === "active") {
+    if (shown) {
+      const existing = await resolveActiveSession();
+      if (home.hidden || round) return;
+      if (existing?.status !== "active" || existing.id !== shown) {
+        invalidateReviewReminder();
+        await refreshReviewReminder({ force: true });
+        throw Error(REVIEW_MOVED);
+      }
       openReviewSession(existing, null, { fromHome: true });
       return;
     }
@@ -3715,7 +3730,13 @@ async function startHomeReview() {
     const started = await startReviewOrAsk(replacing => senseState?.enabled
       ? senseEngine().start(activeBank, { ...options, source: { studyRows }, kinds: sheetKinds, replacing })
       : engine().start(activeBank, { ...options, replacing }), "今日建議複習", () => home.hidden || Boolean(round));
-    if (!started || home.hidden || round) return;
+    if (home.hidden || round) return;
+    if (!started) {
+      // The card did not know about the unfinished review yet.
+      invalidateReviewReminder();
+      await refreshReviewReminder({ force: true });
+      return;
+    }
     const {saved} = started;
     if (saved?.status !== "active") {
       invalidateReviewReminder();
