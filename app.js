@@ -5125,7 +5125,9 @@ async function checkAppUpdate() {
     if (!registration || registration.scope !== scope) {
       registration = await retryDevUpdate(() => navigator.serviceWorker.register("./sw.js", {updateViaCache:"none"}));
     } else if (!registration.installing && !registration.waiting) {
-      await retryDevUpdate(() => registration.update());
+      swUpdater.watchRegistration(registration);
+      const failure = await swUpdater.retry(reg => retryDevUpdate(() => reg.update()), { announce: false });
+      if (failure) throw new Error(UPDATE_FAILED_DESC[failure]);
     }
     swUpdater.watchRegistration(registration, { force: true });
     if (registration.installing) {
@@ -5167,6 +5169,7 @@ function createSwUpdateController({
   onClear,
   onApplying,
   onError,
+  onFailed = () => {},
   reload,
   confirmApply = () => true,
   setTimer = setTimeout,
@@ -5182,6 +5185,30 @@ function createSwUpdateController({
   let reloaded = false;
   let controllerBound = false;
   let fallbackTimer = null;
+  let stallTimer = null;
+  let failed = null; // why the last download failed, while nothing newer is ready
+  let quiet = false; // closed by the learner: later automatic tries stay silent until one is ready
+
+  function clearStall() {
+    if (stallTimer !== null) {
+      clearTimer(stallTimer);
+      stallTimer = null;
+    }
+  }
+
+  function fail(reason) {
+    if (applying || waitingWorker || !serviceWorker?.controller) return;
+    failed = reason;
+    if (!quiet) onFailed(reason);
+  }
+
+  function watchStall(worker) {
+    clearStall();
+    stallTimer = setTimer(() => {
+      stallTimer = null;
+      if (worker.state === "installing") fail("stalled");
+    }, 90000);
+  }
 
   function clearFallback() {
     if (fallbackTimer !== null) {
@@ -5207,8 +5234,11 @@ function createSwUpdateController({
 
   function notifyInstalling(worker, { force = false } = {}) {
     if (!worker || !serviceWorker?.controller) return false;
+    if (installingWorker !== worker || force) watchStall(worker);
     installingWorker = worker;
-    if (force || dismissedWorker !== worker) {
+    if (force) { failed = null; quiet = false; }
+    // After a failure the notice stays as it is while the app tries again by itself.
+    if (!failed && !quiet && (force || dismissedWorker !== worker)) {
       dismissedWorker = null;
       onInstalling(worker);
     }
@@ -5219,6 +5249,9 @@ function createSwUpdateController({
     if (!worker || !serviceWorker?.controller) return false;
     if (installingWorker === worker) installingWorker = null;
     waitingWorker = worker;
+    clearStall();
+    failed = null;
+    quiet = false;
     if (force || dismissedWorker !== worker) {
       dismissedWorker = null;
       onReady(worker);
@@ -5233,13 +5266,18 @@ function createSwUpdateController({
     }
     if (watchedWorkers.has(worker)) return;
     watchedWorkers.add(worker);
+    let downloaded = worker.state !== "installing";
     worker.addEventListener("statechange", () => {
+      if (worker.state !== "installing" && worker.state !== "redundant") downloaded = true;
       if (worker.state === "installed" && serviceWorker?.controller) {
         notifyWaiting(reg.waiting ?? worker);
       } else if (worker.state === "redundant") {
         if (installingWorker === worker) installingWorker = null;
         if (waitingWorker === worker) waitingWorker = null;
-        if (!waitingWorker && !installingWorker) onClear();
+        if (waitingWorker || installingWorker) return;
+        clearStall();
+        if (!downloaded && serviceWorker?.controller) fail("download");
+        else onClear();
       }
     });
   }
@@ -5263,7 +5301,31 @@ function createSwUpdateController({
 
   function dismiss() {
     dismissedWorker = waitingWorker ?? installingWorker;
+    if (!waitingWorker) quiet = true;
     onClear();
+  }
+
+  // Only downloads again. The installed version and everything stored stay as they are.
+  // Resolves to why it failed, or null.
+  async function retry(check, { announce = true } = {}) {
+    const reg = registration;
+    if (!reg) return null;
+    failed = null;
+    quiet = false;
+    if (reg.waiting || reg.installing) {
+      watchRegistration(reg, { force: true });
+      return null;
+    }
+    if (announce) onInstalling();
+    try {
+      await check(reg);
+    } catch {
+      fail("check");
+      return failed;
+    }
+    watchRegistration(reg);
+    if (!failed && !reg.installing && !reg.waiting) onClear(); // nothing newer any more
+    return failed;
   }
 
   function apply() {
@@ -5301,16 +5363,25 @@ function createSwUpdateController({
     watchRegistration,
     dismiss,
     apply,
+    retry,
+    hasFailed: () => Boolean(failed) && !(registration?.waiting ?? waitingWorker),
     hasWaiting: () => Boolean(registration?.waiting ?? waitingWorker),
     isUpdating: () => Boolean(registration?.waiting ?? waitingWorker ?? registration?.installing ?? installingWorker),
   };
 }
 
 const updateBanner = document.querySelector("#update-banner");
+const updateBannerTitle = document.querySelector("#update-banner-title");
 const updateBannerDesc = document.querySelector("#update-banner-desc");
 const updateApplyButton = document.querySelector("#update-apply");
 const updateDismissButton = document.querySelector("#update-dismiss");
 const DEFAULT_UPDATE_DESC = "點擊立即更新以套用最新內容並重新載入。";
+const UPDATE_FAILED_DESC = {
+  download: "新版本下載失敗，目前仍使用原來的版本，學習紀錄不受影響。請確認網路後按「再試一次」，App 稍後也會自動重試。",
+  check: "暫時連不上更新伺服器，目前仍使用原來的版本，學習紀錄不受影響。請確認網路後按「再試一次」。",
+  stalled: "新版本下載太久還沒完成，目前仍使用原來的版本，學習紀錄不受影響。可以繼續等，或完全關閉 App 再打開。",
+};
+const setUpdateTitle = text => { if (updateBannerTitle) updateBannerTitle.textContent = text; };
 const SW_UPDATE_COOLDOWN_MS = 5000;
 const SW_UPDATE_POLL_MS = 30000;
 
@@ -5318,6 +5389,7 @@ const swUpdater = createSwUpdateController({
   serviceWorker: navigator.serviceWorker,
   onInstalling: () => {
     if (!updateBanner) return;
+    setUpdateTitle("有新版本可更新");
     if (updateBannerDesc) updateBannerDesc.textContent = "正在下載新版本，完成後即可點擊更新…";
     if (updateApplyButton) {
       updateApplyButton.disabled = true;
@@ -5328,6 +5400,7 @@ const swUpdater = createSwUpdateController({
   },
   onReady: () => {
     if (!updateBanner) return;
+    setUpdateTitle("有新版本可更新");
     if (updateBannerDesc) updateBannerDesc.textContent = DEFAULT_UPDATE_DESC;
     if (updateApplyButton) {
       updateApplyButton.disabled = false;
@@ -5345,6 +5418,7 @@ const swUpdater = createSwUpdateController({
       updateApplyButton.textContent = "更新中…";
     }
     if (updateDismissButton) updateDismissButton.disabled = true;
+    setUpdateTitle("有新版本可更新");
     if (updateBannerDesc) updateBannerDesc.textContent = "正在套用新版本並重新載入…";
   },
   onError: message => {
@@ -5353,7 +5427,19 @@ const swUpdater = createSwUpdateController({
       updateApplyButton.textContent = "立即更新";
     }
     if (updateDismissButton) updateDismissButton.disabled = false;
+    setUpdateTitle("更新失敗");
     if (updateBannerDesc) updateBannerDesc.textContent = message;
+  },
+  onFailed: reason => {
+    if (!updateBanner) return;
+    setUpdateTitle("更新失敗");
+    if (updateBannerDesc) updateBannerDesc.textContent = UPDATE_FAILED_DESC[reason];
+    if (updateApplyButton) {
+      updateApplyButton.disabled = false;
+      updateApplyButton.textContent = "再試一次";
+    }
+    if (updateDismissButton) updateDismissButton.disabled = false;
+    updateBanner.hidden = false;
   },
   confirmApply: () => confirmLeaveRound() && confirmLeaveEditor(),
   reload: () => location.reload(),
@@ -5385,7 +5471,10 @@ if (window.isSecureContext && navigator.serviceWorker) {
   }, SW_UPDATE_POLL_MS);
 }
 
-updateApplyButton?.addEventListener("click", () => swUpdater.apply());
+updateApplyButton?.addEventListener("click", () => {
+  if (swUpdater.hasFailed()) void swUpdater.retry(reg => retryDevUpdate(() => reg.update()));
+  else swUpdater.apply();
+});
 updateDismissButton?.addEventListener("click", () => swUpdater.dismiss());
 
 // Event bindings

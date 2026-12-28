@@ -20,6 +20,6 @@
 
 https://gsat-vocab-dev-ccc8fd7.fizzybasin512.chatgpt.site/ 沿用 Sites 原站。站端 Worker 在請求時查 GitHub 公開 develop 的 SHA，每個執行個體快取 90 秒，GitHub 也可能有延遲。查詢 /dev-version.json 可比對 commit。sw.js 使用 SHA 分隔快取。更新完成後關閉所有同站視窗再開啟。不要清除網站資料。
 
-這是按需同步，推送前必須先測試。公開的 develop 變更會直接影響 DEV。只同步封裝白名單內的 JS、HTML、CSS、webmanifest 和 study-content.json。environment.js、空題庫、其他資料與圖示、音效沿用封裝版本。新路徑、Worker 或以上固定檔案變更需重新打包 Sites。GitHub 版本查詢失敗時保留該執行個體上次版本或封裝基準；單檔抓取失敗回 503，避免快取混版。回退用 git revert 後推 develop。
+這是按需同步，推送前必須先測試。公開的 develop 變更會直接影響 DEV。只同步封裝白名單內的 JS、HTML、CSS、webmanifest 和 study-content.json。environment.js、空題庫、其他資料與圖示、音效沿用封裝版本。新路徑、Worker 或以上固定檔案變更需重新打包 Sites。GitHub 版本查詢失敗時保留該執行個體上次版本或封裝基準；單檔抓取失敗回 503。推送後約 90 秒內，各執行個體可能分別回新舊 commit。sw.js 自 v0.19.30 起逐檔核對 X-DEV-Commit，不符就重試，仍不符則安裝失敗並保留原版，避免快取混版。回退用 git revert 後推 develop。
 
 重新封裝時確認乾淨 develop，執行 `node scripts/dev.mjs build --blank-source`，直接使用與 HEAD 一致的空白來源 environment.js，不讀取本機題庫設定。此旗標僅限 DEV build，其他模式和預設建置仍需驗證來源。接著執行 node scripts/dev-site/package.mjs <Sites獨立簽出路徑>。僅發布到既有 DEV Site。禁止將本機注入的題庫 ID 發布到原站。

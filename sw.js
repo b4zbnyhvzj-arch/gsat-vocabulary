@@ -1,8 +1,10 @@
-const VERSION = "v0.19.29";
+const VERSION = "v0.19.30";
 const CONTENT_REVISION = "unpublished";
 const scope = new URL(self.registration.scope);
 const cachePrefix = `gsat-vocabulary:${scope.href}:`;
-const cacheName = cachePrefix + VERSION + ":shell-r90:official:" + CONTENT_REVISION;
+const cacheName = cachePrefix + VERSION + ":shell-r91:official:" + CONTENT_REVISION;
+// The DEV site puts the commit in front of the version here, and names it on every response.
+const commit = cacheName.slice(cachePrefix.length).match(/^[0-9a-f]{40}(?=:)/)?.[0];
 const index = new URL("./index.html", scope);
 const assets = [
   "./index.html",
@@ -78,8 +80,13 @@ async function fetchAsset(url, attempts = scope.hostname === "gsat-vocab-dev-ccc
   for (let attempt = 1; attempt <= attempts; attempt++) {
     try {
       const response = await fetch(new Request(url, { cache: "reload", redirect: "error" }));
-      if (response.ok) return response;
-      lastError = new Error(`Asset ${response.status}: ${url}`);
+      // Just after a push, one server may still answer with the previous commit. Storing that
+      // would mix releases for good, so ask again, or fail and leave the installed one.
+      if (response.ok && (!commit || response.headers.get("X-DEV-Commit") === commit)) return response;
+      // Chrome lets an installing worker hold only a few unread no-store responses. Left open, these
+      // would block every later request, and the download would neither end nor fail.
+      void response.body?.cancel().catch(() => {});
+      lastError = new Error(`Asset ${response.ok ? "from another commit" : response.status}: ${url}`);
     } catch (error) {
       lastError = error;
     }

@@ -301,13 +301,19 @@ async function exercise() {
   let stale=false;
   try { await engine.resume(); } catch { stale=true; }
   check(stale,"stale tab permitted");
-  await wait(async()=> (await caches.keys()).some(k=>k.includes("v0.19.29")),"sw install");
+  await wait(async()=> (await caches.keys()).some(k=>k.includes("v0.19.30")),"sw install");
   for(const path of ["review","review-session","mastery","confusion","learning-record","review-scheduler","sense-model","sense-migration","sense-mastery-config","sense-mastery","adaptive-config","adaptive-quiz","sense-review"])
     await wait(async()=>!!await caches.match("/"+path+".js"),"offline "+path);
   await navigator.serviceWorker.ready;
-  await fetch("/bump-sw");
+  await fetch("/bump-sw?broken=1");
   const swReg = await frame.contentWindow.navigator.serviceWorker.getRegistration();
   await swReg.update();
+  await wait(()=>!$("#update-banner").hidden && $("#update-banner-title").textContent==="更新失敗","failed update shown");
+  check($("#update-apply").textContent==="再試一次" && !$("#update-apply").disabled,"failed update offers a retry");
+  check($("#update-banner-desc").textContent.includes("學習紀錄不受影響"),"failed update says records are safe");
+  check(!swReg.waiting && swReg.active.state==="activated","failed update keeps the installed version");
+  await fetch("/bump-sw");
+  click("#update-apply");
   await wait(()=>!$("#update-banner").hidden && !$("#update-apply").disabled,"update banner ready");
   const beforeUpdateReload = new Promise(resolve => frame.addEventListener("load", resolve, {once:true}));
   click("#update-apply");
@@ -3181,7 +3187,7 @@ async function attach(chrome, base, drive) {
 async function run(scenario, drive) {
   const profile=mkdtempSync(join(tmpdir(),"gsat-browser-"));
   const done=Promise.withResolvers();
-  let offline=false, swBumped=false, polyContentJson=null;
+  let offline=false, swBumped=false, filesBroken=false, polyContentJson=null;
   const server=createServer((req,res)=>{
     const url=new URL(req.url,"http://localhost");
     if(url.pathname==="/test"){
@@ -3191,7 +3197,7 @@ async function run(scenario, drive) {
     if(url.pathname==="/pass" || url.pathname==="/error"){
       res.end(); return url.pathname==="/pass"?done.resolve(url.searchParams.get("ms")):done.reject(Error(url.searchParams.get("m")));
     }
-    if(url.pathname==="/bump-sw"){swBumped=true;res.end();return;}
+    if(url.pathname==="/bump-sw"){swBumped=true;filesBroken=url.searchParams.has("broken");res.end();return;}
     if(url.pathname==="/poly-content"){
       const eng=url.searchParams.get("eng")||"alpha";
       offline=false;
@@ -3210,6 +3216,8 @@ async function run(scenario, drive) {
     }
     if(url.pathname==="/offline"){offline=true;res.end();return;}
     if(offline){res.writeHead(503).end();return;}
+    // As the DEV site refuses: with no-store, Chrome counts every unread one against the installing worker.
+    if(filesBroken && /^\/(?:style\.css|(?:study|sheets|attempts|tab-swipe)\.js)$/.test(url.pathname)){res.writeHead(503,{"Cache-Control":"no-store"}).end("DEV asset unavailable");return;}
     const file=url.pathname==="/"?"index.html":url.pathname.slice(1);
     if(!/^(?:[\w-]+\.js|index\.html|style\.css|manifest\.webmanifest|icons\/[\w-]+\.png|data\/[\w-]+\.json)$/.test(file)){
       res.writeHead(404).end();return;
