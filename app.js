@@ -438,6 +438,7 @@ let reminderSeq = 0;
 let lastResultMistakeWordIds = [];
 let lastResultMistakeSenseIds = [];
 let lastResultMistakeEvents = [];
+let lastResultMistakeNames = new Map();
 
 function estimateReviewMinutes(wordCount) {
   if (!wordCount) return 0;
@@ -1079,6 +1080,7 @@ function warnOnUnload(event) {
 function discardRound() {
   stopSpeech();
   if (!round) return;
+  endSheet.close(); // nothing is left to end
   window.clearTimeout(round.timer);
   window.removeEventListener("beforeunload", warnOnUnload);
   round = null;
@@ -1500,10 +1502,12 @@ async function resumeSavedQuiz(box) {
   }
 }
 
-async function endSavedQuiz(box) {
+async function endSavedQuiz(box, button) {
+  const id = box.dataset.quizId;
+  if (!await confirmEnd("測驗", button)) return;
   try {
     // Compared again inside the lock, so only the round named here can end.
-    if (await engine().abandonQuiz(box.dataset.quizId)) await renderQuizResume();
+    if (await engine().abandonQuiz(id)) await renderQuizResume();
     else await refreshStaleResume(box);
   } catch (error) {
     const target = box.querySelector(".form-error");
@@ -1513,7 +1517,7 @@ async function endSavedQuiz(box) {
 }
 for (const box of quizResumes) {
   box.querySelector(".review-resume-banner").addEventListener("click", () => void resumeSavedQuiz(box));
-  box.querySelector(".review-abandon-btn").addEventListener("click", () => void endSavedQuiz(box));
+  box.querySelector(".review-abandon-btn").addEventListener("click", event => void endSavedQuiz(box, event.currentTarget));
 }
 
 async function launchQuiz(unitId, advanced, examples, mixed, limit) {
@@ -1790,6 +1794,10 @@ function showQuestion() {
   if (currentRound.newSkips) {
     quizSkipped.textContent = `題庫已更新，有 ${currentRound.newSkips} 題的內容變了，已略過。略過的題目沒有記錄作答，也不影響掌握度。`;
     currentRound.newSkips = 0;
+  } else if (currentRound.notice) {
+    quizSkipped.textContent = currentRound.notice;
+    quizSkipped.hidden = false;
+    currentRound.notice = "";
   }
   const otherSensesEl = document.querySelector("#quiz-other-senses");
   if (otherSensesEl) {
@@ -2335,6 +2343,7 @@ function showResults(completed) {
   lastResultMistakeEvents = !isReview
     ? mistakes.map(m => m.event).filter(Boolean)
     : [];
+  lastResultMistakeNames = new Map(mistakes.map(m => [m.wordId, m.english]));
 
   document.querySelector("#result-title").textContent = isReview ? "智慧複習完成"
     : completed.adaptive ? "智慧測驗完成"
@@ -3477,7 +3486,7 @@ function showReview({ preserveScroll = false } = {}) {
   return practice;
 }
 
-function openReviewSession(saved, titleOverride = null, { fromHome = false } = {}) {
+function openReviewSession(saved, titleOverride = null, { fromHome = false, notice = "" } = {}) {
   const first = saved.answers.filter(e => e.first);
   round = {...saved, isReview: true, senseMode: saved.version === 2, fromHome, answer: null, timer: null,
     correctCount: first.filter(e => e.isCorrect).length,
@@ -3491,12 +3500,37 @@ function openReviewSession(saved, titleOverride = null, { fromHome = false } = {
   quizUnsaved.hidden = true;
   round.title = baseTitle;
   round.newSkips = bankSkips(saved.skipped);
+  round.notice = notice;
   showScreen(quizScreen);
   showQuestion();
 }
 
 const REVIEW_MOVED = "未完成的複習剛才有變動，請確認後再操作一次。";
 const replaceSheet = document.querySelector("#review-replace-sheet");
+// Resolves to the value of the button chosen, or null when the sheet is closed in any other way.
+function askInSheet(sheet, title, choices) {
+  if (sheet.open) return Promise.resolve(null);
+  return new Promise(resolve => {
+    let choice = null;
+    for (const [button, value] of choices) button.onclick = () => { choice = value; sheet.close(); };
+    sheet.onclick = event => { if (event.target === sheet) sheet.close(); };
+    sheet.onclose = () => { syncSheetLock(); resolve(choice); };
+    sheet.showModal();
+    syncSheetLock();
+    title.focus({preventScroll: true});
+  });
+}
+const endSheet = document.querySelector("#end-confirm-sheet");
+// Asked before a quiz or review ends early. A round goes on behind the sheet, so that
+// speech and the next question keep their timing. The caller checks what is left after it.
+async function confirmEnd(kind, opener, action = "提前結束") {
+  // Safari does not focus a tapped button, and this is where the focus returns to.
+  opener.focus({preventScroll: true});
+  const title = document.querySelector("#end-confirm-title"), stop = document.querySelector("#end-confirm-stop");
+  title.textContent = `${action}這次${kind}？`;
+  stop.textContent = action;
+  return await askInSheet(endSheet, title, [[stop, true], [document.querySelector("#end-confirm-cancel"), null]]) === true;
+}
 // Resolves to "resume", "stop", or null when the learner changes nothing.
 function askReplaceReview(session, label, {canResume, changed}) {
   const part = name => document.querySelector("#review-replace-" + name);
@@ -3506,18 +3540,8 @@ function askReplaceReview(session, label, {canResume, changed}) {
     (canResume ? "" : "。題庫或版本已更新，無法接續。");
   part("resume").hidden = !canResume;
   part("stop").textContent = `停止上次，改做${label}`;
-  return new Promise(resolve => {
-    let choice = null;
-    const pick = value => () => { choice = value; replaceSheet.close(); };
-    part("resume").onclick = pick("resume");
-    part("stop").onclick = pick("stop");
-    part("cancel").onclick = pick(null);
-    replaceSheet.onclick = event => { if (event.target === replaceSheet) replaceSheet.close(); };
-    replaceSheet.onclose = () => { syncSheetLock(); resolve(choice); };
-    replaceSheet.showModal();
-    syncSheetLock();
-    part("title").focus({preventScroll: true});
-  });
+  return askInSheet(replaceSheet, part("title"),
+    [[part("resume"), "resume"], [part("stop"), "stop"], [part("cancel"), null]]);
 }
 
 // Every way to start a review comes through here. `begin` starts it, and gets the ID of
@@ -3685,9 +3709,14 @@ abandonButton.addEventListener("click", async () => {
     document.querySelector("#review-title").focus({preventScroll: true});
   }
 });
-homeReviewAbandon?.addEventListener("click", () => void abandonReviewSession({sessionId: reminderState.sessionId}));
-document.querySelector("#end-review-quiz")?.addEventListener("click", () => {
+homeReviewAbandon?.addEventListener("click", async () => {
+  const {sessionId} = reminderState;
+  if (await confirmEnd("複習", homeReviewAbandon)) await abandonReviewSession({sessionId});
+});
+document.querySelector("#end-review-quiz")?.addEventListener("click", async event => {
   if (!round || openingReview) return;
+  const ending = round;
+  if (!await confirmEnd(round.isReview ? "複習" : "測驗", event.currentTarget) || round !== ending || openingReview) return;
   if (!round.isReview) {
     const {id, mixed} = round;
     discardRound();
@@ -3756,6 +3785,19 @@ async function startHomeReview() {
 }
 homeReviewAction?.addEventListener("click", () => void startHomeReview());
 
+// Names the missed words that this practice leaves out, and why.
+function drillLeftOut(wordIds, elsewhere, names) {
+  const reasons = new Map();
+  for (const id of wordIds) {
+    const word = wordsById.get(id);
+    const reason = !word ? "已不在題庫，無法出題" : word.pendingVerbForms ? "動詞三態還沒補齊，無法出題"
+      : elsewhere.has(id) ? "這一輪排不進來，仍在錯題本裡" : "找不到四個意思不重複的選項，無法出題";
+    if (!reasons.has(reason)) reasons.set(reason, []);
+    reasons.get(reason).push(word?.english ?? names.get(id) ?? id);
+  }
+  return [...reasons].map(([reason, words]) => `${words.slice(0, 8).join("、")}${words.length > 8 ? ` 等 ${words.length} 個字` : ""}：${reason}。`).join("");
+}
+
 async function drillResultMistakes() {
   if (round || openingReview || !activeBank || !lastResultMistakeWordIds.length) return;
   const button = document.querySelector("#result-drill-mistakes");
@@ -3767,59 +3809,44 @@ async function drillResultMistakes() {
   try {
     const senseState = await querySenseState(activeBank);
     if (senseState?.readError) throw senseState.readError;
-    let begin;
+    const wordIds = lastResultMistakeWordIds, names = lastResultMistakeNames;
+    const options = { mode: "drill", limit: Math.min(200, wordIds.length), fallback: reverseMode ? "en-zh" : "zh-en" };
+    let useSense = false, senseOptions, askable = new Set(), elsewhere = askable;
     if (senseState?.enabled) {
       const snap = await senseEngine().snapshot();
-      const boundSenseIds = new Set(lastResultMistakeSenseIds);
-      const unboundWordIds = new Set();
-      if (snap?.catalog) {
-        for (const ev of lastResultMistakeEvents) {
-          if (ev.evidence?.senseId) {
-            boundSenseIds.add(ev.evidence.senseId);
-          } else {
-            const binding = resolveEvent(ev, snap.catalog);
-            if (binding?.senseId) boundSenseIds.add(binding.senseId);
-            else if (ev.wordId) unboundWordIds.add(ev.wordId);
-          }
-        }
+      const senseIds = new Set(lastResultMistakeSenseIds);
+      for (const event of lastResultMistakeEvents) {
+        const id = event.evidence?.senseId ?? (snap?.catalog && resolveEvent(event, snap.catalog)?.senseId);
+        if (id) senseIds.add(id);
       }
-      if (boundSenseIds.size > 0) {
-        const senseIds = [...boundSenseIds];
-        begin = replacing => senseEngine().start(activeBank, {
-          mode: "drill",
-          senseIds,
-          limit: Math.min(200, senseIds.length),
-          fallback: reverseMode ? "en-zh" : "zh-en",
-          source: { studyRows },
-          kinds: sheetKinds,
-          replacing,
-        });
-      } else if (unboundWordIds.size > 0) {
-        const wordIds = [...unboundWordIds];
-        begin = replacing => engine().start(activeBank, {
-          mode: "drill",
-          wordIds,
-          limit: Math.min(200, wordIds.length),
-          fallback: reverseMode ? "en-zh" : "zh-en",
-          replacing,
-        });
-      } else {
-        begin = async () => ({ status: "empty", skipped: [] });
+      if (senseIds.size) {
+        senseOptions = { ...options, senseIds: [...senseIds], limit: Math.min(200, senseIds.size), source: { studyRows }, kinds: sheetKinds };
+        askable = await senseEngine().askable(activeBank, senseOptions);
+        useSense = askable.size > 0;
       }
-    } else {
-      begin = replacing => engine().start(activeBank, {
-        mode: "drill",
-        wordIds: lastResultMistakeWordIds,
-        limit: Math.min(200, lastResultMistakeWordIds.length),
-        fallback: reverseMode ? "en-zh" : "zh-en",
-        replacing,
-      });
     }
+    // Phrases, and cells asked as a whole, belong to no single sense. The word-based
+    // review asks them the way the quiz just did, so take the one that covers more.
+    if (askable.size < wordIds.length) {
+      const plain = await engine().askable(activeBank, { ...options, wordIds });
+      elsewhere = new Set([...askable, ...plain]);
+      if (plain.size > askable.size) {
+        askable = plain;
+        useSense = false;
+      }
+    }
+    if (resultScreen.hidden || round) return;
+    if (!askable.size) throw Error(`這次答錯的單字目前都無法加強。${drillLeftOut(wordIds, elsewhere, names)}`);
+    const begin = replacing => useSense
+      ? senseEngine().start(activeBank, { ...senseOptions, replacing })
+      : engine().start(activeBank, { ...options, wordIds, replacing });
     const started = await startReviewOrAsk(begin, "本次錯題加強", () => resultScreen.hidden || Boolean(round));
     if (!started || resultScreen.hidden || round) return;
     const {saved, resumed} = started;
-    if (saved?.status !== "active") throw Error(saved?.skipped?.[0]?.reason ?? "目前無法針對本次錯題建立練習。");
-    openReviewSession(saved, resumed ? null : "本次錯題加強");
+    if (saved?.status !== "active") throw Error("目前無法針對本次錯題建立練習，請再試一次。");
+    if (resumed) return openReviewSession(saved);
+    const asked = new Set(saved.questions.map(q => q.wordId));
+    openReviewSession(saved, "本次錯題加強", {notice: drillLeftOut(wordIds.filter(id => !asked.has(id)), elsewhere, names)});
   } catch (error) {
     errorEl.textContent = error.message;
     errorEl.hidden = false;
@@ -5334,7 +5361,12 @@ resultBack.addEventListener("click", () => {
   if (lastResultWasReview && !lastResultFromHome) showReview();
   else showHome();
 });
-document.querySelector("#leave-quiz").addEventListener("click", async () => {
+document.querySelector("#leave-quiz").addEventListener("click", async event => {
+  // Leaving usually only pauses. A round that cannot be continued ends here.
+  if (round && !round.isReview && !quizUnsaved.hidden && (round.index || round.answer !== null)) {
+    const ending = round;
+    if (!await confirmEnd("測驗", event.currentTarget, "離開並結束") || round !== ending) return;
+  }
   if (round?.isReview) {
     discardRound();
     await engine().pause().catch(() => {});
@@ -5359,7 +5391,7 @@ nextButton.addEventListener("click", () => {
 
 // Keyboard shortcuts in focus quiz mode
 document.addEventListener("keydown", event => {
-  if (!round || quizScreen.hidden) return;
+  if (!round || quizScreen.hidden || endSheet.open) return;
   const tag = event.target?.tagName;
   if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
   if (event.metaKey || event.ctrlKey || event.altKey) return;

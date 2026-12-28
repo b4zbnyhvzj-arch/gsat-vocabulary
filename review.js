@@ -367,6 +367,9 @@ export function reviewEngine(data, revision, policy = schedule) {
   return {
     history: () => locked(store => store.history()),
     query: (bank, now) => locked(store => inspect(store, bank, now)),
+    // The words that `start` can ask about with these options. Writes nothing.
+    askable: (bank, options) => locked(async store =>
+      new Set(selectReview(await inspect(store, bank, options.now), options).map(p => p.wordId))),
     resume,
     // Every transition is already durable. Pausing just releases the UI.
     pause: resume,
@@ -515,7 +518,24 @@ export function senseReviewEngine(data, revision, policy = schedule) {
     };
   }
 
+  async function choose(tx, bank, evidence, states, options) {
+    const ctx = makeContext(bank, evidence, states, options.now ?? Date.now(), options);
+    const {probe, build: make} = createSenseFactory(ctx);
+    // The replaced review may have held back the migration, so the catalog can be older.
+    const fits = await bankCheck(tx, await get(tx,"head"), options.kinds);
+    const build = (...args) => { const q = make(...args); return q && fits && !fits(q) ? null : q; };
+    return {build, picks: selectSenses(analyzeSenses(evidence, ctx, probe, summarizeWord), options)};
+  }
+
   return {
+    // The words that `start` can ask about with these options. Writes nothing.
+    askable: (bank, options) => data.withSense(null, async tx => {
+      const {evidence, states} = await loadEvidence(tx);
+      if (!evidence.catalog) return new Set();
+      const {picks, build} = await choose(tx, bank, evidence, states, options);
+      return new Set(picks.filter(p => build(p.sense.senseId, p.skill)).map(p => p.word.id));
+    }),
+
     // Dispatch resume, abandon and finish to the owning engine by version.
     activeSession: () => data.withSense(null,async tx=>{
       checkRevision(tx);
@@ -558,15 +578,8 @@ export function senseReviewEngine(data, revision, policy = schedule) {
       if (options.mode !== "study") refuseUnfinished([legacy, await get(tx,"session")], options.replacing);
       const {evidence, states} = await loadEvidence(tx);
       if (!evidence.catalog) return {status: "empty", skipped: []};
-      const now = options.now ?? Date.now();
-      const ctx = makeContext(bank, evidence, states, now, options);
-      const {probe, build: make} = createSenseFactory(ctx);
-      // The replaced review may have held back the migration, so the catalog can be older.
-      const fits = await bankCheck(tx, await get(tx,"head"), options.kinds);
-      const build = (...args) => { const q = make(...args); return q && fits && !fits(q) ? null : q; };
-      const report = analyzeSenses(evidence, ctx, probe, summarizeWord);
+      const {picks, build} = await choose(tx, bank, evidence, states, options);
       const mode = options.mode ?? "smart";
-      const picks = selectSenses(report, options);
       if (mode === "study") {
         return {
           status: picks.length ? "study" : "empty",

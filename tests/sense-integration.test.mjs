@@ -4,7 +4,7 @@ import {makeFixture,makeRealFixture,makeV017Catalog} from "./sense-fixtures.mjs"
 import {BANK_STORAGE_KEY} from "../bank.js";
 import {STORAGE_KEY, createStudyStorage} from "../storage.js";
 import {RESTORE_REVISION} from "../learning-data.js";
-import {UNSURE, exportRow, senseSkillKey} from "../learning-record.js";
+import {UNSURE, exportRow, recordAnswer, senseSkillKey} from "../learning-record.js";
 import {migrateSenses, readProjection, rollbackSenseMigration, parseSenseBackup} from "../sense-migration.js";
 import {reviewEngine,senseReviewEngine,senseView,adaptiveSummary,quizPlan,resumeQuiz,quizInProgress} from "../review.js";
 import {writeSyncStorageAtomically} from "../sheets.js";
@@ -100,7 +100,11 @@ function createMockSenseData({bank, source} = addressFixture()) {
           if (snapshot) draft.saveQuizProgress(snapshot);
           if (!event.isCorrect) draft.recordMistake({wordId: event.wordId, unitId: event.unitId, lastMissedAt: event.at}, true);
           const headIdx = meta.findIndex(m => m.id[2] === "head");
-          if (headIdx >= 0) meta[headIdx].value = {...meta[headIdx].value, sequence: order};
+          if (headIdx >= 0) {
+            // As in attempts.js: an ordinary answer in between still has to be bound.
+            const {needsBinding, sequence: seen} = meta[headIdx].value;
+            meta[headIdx].value = {...meta[headIdx].value, sequence: order, needsBinding: needsBinding || seen !== order - 1};
+          }
           const schedId = ["sense-v1", "", "schedule", schedKey];
           const sIdx = meta.findIndex(m => JSON.stringify(m.id) === JSON.stringify(schedId));
           if (sIdx >= 0) meta.splice(sIdx, 1);
@@ -117,7 +121,9 @@ function createMockSenseData({bank, source} = addressFixture()) {
       return action(tx);
     },
   };
-  return {data, bank, source, rows, scope, meta, setBank: next => { bankRaw = JSON.stringify(next); }};
+  // Ordinary answers never touch the sense records, so the catalog does not know them yet.
+  const ordinary = event => rows.push({id: event.id, revision: null, pending: 0, row: exportRow(event), event: {...event, order: ++sequence}});
+  return {data, bank, source, rows, scope, meta, ordinary, setBank: next => { bankRaw = JSON.stringify(next); }};
 }
 
 test("senseReviewEngine closed loop: migration, non-strict adaptive quiz, mistake aggregation, daily, confirm, rollback and backup", async () => {
@@ -804,4 +810,25 @@ test("a review that replaces one from an older bank only asks what the bank stil
   setBank(bank);
   const next = await engine.start(bank, {mode: "drill", senseIds: [changedOne.senseId, kept.senseId], replacing: session.id});
   assert.deepEqual(next.questions.map(q => q.senseId), [kept.senseId]);
+});
+
+test("a word just missed in an ordinary quiz can be practised while an older review is unfinished", async () => {
+  const {data, ordinary, meta, engine, session, bank, stored} = await reviewInProgress();
+  const catalog = (await engine.snapshot()).catalog, before = new Set([...(await engine.snapshot()).states].filter(([, s]) => s.everWrong).map(([id]) => id));
+  const word = catalog.words.find(w => w.kind === "word" && w.senses.length === 1 && !before.has(w.senses[0].senseId));
+  const [sense] = word.senses, old = structuredClone(session);
+  ordinary(recordAnswer({id: "plain", wordId: word.wordId, unitId: word.unitId, english: word.english, skill: "zh-en", attempt: 0,
+    meaning: sense.meaningZh, partOfSpeech: sense.pos, options: [{wordId: "x", text: "x", isCorrect: false}, {wordId: word.wordId, text: word.english, isCorrect: true}]},
+    0, {sessionId: "round", mode: "基礎"}));
+  const written = JSON.stringify(meta), options = {mode: "drill", senseIds: [sense.senseId]};
+  assert.deepEqual([...await engine.askable(bank, options)], [word.wordId]);
+  assert.equal(JSON.stringify(meta), written, "looking writes nothing");
+  await assert.rejects(engine.start(bank, options), {code: "review-active"});
+  assert.deepEqual(stored(), old);
+  const next = await engine.start(bank, {...options, replacing: session.id});
+  assert.deepEqual([next.status, next.questions.map(q => q.senseId)], ["active", [sense.senseId]]);
+  const q = next.questions[0];
+  const after = await engine.submit(q.id, q.options.findIndex(o => o.isCorrect));
+  assert.equal(after.status, "completed", "and answered");
+  assert.equal((await engine.snapshot()).states.get(sense.senseId).wrongCount, 1);
 });

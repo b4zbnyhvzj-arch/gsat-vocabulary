@@ -29,6 +29,7 @@ async function exercise() {
   const asked=[];
   let allowRestart=true;
   const endFromMenu=()=>{ click("#review-more-actions"); click("#review-abandon"); };
+  const end=q=>{ click(q); check($("#end-confirm-sheet").open,"ending asks first "+q); click("#end-confirm-stop"); };
   const change=(q,value)=>{ $(q).value=value; $(q).dispatchEvent(new Event("change",{bubbles:true})); };
   const load=async ()=>{
     await new Promise(resolve=>{frame.onload=resolve;frame.src="/";});
@@ -75,7 +76,7 @@ async function exercise() {
   await wait(()=>!$("#quiz-screen").hidden,"home start");
   const homeSession=await curSession();
   check(homeSession.initial===2 && homeSession.questions.every(q=>q.wordId==="w0") && homeSession.questions.map(q=>q.skill).join()==="zh-en,en-zh","home selected non-mistake");
-  click("#end-review-quiz");
+  end("#end-review-quiz");
   await wait(()=>!$("#home-review-action").disabled && !$("#home-review-card").hidden && !$(".unit-row").closest("[hidden]"),"home return");
   click(".unit-row");
   check(!$("#detail-mastery-badge").hidden && $("#detail-mastery-badge").textContent==="掌握 0%","unit mastery on detail");
@@ -203,8 +204,8 @@ async function exercise() {
   await wait(()=>!$("#start-review-quiz").disabled,"study");
   click("#start-review-quiz");
   await wait(()=>!$("#quiz-screen").hidden,"second review for early end");
-  click("#end-review-quiz");
-  await wait(()=>!$("#review-screen").hidden && $("#review-resume-wrap").hidden,"ended from quiz");
+  end("#end-review-quiz");
+  await wait(()=>!$("#review-screen").hidden && $("#review-resume-wrap").hidden && !$("#start-review-quiz").disabled,"ended from quiz");
   click("#start-review-quiz");
   await wait(()=>!$("#quiz-screen").hidden,"third review for banner abandon");
   click("#leave-quiz");
@@ -300,7 +301,7 @@ async function exercise() {
   let stale=false;
   try { await engine.resume(); } catch { stale=true; }
   check(stale,"stale tab permitted");
-  await wait(async()=> (await caches.keys()).some(k=>k.includes("v0.19.22")),"sw install");
+  await wait(async()=> (await caches.keys()).some(k=>k.includes("v0.19.23")),"sw install");
   for(const path of ["review","review-session","mastery","confusion","learning-record","review-scheduler","sense-model","sense-migration","sense-mastery-config","sense-mastery","adaptive-config","adaptive-quiz","sense-review"])
     await wait(async()=>!!await caches.match("/"+path+".js"),"offline "+path);
   await navigator.serviceWorker.ready;
@@ -327,7 +328,7 @@ async function exercise() {
   await wait(()=>!$("#quiz-screen").hidden,"legacy scoped practice started");
   const legacySes=await curSession(other,senseOther);
   check(legacySes.questions.every(q=>q.wordId==="w0"),"legacy practice strictly scoped to legacy wordIds");
-  click("#end-review-quiz");
+  end("#end-review-quiz");
   await wait(()=>!$("#review-screen").hidden,"ended legacy practice");
   // Now record a real sense wrong answer on w0 so offline daily runs cleanly on sense v2
   const w0Snap=await senseOther.snapshot();
@@ -1455,7 +1456,7 @@ async function exercise() {
     await wait(()=>!$("#quiz-screen").hidden,"unsure reopened");
     const s2=senseReviewEngine(data,revision), session=await s2.activeSession();
     check(session.index===1 && session.answers[0].unsure===true && $("#question-count").textContent.startsWith("2 /"),"unsure kept after reload");
-    click("#end-review-quiz");
+    end("#end-review-quiz");
     await wait(()=>$("#quiz-screen").hidden,"unsure drill ended");
     // Regression: unsure answer after viewing review -> home reminder refresh -> re-enter review must update wrong count;
     // and entering via #detail-mistake-badge must immediately apply mistake filter without retaining previous all-words list.
@@ -1590,11 +1591,11 @@ async function exercise() {
     click("#start-quiz"); await wait(()=>!$("#quiz-screen").hidden,"unanswered round restarts");
     check(asked.length===2,"an unanswered round needs no question");
     await wait(async()=>!(await saved()).answers.length,"fresh round");
-    await miss(); click("#end-review-quiz");
+    await miss(); end("#end-review-quiz");
     await wait(async()=>!$("#unit-detail").hidden && (await saved())===null && $(detailBox).hidden,"ended from the quiz");
     await start("zh",3); await miss(); click("#leave-quiz");
     await wait(()=>!$(detailBox).hidden,"banner before end");
-    click(detailBox+" .review-abandon-btn");
+    end(detailBox+" .review-abandon-btn");
     await wait(()=>$(detailBox).hidden,"ended from the banner");
     check((await historyRows()).length===kept+2 && (await saved())===null,"ending keeps the answers");
     // A round whose words changed says so instead of asking a stale question,
@@ -1636,9 +1637,9 @@ async function exercise() {
         click(homeBox+" .review-resume-banner");
         await wait(()=>!$("#quiz-screen").hidden && $("#question-meaning").textContent===stale.meaning,"unchanged round continues");
         click("#leave-quiz"); await wait(()=>!$(detailBox).hidden,"unchanged round left");
-        click(detailBox+" .review-abandon-btn"); await wait(()=>$(detailBox).hidden,"unchanged round ended");
+        end(detailBox+" .review-abandon-btn"); await wait(()=>$(detailBox).hidden,"unchanged round ended");
       } else {
-        click(homeBox+" .review-abandon-btn");
+        end(homeBox+" .review-abandon-btn");
         await wait(()=>$(homeBox).hidden,"stale round ended");
       }
     }
@@ -1685,12 +1686,12 @@ async function exercise() {
         check(now!==shown && other("#quiz-unsaved").hidden,"new round took over");
         // A background refresh may have come first, so name the old round again.
         $(box).dataset.quizId=shown;
-        click(box+(dir==="zh"?" .review-abandon-btn":" .review-resume-banner"));
+        if(dir==="zh") end(box+" .review-abandon-btn"); else click(box+" .review-resume-banner");
         await wait(()=>!$(box+" .form-error").hidden,"stale button explained");
         check((await saved()).plan.id===now && (await historyRows()).length===count && $("#quiz-screen").hidden &&
           $(box+" .review-resume-meta").textContent.includes("第 2 / 2 題"),"stale button only refreshes "+dir);
       }
-      click(detailBox+" .review-abandon-btn");
+      end(detailBox+" .review-abandon-btn");
       await wait(()=>$(detailBox).hidden,"named round ended");
       check((await saved())===null,"the refreshed button ends the round it names");
     }
@@ -1704,10 +1705,10 @@ async function exercise() {
       const shown=await begin();
       await load(); await wait(()=>!$("#home-review-abandon").hidden,"home review offered");
       await reviews.abandon(shown); const now=await begin(), count=(await historyRows()).length;
-      click("#home-review-abandon");
+      end("#home-review-abandon");
       await wait(()=>!$("#home-review-error").hidden,"stale review button explained");
       check((await reviews.activeSession())?.id===now && (await historyRows()).length===count,"stale review button ended another review");
-      click("#home-review-abandon");
+      end("#home-review-abandon");
       await wait(async()=>!await reviews.activeSession(),"named review ended");
       // A Sheets update while a review is unfinished: unrelated edits change nothing,
       // a changed word is left out with a message, and the rest is still recorded.
@@ -1743,7 +1744,7 @@ async function exercise() {
       localStorage[bankKey]=JSON.stringify(edited);
       await load(); await wait(()=>!$("#home-review-abandon").hidden,"changed review can be ended");
       check($("#home-review-title").textContent.includes("題庫已更新") && $("#home-review-action").hidden,"changed review explained");
-      click("#home-review-abandon"); await wait(async()=>!await reviews.activeSession(),"changed review ended");
+      end("#home-review-abandon"); await wait(async()=>!await reviews.activeSession(),"changed review ended");
       // All gone while on screen, before any answer.
       localStorage[bankKey]=original; await load();
       await wait(async()=>(await reviews.snapshot()).catalog.bankToken===original,"catalog follows the bank");
@@ -1819,7 +1820,7 @@ async function exercise() {
       await wait(()=>!$("#quiz-screen").hidden && $("#question-count").textContent==="1 / 4","round without the left out word");
       await wait(async()=>(await saved())?.plan.questions.length===4,"shorter round saved");
       check($("#quiz-coverage").textContent.includes("可出題 4") && (await saved()).plan.questions.every(q=>q.wordId!==home0[0].id),"round count agrees");
-      click("#end-review-quiz"); await wait(()=>!$("#unit-detail").hidden,"left out round ended");
+      end("#end-review-quiz"); await wait(()=>!$("#unit-detail").hidden,"left out round ended");
       localStorage[bankKey]=original;
       // Ordinary quizzes too: another tab adds a row that makes a wrong option right while
       // the question is on screen. It is neither recorded nor sent, and the rest goes on.
@@ -1846,7 +1847,7 @@ async function exercise() {
           click("#leave-quiz"); await wait(async()=>!$(detailBox).hidden && $(detailBox).dataset.quizId===(await saved()).plan.id,"shorter round offered "+dir);
           click(detailBox+" .review-resume-banner");
           await wait(()=>!$("#quiz-screen").hidden && $("#question-count").textContent==="2 / "+left.length,"shorter round continues "+dir);
-          click("#end-review-quiz"); await wait(async()=>!$("#unit-detail").hidden && !await saved(),"shorter round ended "+dir);
+          end("#end-review-quiz"); await wait(async()=>!$("#unit-detail").hidden && !await saved(),"shorter round ended "+dir);
         }
         localStorage[bankKey]=original;
       }
@@ -1898,7 +1899,7 @@ async function exercise() {
       await toResult(); await asks("older format"); click("#review-replace-stop");
       await wait(()=>!$("#quiz-screen").hidden,"practice after the older format");
       check((await active()).version===2 && (await plain.resume())===null,"older format ended");
-      click("#end-review-quiz"); await wait(()=>$("#quiz-screen").hidden,"practice ended");
+      end("#end-review-quiz"); await wait(()=>$("#quiz-screen").hidden,"practice ended");
       // The home button only continues the review that it names. Another tab changes it here.
       const home="#home-review-action", ready=label=>wait(()=>!$("#home").hidden && !$(home).hidden && !$(home).disabled && $(home).textContent===label,label);
       await wait(async()=>!await active(),"nothing unfinished"); await load(); await ready("開始複習");
@@ -2485,7 +2486,7 @@ async function exerciseReplay() {
   check(session?.mode==="daily","daily session");
   // Daily asks Chinese to English first, with retests in between.
   for(let i=0;i<60 && !seen.has("daily:true");i++) await walk("daily",1);
-  $("#end-review-quiz").click(); await wait(()=>$("#quiz-screen").hidden,"daily ended");
+  $("#end-review-quiz").click(); $("#end-confirm-stop").click(); await wait(()=>$("#quiz-screen").hidden,"daily ended");
   await wait(async()=>!(await sense.activeSession()),"daily closed");
   $("#review-tab").click();
   await wait(()=>!$("#review-screen").hidden && !$("#review-screen").hasAttribute("aria-busy") && !$("#start-review-quiz").disabled,"review ready");
@@ -2736,6 +2737,8 @@ async function exerciseReviewSheets() {
     }
     for(const [name,opener] of Object.entries(openers)) {
       $(opener).click(); await pause(320);
+      // A busy machine can still be sliding the sheet in.
+      await Promise.all($("#review-"+name+"-sheet").getAnimations().map(a=>a.finished));
       for(const d of $$("#review-"+name+"-sheet details")) d.open=true;
       const box=$("#review-"+name+"-sheet").getBoundingClientRect(), body=$("#review-"+name+"-sheet .bottom-sheet-body");
       const last=$("#review-"+name+"-sheet "+(name==="settings"?"#review-sheet-start":"[data-close-sheet]")).getBoundingClientRect();
@@ -2750,6 +2753,139 @@ async function exerciseReviewSheets() {
 
 const app=new URL("../", import.meta.url);
 // Each scenario gets its own origin, profile and browser, so they can overlap.
+// Practising the words just missed, and the question asked before anything ends early.
+async function exerciseResultDrill() {
+  const check=(v,label)=>{if(!v)throw Error("drill: "+label)};
+  const frame=document.createElement("iframe");
+  frame.width=320; frame.height=568;
+  document.body.append(frame);
+  const $=q=>frame.contentDocument.querySelector(q), click=q=>$(q).click();
+  const pause=ms=>new Promise(r=>setTimeout(r,ms));
+  const wait=async (fn,label)=>{
+    for(let i=0;i<250;i++){ if(await fn())return; await pause(20); }
+    throw Error("drill: "+label+" "+["#answer-error","#result-guide-error"].map(q=>$(q)?.textContent).join("/"));
+  };
+  const word=(english,meaning,partOfSpeech="n.")=>({id:english,unitId:"u",english,partOfSpeech,
+    chineseMeanings:[meaning],source:{material:"sample",page:null},verificationStatus:"unverified"});
+  // Ten plain words, a phrase, and two cells that hold several senses but are asked as a whole.
+  const plain=["apple","cat","desk","box","pen","lamp","river","bridge","garden","pencil"].map((e,i)=>word(e,"義"+i));
+  const special=[word("converse with","與人交談","phr."),word("scheme","方案、配置；n. 陰謀；v. 密謀"),word("entry","條目；進入權；參賽作品")];
+  const bankKey="gsat-vocabulary:bank:v1", bankOf=words=>({schemaVersion:1,units:[{id:"u",name:"Unit",textbook:"B"}],words,
+    quizSettings:{wordSettings:{},excludedPairs:[]}});
+  localStorage["gsat:auto"]="false";
+  const {createLearningData}=await import("/learning-data.js"), {reviewEngine,senseReviewEngine}=await import("/review.js");
+  const {historyRows}=await import("/attempts.js");
+  const data=createLearningData(localStorage,navigator.locks), engine=reviewEngine(data,null), sense=senseReviewEngine(data,null);
+  const active=()=>sense.activeSession(), size=async()=>(await historyRows()).length, saved=()=>engine.loadQuiz();
+  const load=async()=>{
+    await new Promise(resolve=>{frame.onload=resolve;frame.src="/";});
+    await wait(()=>$(".unit-row"),"startup");
+  };
+  const useBank=async words=>{
+    localStorage[bankKey]=JSON.stringify(bankOf(words)); await load();
+    await wait(async()=>(await sense.snapshot()).catalog?.bankToken===localStorage[bankKey],"catalog");
+  };
+  const start=async n=>{
+    if($("#unit-detail").hidden) click(".unit-row");
+    await wait(()=>!$("#unit-detail").hidden,"unit");
+    const limit=$("#unit-limit"); limit.value="custom"; limit.dispatchEvent(new Event("change",{bubbles:true}));
+    $("#unit-limit-custom").value=String(n); click("#start-quiz");
+    await wait(()=>!$("#quiz-screen").hidden && $("#question-count").textContent==="1 / "+n,"quiz");
+    await wait(async()=>(await saved())?.plan.questions.length===n,"quiz saved");
+  };
+  const miss=async()=>{ click("#unsure-answer"); await wait(()=>!$("#next-question").hidden,"missed"); };
+  const missAll=async n=>{
+    await start(n); for(let i=0;i<n;i++){ await miss(); click("#next-question"); }
+    await wait(()=>!$("#result-screen").hidden,"result");
+  };
+  const end=q=>{ click(q); check($("#end-confirm-sheet").open,"ending asks first "+q); click("#end-confirm-stop"); };
+  const drill="#result-drill-mistakes", sheet="#review-replace-sheet", error="#result-guide-error";
+  const settled=()=>$(sheet).open || !$("#quiz-screen").hidden || !$(error).hidden;
+
+  for(const [name,words] of [["plain",plain],["mixed",[...plain,...special]]]) {
+    await useBank(words);
+    for(const older of [false,true]) {
+      const label=name+(older?" over an older review":" alone"), n=words.length;
+      if(older){ const s=await sense.start(bankOf(words),{mode:"smart",limit:3}); check(s.status==="active","older review"); }
+      const unfinished=(await active())?.id;
+      await load(); await missAll(n);
+      const answers=await size();
+      click(drill); await wait(settled,"practice "+label);
+      check($(error).hidden,label+" cannot be practised: "+$(error).textContent);
+      check($(sheet).open===older && (await active())?.id===(older?unfinished:(await active())?.id),"asks only over an older review "+label);
+      if(older){ click("#review-replace-stop"); await wait(()=>!$(sheet).open && settled(),"replaced "+label); }
+      const now=await active(), asked=new Set(now?.questions.map(q=>q.english));
+      check(!$("#quiz-screen").hidden && now?.mode==="drill" && now.id!==unfinished,label+" did not start: "+$(error).textContent);
+      check(asked.size===n,label+" leaves out "+words.map(w=>w.english).filter(e=>!asked.has(e)));
+      check($("#quiz-skipped").hidden && await size()===answers,"nothing to explain or record "+label);
+      await miss();
+      check(await size()===answers+1 && $("#answer-error").hidden,"practice is recorded "+label);
+      // Cancelling, in each way, leaves the same question and answer on screen.
+      const at=()=>[$("#question-count").textContent,$("#question-meaning").textContent,$("#next-question").hidden].join("|"), before=at();
+      const ways=older?[]:[()=>click("#end-confirm-cancel"),()=>$("#end-confirm-sheet").close(),()=>click("#end-confirm-sheet")];
+      for(const close of ways) {
+        click("#end-review-quiz");
+        check($("#end-confirm-sheet").open && $("#end-confirm-title").textContent==="提前結束這次複習？" &&
+          $("#end-confirm-note").textContent==="已作答的紀錄會保留，還沒作答的題目不再繼續。","what ending means");
+        for(const q of ["stop","cancel"]) await wait(()=>{ const r=$("#end-confirm-"+q).getBoundingClientRect();
+          return r.height>=44 && r.left>=0 && r.right<=320 && r.top>=0 && r.bottom<=568; },"button fits "+q);
+        // A key must not answer or go on behind the question.
+        $("#end-confirm-title").dispatchEvent(new frame.contentWindow.KeyboardEvent("keydown",{key:"Enter",bubbles:true,cancelable:true}));
+        close(); await wait(()=>!$("#end-confirm-sheet").open,"closed"); await pause(30);
+        check(at()===before && !$("#quiz-screen").hidden && (await active())?.id===now.id,"cancel changes nothing");
+      }
+      end("#end-review-quiz"); await wait(async()=>$("#quiz-screen").hidden && !await active(),"ended "+label);
+      check(await size()===answers+1,"ending keeps the answers "+label);
+    }
+  }
+
+  // The bank changes while the result is open: the word that is gone is named, the rest go on.
+  await useBank(plain); await missAll(2);
+  const missed=(await historyRows()).filter(r=>r.event?.order).sort((a,b)=>b.event.order-a.event.order).slice(0,2).map(r=>r.event.wordId);
+  const without=async ids=>{ localStorage[bankKey]=JSON.stringify(bankOf(plain.filter(w=>!ids.includes(w.id))));
+    await wait(async()=>(await sense.snapshot()).catalog.bankToken===localStorage[bankKey],"page follows the bank"); await pause(50); };
+  await without([missed[0]]); click(drill); await wait(settled,"shorter practice");
+  check(!$("#quiz-screen").hidden && !$("#quiz-skipped").hidden && $("#quiz-skipped").textContent===missed[0]+"：已不在題庫，無法出題。","left out word is named: "+$("#quiz-skipped").textContent+$(error).textContent);
+  end("#end-review-quiz"); await wait(async()=>!await active() && !$("#review-screen").hidden,"shorter practice ended");
+  await useBank(plain); await missAll(2);
+  const both=(await historyRows()).filter(r=>r.event?.order).sort((a,b)=>b.event.order-a.event.order).slice(0,2).map(r=>r.event.wordId);
+  await without(both); const kept=await sense.start(bankOf(plain.filter(w=>!both.includes(w.id))),{mode:"smart",limit:3});
+  click(drill); await wait(settled,"no practice");
+  check(!$(error).hidden && !$(sheet).open && both.every(id=>$(error).textContent.includes(id)) && $(error).textContent.includes("已不在題庫") &&
+    (await active()).id===kept.id,"says which words and why, and ends nothing: "+$(error).textContent);
+  await useBank(plain.filter(w=>!both.includes(w.id)));
+
+  // Every other way to end early.
+  await load(); await wait(()=>!$("#home-review-abandon").hidden,"home end offered");
+  click("#home-review-abandon"); check($("#end-confirm-sheet").open,"home asks"); click("#end-confirm-cancel"); await pause(50);
+  check((await active())?.id===kept.id && !$("#home-review-abandon").hidden,"home cancel");
+  end("#home-review-abandon"); await wait(async()=>!await active(),"home ended");
+  const box="#unit-detail .quiz-resume", homeBox="#home .quiz-resume", enough=async()=>{ await start(3); await miss(); };
+  await enough(); click("#end-review-quiz"); check($("#end-confirm-title").textContent==="提前結束這次測驗？","a quiz is called a quiz");
+  click("#end-confirm-cancel"); await wait(()=>!$("#end-confirm-sheet").open,"quiz cancel");
+  check(!$("#quiz-screen").hidden && !$("#next-question").hidden && await saved(),"the quiz goes on");
+  click("#leave-quiz"); check(!$("#end-confirm-sheet").open,"leaving only pauses"); await wait(()=>!$(box).hidden,"saved quiz offered");
+  const id=(await saved()).plan.id;
+  click(box+" .review-abandon-btn"); check($("#end-confirm-sheet").open,"unit page asks"); click("#end-confirm-cancel"); await pause(50);
+  check((await saved())?.plan.id===id && !$(box).hidden,"unit page cancel");
+  await load(); await wait(()=>!$(homeBox).hidden,"home offers the quiz");
+  click(homeBox+" .review-abandon-btn"); check($("#end-confirm-sheet").open,"home quiz asks"); click("#end-confirm-cancel"); await pause(50);
+  check((await saved())?.plan.id===id,"home quiz cancel");
+  end(homeBox+" .review-abandon-btn"); await wait(async()=>!await saved(),"home quiz ended");
+  // A round that cannot be continued ends when it is left.
+  await enough(); await engine.abandonQuiz((await saved()).plan.id); click("#next-question"); await wait(()=>$("#question-count").textContent==="2 / 3","second");
+  await miss(); check(!$("#quiz-unsaved").hidden,"cannot be continued");
+  click("#leave-quiz"); check($("#end-confirm-sheet").open && $("#end-confirm-stop").textContent==="離開並結束","leaving for good asks");
+  click("#end-confirm-cancel"); await wait(()=>!$("#end-confirm-sheet").open,"stays"); check(!$("#quiz-screen").hidden,"still in the quiz");
+  click("#leave-quiz"); click("#end-confirm-stop"); await wait(()=>!$("#unit-detail").hidden,"left for good");
+  // The last answer finishes the round behind the open question: nothing is left to end.
+  await start(1); const [q]=(await saved()).plan.questions;
+  click("#auto-speech"); frame.contentDocument.querySelectorAll(".quiz-option")[q.options.findIndex(o=>o.isCorrect)].click();
+  click("#end-review-quiz"); check($("#end-confirm-sheet").open,"asks during the feedback");
+  await wait(()=>!$("#result-screen").hidden,"finished anyway"); await wait(()=>!$("#end-confirm-sheet").open,"question withdrawn");
+  await pause(50); check(!$("#result-screen").hidden && $("#correct-total").textContent==="1 / 1","the result stays");
+}
+
 async function run(scenario) {
   const profile=mkdtempSync(join(tmpdir(),"gsat-browser-"));
   const done=Promise.withResolvers();
@@ -2812,7 +2948,9 @@ async function run(scenario) {
 // At most two browsers at once: the first scenario is sensitive to a busy machine.
 const second=run(exerciseReviewRefresh);
 const third=second.catch(()=>{}).then(()=>run(exerciseReplay));
-const [main, refresh, replay, sheets]=await Promise.allSettled([run(exercise),second,third,third.catch(()=>{}).then(()=>run(exerciseReviewSheets))]);
+const first=run(exercise);
+const [main, refresh, replay, sheets, drill]=await Promise.allSettled([first,second,third,third.catch(()=>{}).then(()=>run(exerciseReviewSheets)),
+  first.catch(()=>{}).then(()=>run(exerciseResultDrill))]);
 if(main.status==="fulfilled") {
   console.log("Chrome simulated speech to next question (end, stale pending) ms:", main.value);
   console.log("PASS Chrome upgrade, mastery filters, cross-tab refresh, review, reload, spelling, recovery, concurrency, restore, SW offline weak mode");
@@ -2820,4 +2958,5 @@ if(main.status==="fulfilled") {
 if(refresh.status==="fulfilled") console.log("PASS Chrome review refresh: 100 rows in place, focus, scroll, other tab, stale buttons, new day, bank, filters, read failure");
 if(replay.status==="fulfilled") console.log("PASS Chrome replay: every quiz type, no early answer, repeat, one step, no leftover sound; next question after speech, after en-zh ms:", replay.value);
 if(sheets.status==="fulfilled") console.log("PASS Chrome review sheets: focus, dismissal, separate filters, modes, resume, menu, sizes; first word at px:", sheets.value);
-for(const result of [main,refresh,replay,sheets]) if(result.status==="rejected") { console.error("FAIL",result.reason); process.exitCode=1; }
+if(drill.status==="fulfilled") console.log("PASS Chrome result practice: ordinary mistakes, phrases, over an older review, left out words named; every early end asks first");
+for(const result of [main,refresh,replay,sheets,drill]) if(result.status==="rejected") { console.error("FAIL",result.reason); process.exitCode=1; }

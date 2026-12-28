@@ -86,6 +86,21 @@
         </div>
       </dialog>
 
+      <dialog id="end-confirm-sheet" class="bottom-sheet" aria-labelledby="end-confirm-title" aria-describedby="end-confirm-note">
+        <div class="bottom-sheet-panel">
+          <div class="bottom-sheet-body review-actions-body">
+            <div class="group-list">
+              <div class="review-actions-text">
+                <h2 id="end-confirm-title" tabindex="-1"></h2>
+                <p id="end-confirm-note" class="footnote">已作答的紀錄會保留，還沒作答的題目不再繼續。</p>
+              </div>
+              <button id="end-confirm-stop" type="button" class="list-row list-row-button review-action-danger"></button>
+            </div>
+            <button id="end-confirm-cancel" type="button" class="btn btn-lg btn-block">取消</button>
+          </div>
+        </div>
+      </dialog>
+
       <!-- 首頁：直接呈現單元列表 -->
       <section id="home" aria-label="單元列表" hidden>
         <div class="home-toolbar">
@@ -954,7 +969,7 @@
               <div class="group-list">
                 <div class="review-actions-text">
                   <h2 id="review-actions-title" tabindex="-1">提前結束這次複習？</h2>
-                  <p class="footnote">這次的進度會清除，已作答的紀錄會保留。</p>
+                  <p class="footnote">已作答的紀錄會保留，還沒作答的題目不再繼續。</p>
                 </div>
                 <button id="review-abandon" type="button" class="list-row list-row-button review-action-danger">提前結束</button>
               </div>
@@ -1134,7 +1149,7 @@
             </div>
             <div class="list-row list-row-static">
               <span class="row-label">版本</span>
-              <span class="row-value app-version">v0.19.22</span>
+              <span class="row-value app-version">v0.19.23</span>
             </div>
             <div class="list-row list-row-static">
               <span class="row-label">離線狀態</span>

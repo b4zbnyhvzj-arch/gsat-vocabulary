@@ -151,10 +151,19 @@ export function readProjection(backup) {
   const split = new Set((catalog?.map.entries ?? []).filter(isSplitParent).map(e=>e.senseId));
   const bindings = catalog ? find(meta,"binding",head.generation).filter(b=>!split.has(b.senseId)) : [];
   const bound = new Set(bindings.map(b=>b.eventId));
+  // An unfinished review holds back the migration, which stores the bindings of ordinary
+  // answers. Until then bind the newer ones here, so that they already count as mistakes.
+  const waiting = e => catalog && !head.autoMigrationPaused && !head.rolledBack &&
+    (head.needsBinding || (e.order ?? 0)>head.sequence);
+  const entries = new Map();
+  for (const entry of catalog?.map.entries ?? []) {
+    if (!entries.has(entry.wordId)) entries.set(entry.wordId,[]);
+    entries.get(entry.wordId).push(entry);
+  }
   const unmatched = new Map(), misses = new Map();
   for (const e of events) {
-    if (e.evidence && catalog && !bound.has(e.id)) {
-      const binding = resolveEvent(e,catalog);
+    if (catalog && !bound.has(e.id) && (e.evidence || waiting(e))) {
+      const binding = resolveEvent(e,{...catalog,map:{...catalog.map,entries:entries.get(e.wordId) ?? []}});
       if (binding && !split.has(binding.senseId)) { bindings.push(binding); bound.add(e.id); }
     }
     if (!e.isCorrect) misses.set(e.wordId,(misses.get(e.wordId) ?? 0)+1);
