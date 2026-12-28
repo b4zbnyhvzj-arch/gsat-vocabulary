@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {DAY} from "../mastery.js";
-import {analyze, reviewEngine} from "../review.js";
+import {analyze, reviewEngine, filterReview, masteredOnCard, raiseReport, raiseSummary} from "../review.js";
 import {replaySenses, summarizeWord} from "../sense-mastery.js";
 import {reconcileCatalog, resolveEvent, SENSE_RENAMES} from "../sense-model.js";
 import {createQuiz} from "../quiz.js";
@@ -133,7 +133,8 @@ const labelled = () => {
   return f;
 };
 // Every kind of answer the app can store, some of it in rounds, some stored out of order.
-function* histories(rounds) {
+// `cramming` is much practice, mostly right, within three days.
+function* histories(rounds, cramming = false) {
   let seed = 7;
   const random = n => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) % n;
   for (const fixture of [makeFixture, makeRealFixture, labelled]) {
@@ -141,7 +142,7 @@ function* histories(rounds) {
     const words = bank.words.filter(w => w.partOfSpeech !== "phr.");
     for (let round = 0; round < rounds; round++) {
       // From mostly right to mostly wrong, over a few days or many, with much or little of it.
-      const events = [], days = 1 + random(12), luck = 1 + random(9), busy = 1 + random(4), hints = random(3) ? 40 : 4;
+      const events = [], days = 1 + random(cramming ? 3 : 12), luck = cramming ? 8 + random(3) : 1 + random(9), busy = cramming ? 24 : 1 + random(4), hints = random(3) ? 40 : 4;
       for (let day = 0; day < days; day++) for (const word of words) for (let k = random(busy + 1); k; k--) {
         const {senses} = view.catalog.words.find(w => w.wordId === word.id);
         const mode = ["基礎", "智慧", "smart", "weak", "custom", "daily", "drill"][random(7)], attempt = random(5) ? 0 : 1;
@@ -285,4 +286,86 @@ test("a meaning added or removed while the migration waits already counts for th
   delete address.verbForms;
   const rows = [0, 1, 2].map(day => answer("address", "n.", sense.meaning, day));
   assert.equal(analyze(bank, [], rows, start, old).items[0].level, 3);
+});
+
+// Seven right answers in one day, the last one spelled, and one on the next: mastered early.
+const early = (make, day = 0) => [...Array.from({length: 6}, () => make(day)), make(day, {skill: "spelling"}), make(day + 1)];
+
+test("a word mastered on its card is mastered in every number, and nothing ever gets lower", () => {
+  let raised = 0, kept = 0, wordOnly = 0;
+  for (const {bank, words, events, catalog, read, name} of [...histories(100), ...histories(40, true)]) {
+    const {states} = read(events), before = analyze(bank, [], events, start + 400 * DAY, catalog);
+    const frozen = JSON.stringify([before, [...states]]);
+    const mastered = masteredOnCard(bank, {catalog, states}), after = raiseReport(before, mastered);
+    assert.equal(JSON.stringify([before, [...states]]), frozen, name + ": what was read is not changed");
+    after.items.forEach((item, i) => {
+      const was = before.items[i], card = summarizeWord(catalog.words.find(w => w.wordId === item.wordId), states);
+      assert.equal(mastered.has(item.wordId), card.level === 3, name);
+      assert.ok(item.level >= was.level && item.abilities.every((a, k) => a.mastery.level >= was.abilities[k].mastery.level), name);
+      if (card.level === 3) {
+        assert.deepEqual([item.level, item.category, item.stable], [3, "mastered", true], name + ": " + item.wordId);
+        assert.ok(item.abilities.every(a => a.mastery.level === 3), name + ": the level filter finds it");
+        was.level < 3 ? raised++ : kept++;
+      } else {
+        assert.equal(item, was, name + ": only the card raises a word");
+        if (was.level === 3) wordOnly++;
+      }
+    });
+    // The home page and 錯題本 count the words once missed, a unit counts all of its words.
+    for (const options of [{}, {view: "all"}, ...bank.units.map(u => ({view: "all", unitId: u.id})), ...words.map(w => ({view: "all", wordIds: [w.id]}))]) {
+      const [was, now] = [before, after].map(r => filterReview(r, options).stats);
+      assert.equal(now.total, was.total);
+      assert.ok(now.mastered >= was.mastered && now.masteryRatio >= was.masteryRatio, name);
+      assert.equal(now.strengthen + now.consolidating + now.mastered, now.total);
+    }
+    assert.deepEqual(after.stats, filterReview(after, {view: "all"}).stats);
+  }
+  assert.ok(raised > 20 && kept > 100, `${raised} raised, ${kept} already mastered, ${wordOnly} only by the word`);
+});
+
+test("mastered early: one meaning, several, and a review result agree with the card", () => {
+  const {bank, source} = makeRealFixture(), {catalog, read} = views(bank, source);
+  const {senses} = catalog.words.find(w => w.wordId === "scheme");
+  const look = events => {
+    const {states} = read(events), mastered = masteredOnCard(bank, {catalog, states});
+    return {mastered, item: raiseReport(analyze(bank, [], events, start, catalog), mastered).items.find(i => i.wordId === "scheme")};
+  };
+  const some = senses.slice(1).flatMap(s => early((day, extra) => smart(s, day, extra)));
+  assert.equal(look(some).item.level < 3, true, "one meaning is still missing");
+  const all = [...some, ...early((day, extra) => smart(senses[0], day, extra))];
+  assert.equal(read(all).word("scheme"), 2, "the word alone does not see it");
+  const {item, mastered} = look(all);
+  assert.deepEqual([item.level, item.category], [3, "mastered"]);
+  const last = {...all.at(-1), schedule: {due: 0}}, result = summary({id: last.sessionId, answers: [last]}, [...all.slice(0, -1), last], catalog);
+  assert.deepEqual([result.targets[0].level, result.unmastered.length], [2, 1]);
+  const shown = raiseSummary(result, mastered);
+  assert.deepEqual([shown.targets[0].level, shown.unmastered.length, shown.retests], [3, 0, result.retests]);
+  assert.deepEqual(raiseSummary(result, new Set()), result);
+  assert.equal(look([...all, smart(senses[0], 1, {isCorrect: false})]).item.category, "consolidating", "it falls together with the card");
+});
+
+test("while a migration waits, a card that lacks a new meaning raises nothing, and other words still count", () => {
+  const {bank, source} = makeFixture(), {catalog, read} = views(bank, source);
+  const make = (wordId, meaning) => early((day, extra) => answer(wordId, "n.", meaning, day, extra));
+  const {states} = read([...make("apple", "蘋果"), ...make("river", bank.words.find(w => w.id === "river").chineseMeanings[0])]);
+  const snap = {catalog, states};
+  assert.deepEqual([...masteredOnCard(bank, snap)].sort(), ["apple", "river"]);
+  const newer = structuredClone(bank), cells = newer.words.find(w => w.id === "apple");
+  cells.chineseMeanings = ["n. 蘋果"];
+  assert.deepEqual([...masteredOnCard(newer, snap)].sort(), ["apple", "river"], "a label only");
+  cells.chineseMeanings = ["蘋果", "蘋果樹"];
+  assert.deepEqual([...masteredOnCard(newer, snap)], ["river"]);
+  for (const none of [null, undefined, {}, {catalog: null, states}]) assert.equal(masteredOnCard(bank, none).size, 0);
+});
+
+// Known and kept: the word's own older rule ignores spelling, the card does not. Neither is lowered.
+test("the other way round: a word can be mastered while its card is not", () => {
+  const {bank, source} = makeFixture(), {catalog, read} = views(bank, source);
+  const rows = [0, 1, 2, 3, 4].flatMap(day => ["zh-en", "en-zh"].map(skill => answer("apple", "n.", "蘋果", day, {skill})));
+  const levels = events => [read(events).word("apple"), read(events).senses("apple")];
+  assert.deepEqual(levels(rows), [3, 3]);
+  rows.push(answer("apple", "n.", "蘋果", 5, {skill: "spelling", isCorrect: false}));
+  assert.deepEqual(levels(rows), [3, 2]);
+  const {states} = read(rows), before = analyze(bank, [], rows, start, catalog);
+  assert.equal(raiseReport(before, masteredOnCard(bank, {catalog, states})), before);
 });

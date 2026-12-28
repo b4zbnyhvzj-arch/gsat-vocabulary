@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {DAY, masteryRatio} from "../mastery.js";
-import {analyze, filterReview} from "../review.js";
+import {analyze, filterReview, masteredOnCard, raiseReport} from "../review.js";
 import {replaySenses, senseView} from "../sense-mastery.js";
 import {reconcileCatalog, resolveEvent} from "../sense-model.js";
 
@@ -31,7 +31,7 @@ const right = (day, extra) => answer(day, true, extra), wrong = (day, extra) => 
 const drill = {mode: "drill"}, retest = {mode: "smart", first: false, attempt: 1};
 function look(events, wordId = "harvest") {
   const states = replaySenses({catalog, events, bindings: events.map(e => resolveEvent(e, catalog)).filter(Boolean), decisions: []});
-  const report = analyze(bank, [], events, MON + 30 * DAY, catalog);
+  const report = raiseReport(analyze(bank, [], events, MON + 30 * DAY, catalog), masteredOnCard(bank, {catalog, states}));
   return {report, item: report.items.find(i => i.wordId === wordId), view: senseView(catalog.words.find(w => w.wordId === wordId), states)};
 }
 // The level on the card and the one behind the percentages.
@@ -136,24 +136,30 @@ test("a word with several meanings", () => {
 // Seven right answers on Monday, the last one spelled, and one on Tuesday.
 const early = extra => [...Array.from({length: 6}, () => right(0, extra)), right(0, {...extra, skill: "spelling"}), right(TUE, extra)];
 
-test("mastered early: rises in two days, falls more easily, and only the card counts it", () => {
-  const card = events => look(events).view.senses[0].level;
+test("mastered early: rises in two days, falls more easily, and every number follows the card", () => {
+  const card = level;
   says("可能第 2 天就變成已掌握");
   says("例：星期一考了 harvest 很多次，包括拼字，全部答對。星期二又答對，可能當天就變成已掌握。");
   assert.deepEqual([card(early().slice(0, -1)), card(early())], [2, 3]);
-  says("就算當天第一次答對，後來在另一輪答錯，也會變回鞏固中");
+  says("就算當天第一次答對，後來在另一輪答錯，那個意思也會變回鞏固中");
   assert.equal(card([...early(), wrong(TUE)]), 2);
   says("降級後可能要多答對幾天，才會回到已掌握");
   says("還沒湊滿 3 天的話，可能要多答對幾天");
   // Monday began with a miss, so only Tuesday counts as a day. One more right day is not enough.
   const slow = [wrong(0), ...early(), wrong(WED), right(THU), right(FRI)];
   assert.deepEqual([-3, -2, -1, slow.length].map(end => card(slow.slice(0, end))), [3, 2, 2, 3]);
-  says("單字卡會寫「已掌握 2／2 義」，但算百分比時，這個字還是鞏固中，只算半個");
+  says("單元、首頁和錯題本的數字，也會跟著單字卡一起算");
+  says("單字卡會寫「已掌握 2／2 義」，算百分比時，這個字也算 1 個");
   const both = ["地址", "處理"].flatMap(meaning => early({wordId: "address", meaning}));
   const {view, item, report} = look(both, "address");
-  assert.deepEqual([view.mastered, view.total, item.category], [2, 2, "consolidating"]);
-  assert.equal(filterReview(report, {view: "all"}).stats.masteryRatio, .5 / bank.words.length);
-  assert.equal(look(early()).item.category, "consolidating", "a word with one meaning too");
+  assert.deepEqual([view.mastered, view.total, item.category], [2, 2, "mastered"]);
+  assert.equal(filterReview(report, {view: "all"}).stats.masteryRatio, 1 / bank.words.length);
+  assert.equal(look(early()).item.category, "mastered", "a word with one meaning too");
+  says("整個單字也就不再算已掌握，算百分比時通常只算半個");
+  const less = look([...both, wrong(TUE, {wordId: "address", meaning: "地址"})], "address");
+  assert.deepEqual([less.view.mastered, less.item.category], [1, "consolidating"]);
+  assert.equal(filterReview(less.report, {view: "all"}).stats.masteryRatio, .5 / bank.words.length);
+  assert.ok(!plain.includes("還不會把它算成已掌握"));
   says("每個意思都湊滿 3 個不同的日子答對後，就和一般情況一樣了");
   const full = [...both, ...["地址", "處理"].map(meaning => right(WED, {wordId: "address", meaning}))];
   assert.equal(look(full, "address").item.category, "mastered");

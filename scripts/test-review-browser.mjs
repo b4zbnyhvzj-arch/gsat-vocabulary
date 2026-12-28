@@ -301,7 +301,7 @@ async function exercise() {
   let stale=false;
   try { await engine.resume(); } catch { stale=true; }
   check(stale,"stale tab permitted");
-  await wait(async()=> (await caches.keys()).some(k=>k.includes("v0.19.32")),"sw install");
+  await wait(async()=> (await caches.keys()).some(k=>k.includes("v0.19.33")),"sw install");
   for(const path of ["review","review-session","mastery","confusion","learning-record","review-scheduler","sense-model","sense-migration","sense-mastery-config","sense-mastery","adaptive-config","adaptive-quiz","sense-review"])
     await wait(async()=>!!await caches.match("/"+path+".js"),"offline "+path);
   await navigator.serviceWorker.ready;
@@ -3200,9 +3200,14 @@ async function exerciseLevelGuide({send, js, go}) {
     const {createLearningData}=await import("/learning-data.js"), {reviewEngine}=await import("/review.js");
     const engine=reviewEngine(createLearningData(localStorage,navigator.locks),null);
     for(const [n,[i,answer]] of [[0,1],[0,0],[1,1],[2,0]].entries()) await engine.quiz({id:"s"+n,wordId:"w"+i,unitId:"u",skill:"zh-en",meaning:words[i].chineseMeanings[0],partOfSpeech:"n.",english:words[i].english,attempt:0,
-      options:[i,3,4,5].map((k,at)=>({wordId:"w"+k,text:words[k].english,isCorrect:!at}))},answer,{sessionId:"s"+n,mode:"基礎",now:Date.now()-9e5+n*1000,upload:false},{id:"q"+n,unitId:"u",totalQuestions:0,correctCount:0});`);
+      options:[i,3,4,5].map((k,at)=>({wordId:"w"+k,text:words[k].english,isCorrect:!at}))},answer,{sessionId:"s"+n,mode:"基礎",now:Date.now()-9e5+n*1000,upload:false},{id:"q"+n,unitId:"u",totalQuestions:0,correctCount:0});
+    // "window" is missed once, then mastered early: seven right on one day, the last one spelled, and one on the next.
+    for(const [n,[day,answer]] of [[3,1],...Array(6).fill([2,0]),[2,"window"],[1,0]].entries()) await engine.quiz({id:"e"+n,wordId:"w5",unitId:"u",skill:answer==="window"?"spelling":"zh-en",meaning:"義5",partOfSpeech:"n.",english:"window",attempt:0,
+      options:[5,2,3,4].map((k,at)=>({wordId:"w"+k,text:words[k].english,isCorrect:!at}))},answer,{sessionId:"e"+n,mode:"基礎",now:Date.now()-day*864e5+n*1000,upload:false},{id:"r"+n,unitId:"u",totalQuestions:0,correctCount:0});`);
   await go("");
   await wait("document.querySelector('.unit-row') && document.querySelector('#home-review-action').getClientRects().length","home");
+  // The card of "window" says 已掌握, so the unit, the home page and 錯題本 count it as well.
+  await wait(`document.querySelector(".unit-mastery-tag").title.includes("已掌握 1 字") && document.querySelector("#home-review-meta").textContent.includes("已掌握 1")`,"unit and home count the word mastered on its card");
   const HOME="#home-review-card .level-help", REVIEW="#review-summary-line .level-help", CARD="#study-senses .level-help", SETTINGS="#settings-level-guide";
   const visit=async(q,label)=>{
     check(!await js(`return ${G}.open`),"opened by itself: "+label);
@@ -3231,6 +3236,10 @@ async function exerciseLevelGuide({send, js, go}) {
   // shot: end
   await click("#level-guide-sheet [data-close-sheet]"); await closed(HOME,"home");
   await click("#review-tab"); await wait("document.querySelector('#review-list .review-word-btn') && !document.querySelector('#review-screen').hasAttribute('aria-busy')","list"); await pause(350);
+  check(await js(`return document.querySelector("#review-mastered-count").textContent==="1"`),"錯題本 counts it too");
+  await js(`[...document.querySelectorAll('#review-list .review-word-btn')].find(b=>b.textContent==="window").click()`);
+  await wait("document.querySelector('#study-senses .learn-sense-lv')?.textContent==='Lv3 已掌握'","the card itself"); await pause(400);
+  await click("#study-close"); await wait("!document.querySelector('#review-screen').hidden && !document.querySelector('#review-screen').hasAttribute('aria-busy')","back to the list"); await pause(350);
   await visit(REVIEW,"review");
   await js(`${G}.dispatchEvent(new MouseEvent("click",{bubbles:true}))`); await closed(REVIEW,"review");
   await js(`[...document.querySelectorAll('#review-list .review-word-btn')].find(b=>b.textContent==="harvest").click()`);

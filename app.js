@@ -5,7 +5,7 @@ import {production, defaultSheet} from "./environment.js";
 import {deviceStore, registerDevice, syncService} from "./device-sync.js";
 import {play, replaySpeech, startSpeech, finishSpeech, stopSpeech, endPromptRetries, speechLog} from "./pronunciation.js";
 import {studyCard, completeStudyColumns, keepUnreadStudy, readSheets, readSenseExamples, parseStoredSenseExamples, verifySource, headers, prepareSheets, authorize, prepareIdentity, senseSource, writeSyncStorageAtomically} from "./sheets.js";
-import {questionSource, quizInProgress, quizPlan, resumeQuiz, missedQuestion, scoreId, BANK_CHANGED, reviewEngine, senseReviewEngine, senseView, selectReview, filterReview, recommendReview, REVIEW} from "./review.js";
+import {questionSource, quizInProgress, quizPlan, resumeQuiz, missedQuestion, scoreId, BANK_CHANGED, reviewEngine, senseReviewEngine, senseView, selectReview, filterReview, recommendReview, masteredOnCard, raiseReport, raiseSummary, REVIEW} from "./review.js";
 import {selectSenses, recommendSenses} from "./sense-review.js";
 import {migrateSenses, rollbackSenseMigration, restoreSenseBackup} from "./sense-migration.js";
 import {quizSenseExamples, resolveEvent, senseExamplesFor} from "./sense-model.js";
@@ -852,6 +852,7 @@ async function querySenseState(bank) {
     return {
       ...report,
       enabled: true,
+      mastered: masteredOnCard(bank, snap),
       catalogByWord: senseCatalogCache.catalogByWord,
       states: senseCatalogCache.states,
     };
@@ -859,6 +860,17 @@ async function querySenseState(bank) {
     reportSenseReadError("讀取詞義報告", error);
     return { enabled: false, readError: error, items: [], cards: [], legacy: [], now: Date.now() };
   }
+}
+
+// What the unit progress, the home page and 錯題本 count. A word that is mastered on its card
+// is mastered here too, so every number agrees with the card.
+async function readReviewState(bank) {
+  const [report, saved, senseReport] = await Promise.all([
+    engine().query(bank),
+    resolveActiveSession(),
+    querySenseState(bank),
+  ]);
+  return [senseReport.mastered ? raiseReport(report, senseReport.mastered) : report, saved, senseReport];
 }
 
 function refreshReviewReminder({ force = false } = {}) {
@@ -881,11 +893,7 @@ function refreshReviewReminder({ force = false } = {}) {
           return reminderState;
         }
       }
-      const [report, saved, senseReport] = await Promise.all([
-        engine().query(bank),
-        resolveActiveSession(),
-        querySenseState(bank),
-      ]);
+      const [report, saved, senseReport] = await readReviewState(bank);
       if (seq !== reminderSeq || activeBank !== bank) return reminderState;
       if (!senseReport?.readError) reviewBundle = {bank, report, saved, senseReport, epoch: reviewEpoch};
       return applyReviewReminder(report, saved, senseReport);
@@ -2060,7 +2068,13 @@ function recordQuizTiming(index, timing, saved) {
 }
 
 function loadSummary(finished, activeEngine) {
-  finished.finishPromise = activeEngine.finish(finished.id).then(summary => {
+  finished.finishPromise = activeEngine.finish(finished.id).then(async summary => {
+    // Rounds by sense already read the levels of the word card.
+    if (!finished.senseMode) try {
+      summary = raiseSummary(summary, masteredOnCard(activeBank, await senseEngine().snapshot()));
+    } catch (error) {
+      reportSenseReadError("整理複習結果", error);
+    }
     finished.summary = summary;
     return summary;
   }).catch(err => {
@@ -3486,11 +3500,7 @@ async function renderReview() {
       await ensureSenseMigration(bank);
       const epoch = reviewEpoch;
       const token = await reviewToken();
-      const [report, saved, senseReport] = await Promise.all([
-        engine().query(bank),
-        resolveActiveSession(),
-        querySenseState(bank),
-      ]);
+      const [report, saved, senseReport] = await readReviewState(bank);
       const settled = token && sameToken(token, await reviewToken()) && snapshot.token.every((value, i) => value === token[i]);
       if (left()) return;
       const current = settled && bank === activeBank && epoch === reviewEpoch;
