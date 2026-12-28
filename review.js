@@ -57,7 +57,7 @@ function historyIndex(events, catalog) {
     const n = sessions.get(e.sessionId);
     if (n != null) ages.set(id, sessions.size - 1 - n);
   }
-  return {groups, counter, wordLevels, states, previous, misses, counts, pairs, recentPairs, lastReview, ages, dailyDone};
+  return {groups, counter, bankToken: catalog?.bankToken, wordLevels, states, previous, misses, counts, pairs, recentPairs, lastReview, ages, dailyDone};
 }
 
 function wordSenses(word, preferred) {
@@ -104,10 +104,12 @@ function hasUnresolvedMistake(mistake, last, missCount) {
 }
 
 function reportFor(bank, mistakes, index, now = Date.now()) {
-  const {groups, counter, wordLevels, states, previous, misses, counts, pairs, recentPairs, lastReview, ages, dailyDone} = index;
+  const {groups, counter, bankToken, wordLevels, states, previous, misses, counts, pairs, recentPairs, lastReview, ages, dailyDone} = index;
   const errors = new Map(mistakes.filter(validMistake).map(m => [m.wordId, m]));
   const books = new Map(bank.units.map(u => [u.id, u.textbook]));
   const playable = reviewQuestions(bank);
+  // An older catalog can lack a meaning the bank has now. Then every present cell decides.
+  const matching = bankToken !== undefined && bankToken === JSON.stringify(bank);
   const items = [];
   const cooldown = lastReview && Math.abs(now - Date.parse(lastReview.at)) < REVIEW.cooldown
     ? lastReview.sessionId : null;
@@ -134,7 +136,7 @@ function reportFor(bank, mistakes, index, now = Date.now()) {
       }
     }
     const untested = !last && !missCount;
-    const own = counter.sensesOf(wordId);
+    const own = matching ? counter.sensesOf(wordId) : null;
     const aggregate = overall(abilities.map(a => ({...a, available: a.supported})), wordLevels.get(wordId),
       own && counter.proofsOf(own).every(proven));
     const assessment = untested ? "untested" : !aggregate.complete ? "unavailable" :

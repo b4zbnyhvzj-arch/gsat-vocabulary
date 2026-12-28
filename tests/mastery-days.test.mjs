@@ -184,3 +184,35 @@ test("the word engine follows the stored catalog, and goes on without it when it
   assert.equal(await level(), 3);
   assert.equal(reads, 2, "the unreadable moment is not remembered");
 });
+
+test("a meaning added or removed while the migration waits already counts for the whole word", async () => {
+  const miss = {isCorrect: false};
+  for (const [name, cells, stale, migrated] of [
+    ["another cell", ["蘋果", "蘋果樹"], 2, 2], ["the same cell", ["蘋果；蘋果樹"], 2, 2],
+    ["a label only", ["n. 蘋果"], 3, 3], ["unchanged", ["蘋果"], 3, 3]]) {
+    const {bank, source} = makeFixture(), old = reconcileCatalog(bank, source, null);
+    const rows = [0, 1, 2].map(day => answer("apple", "n.", "蘋果", day));
+    bank.words.find(w => w.id === "apple").chineseMeanings = cells;
+    const next = reconcileCatalog(bank, source, old.map);
+    let generation = 1, sequence = 0;
+    const engine = reviewEngine({withRecords: (_, action) => action({mistakes: () => [], history: async () => rows,
+      sequence: async () => ++sequence, senseGeneration: async () => generation, senseCatalog: async g => g === 1 ? old : next})}, null);
+    const item = async () => (await engine.query(bank)).items.find(i => i.wordId === "apple");
+    assert.equal((await item()).level, stale, name + ", old catalog");
+    generation = 2;
+    assert.equal((await item()).level, migrated, name + ", new catalog");
+    if (stale === 3) continue;
+    // The new meaning can be learned before and after the migration alike.
+    rows.push(...[3, 4, 5].map(day => answer("apple", "n.", cells.at(-1), day)));
+    for (generation of [1, 2]) assert.deepEqual([(await item()).level, (await item()).category], [3, "mastered"], name);
+    rows.push(answer("apple", "n.", cells.at(-1), 6, miss));
+    for (generation of [1, 2]) assert.equal((await item()).level, 2, name + ", missed");
+  }
+  // A meaning that is gone from the bank holds nothing back.
+  const {bank, source} = makeFixture(), address = bank.words[0], {sense} = bank.quizSettings.wordSettings.address;
+  const old = reconcileCatalog(bank, source, null);
+  Object.assign(address, {chineseMeanings: [sense.meaning], senses: [sense], partOfSpeech: "n."});
+  delete address.verbForms;
+  const rows = [0, 1, 2].map(day => answer("address", "n.", sense.meaning, day));
+  assert.equal(analyze(bank, [], rows, start, old).items[0].level, 3);
+});

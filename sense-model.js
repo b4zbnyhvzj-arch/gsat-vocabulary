@@ -386,7 +386,8 @@ const piecesOf = ({partOfSpeech, meaning}) => {
 
 // Which senses an answer, or a cell of the bank, speaks for. The word view and the sense
 // view both ask here, so they always count the same days. A cell can hold several senses:
-// a question on the whole cell speaks for each. Words without catalog senses use their text.
+// a question on the whole cell speaks for each. Words without catalog senses use their text,
+// and so does a meaning the catalog does not know yet: a migration can wait for a review to end.
 export function senseMapping(catalog) {
   const words = new Map(), cache = new Map();
   for (const word of catalog?.words ?? []) if (word.senses.length)
@@ -397,7 +398,8 @@ export function senseMapping(catalog) {
   }
   function resolve({wordId,partOfSpeech,meaning}) {
     const pieces = piecesOf({partOfSpeech,meaning}), own = words.get(wordId);
-    if (!own) return pieces.map(p=>senseKey({wordId,partOfSpeech:p.pos,meaning:p.gloss}));
+    const byText = p=>senseKey({wordId,partOfSpeech:p.pos,meaning:p.gloss});
+    if (!own) return pieces.map(byText);
     const {word,former} = own;
     const find = ({pos,gloss}) => {
       const fits = (p,g) => g===gloss && (!pos || p===pos);
@@ -411,9 +413,9 @@ export function senseMapping(catalog) {
     if (word.kind==="phrase") {
       // A phrase is one sense, however many cells it has and whatever label they carry.
       const all = new Set(piecesOf({partOfSpeech:"phr.",meaning:word.senses[0].meaningZh}).map(p=>p.gloss));
-      return pieces.every(p=>all.has(p.gloss)) ? [word.senses[0].senseId] : [];
+      if (pieces.every(p=>all.has(p.gloss))) return [word.senses[0].senseId];
     }
-    return [...new Set(pieces.flatMap(find))];
+    return [...new Set(pieces.flatMap(p=>{ const known = find(p); return known.length ? known : [byText(p)]; }))];
   }
   return {
     // Null for a word without catalog senses.
