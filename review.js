@@ -3,7 +3,7 @@ import {buildSession, current, quizInProgress, nextSession, summary,
   quizQuestionCheck, reviewQuestionCheck, targetChange, dropChanged, BANK_CHANGED} from "./review-session.js";
 export {questionSource, quizInProgress, quizPlan, resumeQuiz, missedQuestion, scoreId, reviewStillFits, BANK_CHANGED} from "./review-session.js";
 import {recordAnswer, randomId, skillKey, senseKey, senseSkillKey, independentRecall} from "./learning-record.js";
-import {masteryIndex, mastery, overall, masteryRatio, schoolDay, DAY, MASTERY} from "./mastery.js";
+import {masteryIndex, mastery, proofKeys, overall, masteryRatio, schoolDay, DAY, MASTERY} from "./mastery.js";
 import {schedule} from "./review-scheduler.js";
 import {confusions} from "./confusion.js";
 import {reviewQuestions} from "./quiz.js";
@@ -25,7 +25,7 @@ const categories = Object.keys(REVIEW.shares);
 function historyIndex(events) {
   const counts = {answers: events.length, correct: 0, first: 0, retries: 0, unknown: 0};
   const states = new Map(), previous = new Map(), misses = new Map(), sessions = new Map();
-  const wordLevels = new Map();
+  const wordLevels = new Map(), proofs = new Map();
   const dailyDone = new Map();
   let lastReview;
   const groups = masteryIndex(events, (e, key) => {
@@ -41,7 +41,7 @@ function historyIndex(events) {
     if (e.mode === "daily" && e.skill === "en-zh") dailyDone.set(e.wordId, schoolDay(Date.parse(e.at)));
     if (e.mode === "daily" || modes.includes(e.mode)) lastReview = e;
     states.set(key, e.schedule ?? schedule(states.get(key), e));
-  }, wordLevels);
+  }, wordLevels, proofs);
   const recentPairs = new Map();
   const pairs = confusions(events, (id, at) => {
     if (!recentPairs.has(id)) recentPairs.set(id, []);
@@ -57,7 +57,7 @@ function historyIndex(events) {
     const n = sessions.get(e.sessionId);
     if (n != null) ages.set(id, sessions.size - 1 - n);
   }
-  return {groups, wordLevels, states, previous, misses, counts, pairs, recentPairs, lastReview, ages, dailyDone};
+  return {groups, proofs, wordLevels, states, previous, misses, counts, pairs, recentPairs, lastReview, ages, dailyDone};
 }
 
 function wordSenses(word, preferred) {
@@ -104,7 +104,7 @@ function hasUnresolvedMistake(mistake, last, missCount) {
 }
 
 function reportFor(bank, mistakes, index, now = Date.now()) {
-  const {groups, wordLevels, states, previous, misses, counts, pairs, recentPairs, lastReview, ages, dailyDone} = index;
+  const {groups, proofs, wordLevels, states, previous, misses, counts, pairs, recentPairs, lastReview, ages, dailyDone} = index;
   const errors = new Map(mistakes.filter(validMistake).map(m => [m.wordId, m]));
   const books = new Map(bank.units.map(u => [u.id, u.textbook]));
   const playable = reviewQuestions(bank);
@@ -118,9 +118,11 @@ function reportFor(bank, mistakes, index, now = Date.now()) {
     const pairCount = recentPairs.get(wordId)?.filter(t => now - t <= REVIEW.confusionDays * DAY).length ?? 0;
     const abilities = [];
     for (const sense of wordSenses(word, bank.quizSettings.wordSettings[wordId]?.sense)) {
+      const known = proofKeys({wordId, ...sense}).map(id => proofs.get(id));
+      const untouched = mastery(null, known.every(Boolean) ? known : []);
       for (const skill of types) {
         const spec = {wordId, ...sense, skill};
-        const key = skillKey(spec), m = groups.get(key) ?? mastery();
+        const key = skillKey(spec), m = groups.get(key) ?? untouched;
         const available = !!playable(word, spec);
         const assessment = !available ? "unavailable" : !m.total ? "untested" :
           m.assessed ? "assessed" : "insufficient";
@@ -200,7 +202,7 @@ function priority(item, a, report, rotate) {
     errorRate: 5 * (1 + m.recentErrors) / (2 + m.samples),
     errors: Math.min(2, m.recentErrors * .6),
     confusion: Math.min(2, item.pairCount * .6),
-    evidence: Math.max(0, 1 - m.valid / MASTERY.master.count),
+    evidence: Math.max(0, 1 - m.valid / MASTERY.evidence),
     spacing: Math.min(4, Math.log2(1 + days / interval)),
     rotation: Math.log2(1 + (item.sessionsSince ?? 0)),
     cooldown: recent ? (report.cooldown && item.last.sessionId === report.cooldown ? -12 : -3) : 0,

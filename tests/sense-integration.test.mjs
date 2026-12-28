@@ -300,16 +300,16 @@ test("authorized static single-sense context closes Lv0 to Lv3 over separate day
   const first=await migrate();
   const id=(await engine.snapshot()).catalog.words[1].senses[0].senseId;
   const levels=[0];
-  for(let i=0;i<8;i++){
+  for(let i=0;i<3;i++){
     const now=Date.UTC(2026,0,i+1);
-    const [q]=(await engine.plan(bank,{unitIds:["u"],senseIds:[id],limit:1,now,random:()=>0})).questions;
-    if(i===5) assert.equal(q.skill,"context-sense");
+    const [q]=(await engine.plan(bank,{unitIds:["u"],senseIds:[id],limit:1,now,random:()=>i===2 ? .99 : 0})).questions;
+    if(i===2) assert.equal(q.skill,"context-sense");
     await engine.quiz(q,q.skill==="spelling"?"apple":q.options.findIndex(o=>o.isCorrect),
       {mode:"quiz",sessionId:"r"+i,now},{id:"r"+i,unitId:"u",totalQuestions:0,correctCount:0});
     assert.deepEqual(await migrate(),{...first,changed:false});
     levels.push((await engine.snapshot()).states.get(id).mastery);
   }
-  assert.deepEqual(levels,[0,0,1,1,1,2,2,2,3]);
+  assert.deepEqual(levels,[0,1,2,3]);
   assert.equal(meta.filter(r=>r.id[2]==="backup").length,1);
 });
 
@@ -345,10 +345,10 @@ test("reviewed polysemy mappings unlock Lv3 only for the intended sense",async()
     const senses=(await engine.snapshot()).catalog.words[0].senses;
     assert.deepEqual(senses.map(s=>s.examples.filter(e=>e.quizAllowed).map(e=>e.exampleId)),[["home"],["issue"],[],[]]);
     const id=senses[0].senseId, levels=[0];
-    for(let i=0;i<8;i++){
+    for(let i=0;i<3;i++){
       const now=Date.UTC(2026,0,i+1);
-      const [q]=(await engine.plan(bank,{unitIds:["u"],senseIds:[id],limit:1,now,random:()=>0})).questions;
-      if(i===5){
+      const [q]=(await engine.plan(bank,{unitIds:["u"],senseIds:[id],limit:1,now,random:()=>i===2 ? .99 : 0})).questions;
+      if(i===2){
         assert.equal(q.skill,"context-sense");
         assert.equal(q.exampleId,"home");
         assert.equal(q.prompt,"Write your address here.");
@@ -359,7 +359,7 @@ test("reviewed polysemy mappings unlock Lv3 only for the intended sense",async()
       levels.push(states.get(id).mastery);
       assert.ok(senses.slice(1).every(s=>states.get(s.senseId).mastery===0));
     }
-    assert.deepEqual(levels,[0,0,1,1,1,2,2,2,3]);
+    assert.deepEqual(levels,[0,1,2,3]);
   }
 });
 
@@ -483,7 +483,7 @@ test("a v0.17.0 device upgrades once: merged answers stay as unassigned history 
   assert.deepEqual((await engine.snapshot()).catalog.words, catalog.words);
 });
 
-test("a sense without sentences reaches Lv3 by spelling and keeps it after a sentence is added", async () => {
+test("a sense without sentences reaches Lv3 in three days and keeps it after a sentence is added", async () => {
   const {bank, source, data} = createMockSenseData(makeRealFixture());
   const engine = senseReviewEngine(data, null);
   const migrate = () => data.withSense(null, tx => migrateSenses(tx, bank, source));
@@ -494,14 +494,14 @@ test("a sense without sentences reaches Lv3 by spelling and keeps it after a sen
   assert.deepEqual(first.insights[first.questions[0].id], {level: 0, reason: "new", senseIndex: 1, senseTotal: 1});
   assert.deepEqual(first.mix, {new: 1, strengthen: 0, consolidate: 0, check: 0});
   const events = [], levels = [];
-  for (let i = 0; i < 8; i++) {
+  for (let i = 0; i < 3; i++) {
     const now = Date.UTC(2026, 0, i + 1);
     const {questions: [q]} = await engine.plan(bank, {unitIds: ["u"], senseIds: [id], limit: 1, now, random: () => .5});
     events.push((await engine.quiz(q, respond(q, true), {sessionId: "r" + i, mode: "quiz", now}, progress(i))).event);
     levels.push((await engine.snapshot()).states.get(id).mastery);
   }
-  assert.deepEqual(levels, [0, 1, 1, 1, 2, 2, 2, 3]);
-  assert.ok(events.slice(2, 5).some(e => e.skill === "en-zh"));
+  assert.deepEqual(levels, [1, 2, 3]);
+  assert.deepEqual(events.map(e => e.skill), ["zh-en", "en-zh", "spelling"]);
   const summary = await engine.adaptiveSummary(first.beforeStates, events);
   assert.deepEqual(summary, {up: [{wordId: "apple", senseId: id, from: 0, to: 3}], down: [], same: []});
   assert.deepEqual(adaptiveSummary(first.beforeStates, (await engine.snapshot()).states, events), summary);
@@ -510,15 +510,17 @@ test("a sense without sentences reaches Lv3 by spelling and keeps it after a sen
   source.content = {entries: {apple: {examples: {one: {sentence: "Eat an apple.", quizAllowed: true}}}}};
   assert.equal((await migrate()).changed, true);
   assert.equal((await engine.snapshot()).states.get(id).mastery, 3);
-  // After a miss, the sentence now exists, so Lv3 needs context again.
+  // The sentence now exists, so it can be asked too, but one right day of any kind is enough.
   const now = Date.UTC(2026, 1, 1);
   const [q] = (await engine.plan(bank, {unitIds: ["u"], senseIds: [id], now, random: () => 0})).questions;
   await engine.quiz(q, respond(q, false), {sessionId: "miss", mode: "quiz", now}, progress(9));
   assert.equal((await engine.snapshot()).states.get(id).mastery, 2);
-  assert.equal((await engine.plan(bank, {unitIds: ["u"], senseIds: [id], now, random: () => 0})).questions[0].skill, "context-sense");
+  assert.equal((await engine.plan(bank, {unitIds: ["u"], senseIds: [id], now, random: () => .99})).questions[0].skill, "context-sense");
+  await engine.quiz({...q, id: "again", rootId: "again"}, respond(q, true), {sessionId: "again", mode: "quiz", now: now + 86400000}, progress(10));
+  assert.equal((await engine.snapshot()).states.get(id).mastery, 3);
 });
 
-test("a paused v0.17.0 catalog never promotes by spelling only to demote after re-enabling", async () => {
+test("a paused v0.17.0 catalog keeps the same level after re-enabling", async () => {
   for (const quizAllowed of [true, false]) {
     const {bank, source, data, meta} = createMockSenseData();
     const engine = senseReviewEngine(data, null);
@@ -531,15 +533,15 @@ test("a paused v0.17.0 catalog never promotes by spelling only to demote after r
     assert.equal(sense.examples.some(e => e.quizAllowed), quizAllowed);
     const level = async () => (await engine.snapshot()).states.get(sense.senseId).mastery;
     const {questions: [template]} = await engine.plan(bank, {unitIds: ["u"], senseIds: [sense.senseId], limit: 1, random: () => 0});
-    for (let i = 0; i < 8; i++) {
-      const skill = i === 6 ? "spelling" : "zh-en";
+    for (let i = 0; i < 3; i++) {
+      const skill = i === 2 ? "spelling" : "zh-en";
       const q = {...template, id: "old" + i, rootId: "old" + i, skill, ...(skill === "spelling" ? {options: []} : {})};
       await engine.quiz(q, respond(q, true), {sessionId: "o" + i, mode: "quiz", now: Date.UTC(2026, 0, i + 1)}, progress(i));
     }
-    assert.equal(await level(), 2);
+    assert.equal(await level(), 3);
     assert.equal((await migrate()).paused, true);
     assert.equal((await migrate({forceEnable: true})).changed, true);
-    assert.equal(await level(), quizAllowed ? 2 : 3);
+    assert.equal(await level(), 3);
   }
 });
 

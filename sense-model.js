@@ -181,7 +181,7 @@ export function parseCandidates(word,source) {
 export const isSplitParent = entry => entry?.state === "retired" && entry.splitInto?.length > 0;
 
 // Generations at which a usable context sentence appeared, disappeared, and so
-// on. Replaying an answer against its own generation keeps past promotions.
+// on. Mastery no longer reads this, but versions up to v0.19.27 do.
 function trackContext(entry,available,generation) {
   const log = entry.contextGenerations;
   if (!log) entry.contextGenerations = available ? [0] : [];

@@ -388,7 +388,7 @@ function priority({age,recent},sense) {
     (1+config.importanceGain*(sense.importance ?? 0));
 }
 
-const isNew = state => !state?.lastAt && !state?.history?.length;
+const isNew = state => !state?.lastAt && !state?.history?.length && !state?.mastery;
 function reasonFor(state,level,{age,recent}) {
   if (recent) return "recent-mistake";
   if (isNew(state)) return "new";
@@ -405,9 +405,8 @@ function weighted(items,weight,random) {
   return items.at(-1);
 }
 
-function available(probe,id,level,state) {
+function available(probe,id,level) {
   const skills = config.skills[level].filter(skill=>probe(id,skill));
-  if (level === 2 && !state.stage?.contextHits && !state.stage?.spellingHits && skills.includes("context-sense")) return ["context-sense"];
   if (skills.length || level < 2) return skills;
   const fallback = ["spelling","zh-en"].find(skill=>probe(id,skill));
   return fallback ? [fallback] : [];
@@ -432,7 +431,7 @@ export function planAdaptive(ctx,scope) {
       if (senses && !senses.has(senseId)) continue;
       const state = ctx.states.get(senseId);
       const level = state?.mastery ?? 0;
-      const skills = available(probe,senseId,level,state);
+      const skills = available(probe,senseId,level);
       if (!skills.length) {
         skipped.push({wordId,senseId,reason:"unavailable"});
         continue;

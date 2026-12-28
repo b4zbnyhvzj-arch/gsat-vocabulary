@@ -1,14 +1,14 @@
 import {SENSE_MASTERY_CONFIG as config} from "./sense-mastery-config.js";
+import {newProof, countDay, proven, glossesOf} from "./mastery.js";
+import {independentRecall} from "./learning-record.js";
+import {normalizeGloss} from "./sense-model.js";
 export {config as SENSE_MASTERY_CONFIG};
-
-const emptyStage = () => ({hits: 0, days: [], contextHits: 0, spellingHits: 0, misses: 0});
-const schoolDay = at => Math.floor((Date.parse(at) + config.offsetHours * 3600000) / 86400000);
 
 export function initialState(senseId) {
   return {
     senseId, mastery: 0, history: [], correctCount: 0, wrongCount: 0,
-    correctStreak: 0, wrongStreak: 0, lastAt: null, hintIds: [], bySkill: {},
-    everWrong: false, unresolvedMistake: false, familiar: false, stage: emptyStage()
+    lastAt: null, hintIds: [], bySkill: {},
+    everWrong: false, unresolvedMistake: false, familiar: false, proof: newProof()
   };
 }
 
@@ -47,43 +47,20 @@ function takeSlot(event, senseId, roots, slots) {
   return true;
 }
 
-// The log lists generations where a context sentence appeared, then vanished.
-// Answers without a generation predate sense records. A v0.17.0 catalog has no
-// log, so it keeps the old context rule until migration writes one.
-function needsContext(log, event) {
-  if (!log) return true;
-  const generation = event.evidence?.generation ?? 0;
-  return log.filter(start => start <= generation).length % 2 === 1;
+// Lv1, 2 and 3 are one, two and three right days, in any kind of question. Before the
+// third a miss changes nothing. After it a miss costs Lv3 until the next right day.
+function grade(state, event) {
+  if (event.hinted || !countDay(state.proof, event)) return;
+  state.mastery = proven(state.proof) ? 3 : Math.min(state.proof.days, 2);
 }
 
-function grade(state, event, contextLog) {
-  const {mastery, stage} = state;
-  if (!event.isCorrect) {
-    state.correctStreak = 0;
-    stage.misses = ++state.wrongStreak;
-    if (!mastery || stage.misses < config.down[mastery]) return;
-    state.mastery--;
-  } else {
-    state.wrongStreak = stage.misses = 0;
-    if (event.hinted) {
-      state.correctStreak = 0;
-      return;
-    }
-    state.correctStreak++;
-    stage.hits++;
-    const day = schoolDay(event.at);
-    if (!stage.days.includes(day)) stage.days.push(day);
-    if (event.skill === "context-sense") stage.contextHits++;
-    // Spelling is proof only while the sense had no usable context sentence.
-    if (event.skill === "spelling" && !needsContext(contextLog, event)) stage.spellingHits++;
-    const hits = mastery === 1 ? state.correctStreak : stage.hits;
-    if (mastery === 3 || hits < config.up[mastery]) return;
-    if (mastery === 2 && (stage.days.length < config.days ||
-        (stage.contextHits < config.context && stage.spellingHits < config.spelling))) return;
-    state.mastery++;
-  }
-  state.stage = emptyStage();
-  state.correctStreak = state.wrongStreak = 0;
+// An ordinary question can show a whole cell, "a；b". It is bound to no single sense, and
+// a miss names none of them, but its day counts for each one, as it does for the word.
+function sensesInCell(event, word) {
+  if (!word || !independentRecall(event) || event.evidence) return [];
+  const parts = glossesOf(event);
+  if (parts.length < 2) return [];
+  return word.senses.filter(s => parts.some(p => p.partOfSpeech === s.pos && p.meaning === normalizeGloss(s.meaningZh)));
 }
 
 function eventOrder(a, b) {
@@ -99,7 +76,7 @@ export function replaySenses({catalog, events, bindings, decisions}) {
       owners.set(senseId, word.wordId);
     }
   }
-  const contextLogs = new Map((catalog.map?.entries ?? []).map(e => [e.senseId, e.contextGenerations]));
+  const words = new Map(catalog.words.map(w => [w.wordId, w]));
   const bound = new Map(bindings.map(b => [b.eventId, b.senseId]));
   const seen = new Set(), roots = new Set(), slots = new Set();
   const ordered = [...decisions].sort((a, b) => a.sequence - b.sequence || a.order - b.order);
@@ -116,10 +93,17 @@ export function replaySenses({catalog, events, bindings, decisions}) {
     applyBefore(event.order ?? 0);
     const id = event.evidence?.senseId ?? bound.get(event.id);
     const state = states.get(id);
-    if (!state || owners.get(id) !== event.wordId || seen.has(event.id)) continue;
+    if (seen.has(event.id)) continue;
+    if (!id) {
+      seen.add(event.id);
+      for (const {senseId} of sensesInCell(event, words.get(event.wordId)))
+        if (takeSlot(event, senseId, roots, slots)) grade(states.get(senseId), event);
+      continue;
+    }
+    if (!state || owners.get(id) !== event.wordId) continue;
     seen.add(event.id);
     record(state, event);
-    if (takeSlot(event, id, roots, slots)) grade(state, event, contextLogs.get(id));
+    if (takeSlot(event, id, roots, slots)) grade(state, event);
   }
   applyBefore(Infinity);
   return states;
@@ -146,7 +130,7 @@ export function senseView(catalogWord, states) {
     senses: catalogWord.senses.map(({senseId, pos, meaningZh}, i) => {
       const state = states?.get(senseId);
       return {senseId, index: i + 1, pos, meaningZh, level: state?.mastery ?? 0,
-        tested: Boolean(state?.history?.length)};
+        tested: Boolean(state?.history?.length || state?.proof?.tried.size)};
     })
   };
 }

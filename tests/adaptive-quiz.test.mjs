@@ -28,15 +28,15 @@ test("10,000 equal candidates by level, fixed seed",()=>{
   counts.forEach((n,i)=>assert.ok(Math.abs(n/100-ADAPTIVE_CONFIG.weights[i])<=2));
 });
 
-test("empty levels redistribute at exact weighted boundary, Lv2 prioritizes context",()=>{
+test("empty levels redistribute at exact weighted boundary, Lv2 mixes spelling and context",()=>{
   const {ctx,items,sample} = equal();
   sample.senseIds = [items[0].senseId,items[2].senseId];
   const pick = r=>planAdaptive(ctx,{...sample,random:()=>r}).questions[0];
   assert.equal(pick(.66).skill,"zh-en");
   assert.equal(pick(.67).skill,"context-sense");
-  ctx.states.get(items[2].senseId).stage.contextHits = 1;
-  const draws = [.8,.1,.1];
-  assert.equal(planAdaptive(ctx,{...sample,random:()=>draws.shift() ?? 0}).questions[0].skill,"spelling");
+  const second = r=>{ const draws = [.8,.1,r]; return planAdaptive(ctx,{...sample,random:()=>draws.shift() ?? 0}).questions[0].skill; };
+  assert.equal(second(.49),"spelling");
+  assert.equal(second(.51),"context-sense");
 });
 
 test("within-level weights for latest and corrected misses, time, untested and importance",()=>{

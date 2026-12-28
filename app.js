@@ -2697,7 +2697,7 @@ function createReviewRow(record) {
     tag.className = "review-meta-tag";
     tag.textContent = "尚未測驗";
     metadata.append(tag);
-  } else if (record.assessment === "insufficient") {
+  } else if (record.assessment === "insufficient" && record.level < 3) {
     const tag = document.createElement("span");
     tag.className = "review-meta-tag";
     tag.textContent = "證據不足";
@@ -2838,7 +2838,7 @@ function createReviewRow(record) {
     } else if (a.assessment === "untested") {
       status.textContent = "未測驗";
     } else if (a.assessment === "insufficient") {
-      status.textContent = (a.mastery.valid ? `Lv${a.mastery.level} · ` : "") + "證據不足";
+      status.textContent = (a.mastery.valid ? `Lv${a.mastery.level} · ` : "") + "作答未滿 3 次";
     } else {
       status.textContent = `Lv${a.mastery.level} · ${accuracyFormat.format(a.mastery.accuracy)}`;
     }
