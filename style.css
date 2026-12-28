@@ -171,6 +171,11 @@ body.is-tab-swiping {
   overflow-x: clip;
   overscroll-behavior-x: none;
 }
+/* The clip on body moves to the viewport, which other touch browsers still widen for a page
+   waiting on the right. WebKit on iOS never did, so it is left out. */
+@supports not (-webkit-touch-callout: none) {
+  html:has(> body.is-tab-swiping) { overflow-x: clip; }
+}
 
 .tab-swipe-active {
   will-change: transform;
@@ -701,6 +706,8 @@ body.is-focus-mode .update-banner { display: none; }
 }
 
 /* Home Today Review Reminder */
+#home.is-arriving { visibility: hidden; }
+.home-review-card.is-waiting :is(.home-review-meta, .mastery-bar, .home-review-actions) { visibility: hidden; }
 .home-review-card {
   display: flex;
   align-items: center;
@@ -1531,6 +1538,11 @@ body.is-selecting .unit-row .row-chevron { display: none; }
 .quiz-option.has-translation .quiz-option-text {
   font-size: 0.9375rem;
   line-height: 1.15;
+}
+
+/* Chinese options keep their size when the English word appears below. */
+.quiz-option.has-translation .quiz-option-text:lang(zh-Hant) {
+  font-size: 1.0625rem;
 }
 
 .quiz-option-translation {

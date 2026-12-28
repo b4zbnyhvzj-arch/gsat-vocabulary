@@ -301,7 +301,7 @@ async function exercise() {
   let stale=false;
   try { await engine.resume(); } catch { stale=true; }
   check(stale,"stale tab permitted");
-  await wait(async()=> (await caches.keys()).some(k=>k.includes("v0.19.25")),"sw install");
+  await wait(async()=> (await caches.keys()).some(k=>k.includes("v0.19.26")),"sw install");
   for(const path of ["review","review-session","mastery","confusion","learning-record","review-scheduler","sense-model","sense-migration","sense-mastery-config","sense-mastery","adaptive-config","adaptive-quiz","sense-review"])
     await wait(async()=>!!await caches.match("/"+path+".js"),"offline "+path);
   await navigator.serviceWorker.ready;
@@ -3067,7 +3067,112 @@ async function exerciseResultDrill() {
   check(kinds.zh===10 && kinds.adaptive>0 && kinds.review>0 && kinds.reopened>0,"every kind was seen: "+JSON.stringify(kinds));
 }
 
-async function run(scenario) {
+// Driven from outside, as a phone: only touch browsers widen the page during a swipe.
+async function exerciseTouchLayout({send, js, go}) {
+  const check=(v,label)=>{if(!v)throw Error(label)};
+  const pause=ms=>new Promise(r=>setTimeout(r,ms));
+  const wait=async(x,label)=>{ for(let i=0;i<250;i++){ if(await js(`return Boolean(${x})`)) return; await pause(20); } throw Error("wait "+label); };
+  const click=q=>js(`document.querySelector(${JSON.stringify(q)}).click()`);
+  const touch=(type,x,y=500)=>send("Input.dispatchTouchEvent",{type,touchPoints:type==="touchEnd"?[]:[{x,y}]});
+  await send("Emulation.setDeviceMetricsOverride",{width:390,height:844,deviceScaleFactor:1,mobile:true});
+  await send("Emulation.setTouchEmulationEnabled",{enabled:true});
+  // Every frame of the start and of a swipe. `slow` holds back whatever is read once the home page is there.
+  await send("Page.addScriptToEvaluateOnNewDocument",{source:`(()=>{
+    const slow=Number(sessionStorage.slow??0), request=navigator.locks.request.bind(navigator.locks);
+    navigator.locks.request=async(...a)=>{ const mistakes=document.querySelector("#unit-groups .unit-mistake-tag:not([hidden])");
+      if(slow && mistakes) await new Promise(r=>setTimeout(r,slow)); return request(...a); };
+    const seen=window.__starts=[]; const look=()=>{ const list=document.querySelector("#unit-groups .group-section"), card=document.querySelector("#home-review-card");
+      if(list?.getClientRects().length && getComputedStyle(list).visibility==="visible")
+        seen.push({at:performance.now(),top:Math.round(list.getBoundingClientRect().top),card:!card.hidden,text:document.querySelector("#home-review-title").textContent});
+      if(seen.length<400) requestAnimationFrame(look); }; requestAnimationFrame(look); })()`});
+  await go("manifest.webmanifest");
+  const seed=()=>js(`localStorage.clear(); const L=i=>String.fromCharCode(97+Math.floor(i/26),97+i%26);
+    const units=Array.from({length:16},(_,i)=>({id:"u"+i,name:"Unit "+i,textbook:"B"}));
+    const long=i=>"長毛象、猛獁象、非常巨大的東西、龐然大物、規模極大的事物"+i;
+    const words=Array.from({length:160},(_,i)=>({id:"w"+i,unitId:"u"+Math.floor(i/10),english:"word"+L(i),partOfSpeech:"n.",
+      chineseMeanings:[i%2?long(i):"義"+i],source:{material:"s",page:null},verificationStatus:"unverified"}));
+    localStorage["gsat-vocabulary:bank:v1"]=JSON.stringify({schemaVersion:1,units,words,quizSettings:{wordSettings:{},excludedPairs:[]}});
+    localStorage["gsat:auto"]="false";
+    localStorage["gsat-vocabulary:v1"]=JSON.stringify({mistakes:[],quizResults:[]});`);
+  const miss=()=>js(`const {words}=JSON.parse(localStorage["gsat-vocabulary:bank:v1"]), {createLearningData}=await import("/learning-data.js"), {reviewEngine}=await import("/review.js");
+    const engine=reviewEngine(createLearningData(localStorage,navigator.locks),null), now=Date.now()-3600000;
+    for(let i=0;i<20;i++) await engine.quiz({id:"q"+i,wordId:"w"+i,unitId:words[i].unitId,skill:"zh-en",meaning:words[i].chineseMeanings[0],partOfSpeech:"n.",english:words[i].english,attempt:0,
+      options:[0,1,5,9].map((k,a)=>({wordId:"w"+(i+k),text:words[i+k].english,isCorrect:!a}))},1,{sessionId:"s",mode:"基礎",now:now+i*1000,upload:false},{id:"r"+i,unitId:words[i].unitId,totalQuestions:0,correctCount:0});`);
+  const open=async()=>{ await go(""); await wait("document.querySelector('.unit-row') && !document.querySelector('#review-tab').disabled","startup"); };
+  const starts=async label=>{ await pause(1500); const all=await js("return window.__starts"); check(all.length>10,label+" was drawn");
+    const tops=[...new Set(all.map(f=>f.top))]; check(tops.length===1,label+" moves the list: "+tops); return all; };
+
+  // Without mistakes: no card and no empty place. The first opening also migrates the bank.
+  await seed(); await open(); await pause(500); await open();
+  const none=await starts("start without mistakes"); check(none.every(f=>!f.card),"no card without mistakes"); const bare=none[0].top;
+  await go("manifest.webmanifest"); await miss(); await open(); await pause(800);
+  await open(); const quick=await starts("start with mistakes");
+  check(quick.every(f=>f.card) && quick[0].top>bare+80,"the card is there from the first frame: "+JSON.stringify(quick[0]));
+  await js("sessionStorage.slow=500"); await open(); await wait("document.querySelector('#home-review-title').textContent.startsWith('建議練習')","slow card");
+  const slow=await starts("slow start"); check(slow[0].text.startsWith("正在整理") && slow.at(-1).text.startsWith("建議練習"),"the list does not wait for a slow card: "+slow[0].text);
+  await js("delete sessionStorage.slow"); await open(); await pause(600);
+
+  // Back from a unit, by button and by swipe, the list is where it was left. The page itself opens at the top.
+  const back={button:()=>click("#back-button"),swipe:async()=>{ await touch("touchStart",100); for(let x=120;x<=260;x+=20) await touch("touchMove",x); await touch("touchEnd"); }};
+  for(const [how,go] of Object.entries(back)) {
+    await js("scrollTo(0,300)"); const y=await js("return scrollY"); check(y>200,"home scrolls "+y);
+    await js("document.querySelectorAll('.unit-row')[8].click()"); await wait("!document.querySelector('#unit-detail').hidden","unit");
+    check(await js("return scrollY")===0,"unit opens at the top");
+    await go(); await wait("!document.querySelector('#home').hidden","home by "+how); await pause(400);
+    check(await js("return scrollY")===y,how+" back returns to the place: "+await js("return scrollY")+"/"+y);
+  }
+
+  // A finger to the right: the page is as wide as the screen in every frame, until everything is still.
+  const state="(()=>{const b=document.querySelector('#tab-bar').getBoundingClientRect(); return {wide:innerWidth,top:Math.round(b.top),y:Math.round(scrollY),left:Math.round(visualViewport.offsetLeft)};})()";
+  for(const [from,to,end] of [["review","home",320],["settings","review",320],["review","review",150]]) {
+    const label=from+" right to "+to; await click("#"+from+"-tab"); await pause(400); await js("scrollTo(0,60)"); await pause(50);
+    const before=await js("return "+state);
+    await js(`const f=window.__f=[]; window.__on=true; const k=()=>{ f.push(${state}); if(window.__on) requestAnimationFrame(k); }; k();`);
+    // Not on a switch or a menu, which keep their own gestures.
+    const y=await js("for(let y=300;y<700;y+=5) if(!document.elementFromPoint(110,y)?.closest('input,select,textarea,button,label,summary,.segmented,.ios-switch,.list-row')) return y;");
+    check(y,label+" has a free place"); await touch("touchStart",110,y); for(let x=120;x<=end;x+=10){ await touch("touchMove",x,y); await pause(12); }
+    const mid=await js("return {swiping:document.body.classList.contains('is-tab-swiping'),two:[...document.querySelectorAll('.tab-swipe-neighbor')].filter(e=>!e.hidden).length,..."+state+"}");
+    check(mid.swiping && mid.two===1,label+" drags two pages "+JSON.stringify(mid)); check(mid.y===before.y,label+" keeps the scroll "+mid.y+"/"+before.y);
+    if(from===to) await pause(120);
+    await touch("touchEnd"); await pause(600);
+    const frames=await js("window.__on=false; return window.__f"), bad=frames.find(f=>f.wide!==390 || f.top!==before.top || f.left);
+    check(!bad,label+" widens the page: "+JSON.stringify(bad)+" from "+JSON.stringify(before));
+    check(await js(`return !document.querySelector("${to==="home"?"#home":"#review-screen"}").hidden && document.documentElement.scrollWidth===390`),label+" arrives");
+  }
+
+  // 英選中: after a miss nothing gets lower, and the Chinese keeps its size.
+  await click("#units-tab"); await wait("!document.querySelector('#home').hidden","home again");
+  await js("document.querySelectorAll('.unit-row')[8].click(); const r=document.querySelector('input[name=\"unit-direction\"][value=\"en\"]'); r.checked=true; r.dispatchEvent(new Event('change',{bubbles:true}));");
+  await click("#start-quiz"); await wait("!document.querySelector('#quiz-screen').hidden","quiz"); let tall=0;
+  for(let i=1;i<=4;i++) {
+    await pause(300);
+    const look=()=>js("return [...document.querySelectorAll('.quiz-option')].map(b=>{const r=b.getBoundingClientRect(),t=b.querySelector('.quiz-option-text');return {top:r.top,height:r.height,size:getComputedStyle(t).fontSize,note:Boolean(t.querySelector('.quiz-option-translation'))};})");
+    const was=await look(); await click("#unsure-answer"); await wait("!document.querySelector('#next-question').hidden","missed"); await pause(50); const now=await look();
+    check(now.length===4 && now.every(o=>o.note),"English shown below");
+    check(was.every((o,k)=>now[k].height>=o.height-.1 && Math.abs(now[k].top-o.top)<=.5 && now[k].size===o.size),"en-zh options shrink: "+JSON.stringify([was,now]));
+    tall+=was.filter(o=>o.height>60).length;
+    await click("#next-question"); await wait(`document.querySelector("#question-count").textContent.startsWith("${i+1} /")`,"next");
+  }
+  check(tall>0,"some options have two lines");
+}
+
+// Hands the page to `drive` through the DevTools protocol.
+async function attach(chrome, base, drive) {
+  const address=await new Promise((resolve,reject)=>{ let text=""; chrome.once("exit",()=>reject(Error("Chrome closed")));
+    chrome.stderr.on("data",d=>{ text+=d; const m=text.match(/ws:\/\/\S+/); if(m) resolve(m[0]); }); });
+  const page=(await (await fetch("http://"+new URL(address).host+"/json")).json()).find(t=>t.type==="page");
+  const socket=new WebSocket(page.webSocketDebuggerUrl); await once(socket,"open");
+  let last=0, loaded; const waiting=new Map();
+  socket.onmessage=({data})=>{ const m=JSON.parse(data); if(m.method==="Page.loadEventFired") loaded?.();
+    const call=waiting.get(m.id); if(!call) return; waiting.delete(m.id); m.error?call.reject(Error(m.error.message)):call.resolve(m.result); };
+  const send=(method,params={})=>new Promise((resolve,reject)=>{ waiting.set(++last,{resolve,reject}); socket.send(JSON.stringify({id:last,method,params})); });
+  const js=async code=>{ const r=await send("Runtime.evaluate",{expression:`(async()=>{${code}})()`,awaitPromise:true,returnByValue:true});
+    if(r.exceptionDetails) throw Error(r.exceptionDetails.exception?.description??"page error"); return r.result.value; };
+  const go=async path=>{ const done=new Promise(r=>{loaded=r;}); await send("Page.navigate",{url:base+path}); await done; };
+  try { await send("Page.enable"); await drive({send,js,go}); } finally { socket.close(); }
+}
+
+async function run(scenario, drive) {
   const profile=mkdtempSync(join(tmpdir(),"gsat-browser-"));
   const done=Promise.withResolvers();
   let offline=false, swBumped=false, polyContentJson=null;
@@ -3115,8 +3220,10 @@ async function run(scenario) {
   await once(server,"listening");
   const chrome=spawn(process.env.CHROME??"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
     ["--headless","--disable-background-networking","--no-first-run","--user-data-dir="+profile,
-      "http://127.0.0.1:"+server.address().port+"/test"],{stdio:"ignore"});
+      ...drive?["--remote-debugging-port=0","about:blank"]:["http://127.0.0.1:"+server.address().port+"/test"]],
+    {stdio:["ignore","ignore",drive?"pipe":"ignore"]});
   chrome.on("error",done.reject);
+  if(drive) attach(chrome,"http://127.0.0.1:"+server.address().port+"/",drive).then(done.resolve,done.reject);
   const timeout=setTimeout(()=>done.reject(Error("Browser timeout")),30000);
   try { return await done.promise; }
   finally {
@@ -3130,8 +3237,9 @@ async function run(scenario) {
 const second=run(exerciseReviewRefresh);
 const third=second.catch(()=>{}).then(()=>run(exerciseReplay));
 const first=run(exercise);
-const [main, refresh, replay, sheets, drill]=await Promise.allSettled([first,second,third,third.catch(()=>{}).then(()=>run(exerciseReviewSheets)),
-  first.catch(()=>{}).then(()=>run(exerciseResultDrill))]);
+const fourth=third.catch(()=>{}).then(()=>run(exerciseReviewSheets));
+const [main, refresh, replay, sheets, drill, touch]=await Promise.allSettled([first,second,third,fourth,
+  first.catch(()=>{}).then(()=>run(exerciseResultDrill)),fourth.catch(()=>{}).then(()=>run(null,exerciseTouchLayout))]);
 if(main.status==="fulfilled") {
   console.log("Chrome simulated speech to next question (end, stale pending) ms:", main.value);
   console.log("PASS Chrome upgrade, mastery filters, cross-tab refresh, review, reload, spelling, recovery, concurrency, restore, SW offline weak mode");
@@ -3140,4 +3248,5 @@ if(refresh.status==="fulfilled") console.log("PASS Chrome review refresh: 100 ro
 if(replay.status==="fulfilled") console.log("PASS Chrome replay: every quiz type, no early answer, repeat, one step, no leftover sound; next question after speech, after en-zh ms:", replay.value);
 if(sheets.status==="fulfilled") console.log("PASS Chrome review sheets: focus, dismissal, separate filters, modes, resume, menu, sizes; first word at px:", sheets.value);
 if(drill.status==="fulfilled") console.log("PASS Chrome result practice: ordinary mistakes, phrases, over an older review, left out words named; every early end asks first");
-for(const result of [main,refresh,replay,sheets,drill]) if(result.status==="rejected") { console.error("FAIL",result.reason); process.exitCode=1; }
+if(touch.status==="fulfilled") console.log("PASS Chrome as a phone: swipe right keeps the page width, home opens without a jump, back to the same place, options keep their size");
+for(const result of [main,refresh,replay,sheets,drill,touch]) if(result.status==="rejected") { console.error("FAIL",result.reason); process.exitCode=1; }

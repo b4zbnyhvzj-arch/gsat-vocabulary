@@ -261,6 +261,7 @@ function syncTabBarActive(screen) {
 
 function showScreen(screen) {
   mainTabSwipe?.cancel?.();
+  showArrivedHome();
   const screens = [
     home, detail, unitEditor, wordManager, wordEditor,
     studyScreen, quizScreen, resultScreen, reviewScreen, settingsScreen, settingsUnitsScreen,
@@ -281,6 +282,11 @@ function showScreen(screen) {
     view.classList.remove(...NAV_CLASSES);
   }
   currentScreen = screen;
+  if (previous === home && screen !== home && homeCardKept) {
+    homeCardKept = false;
+    homeReviewCard.style.minHeight = "";
+    renderHomeReviewCard();
+  }
 
   const overrideNav = pendingTabNavClass;
   pendingTabNavClass = null;
@@ -459,14 +465,37 @@ function renderMasteryBar(barEl, stats) {
   if (consolidatingSeg) consolidatingSeg.style.width = `${consolidatingPct.toFixed(2)}%`;
 }
 
+// The first screen waits this long for the review card, so that the list appears in place.
+const HOME_WAIT = 300;
+let homeCardKept = false; // the card's place is taken until home is left
+
+function showArrivedHome() {
+  if (!home.classList.contains("is-arriving")) return;
+  // Still reading: only someone with mistakes can get a card, so only they get its place.
+  if (!home.hidden && homeReviewCard.hidden && !reminderState.ready && activeBank?.units.length && studyCache.mistakes.length) {
+    homeCardKept = true;
+    homeReviewCard.hidden = homeReviewMeta.hidden = homeReviewAction.hidden = false;
+    document.querySelector("#home-mastery-bar").hidden = false;
+    homeReviewCard.className = "home-review-card is-ready is-waiting";
+    homeReviewLabel.textContent = "今日建議複習";
+    homeReviewMeta.textContent = "掌握度";
+    // As tall as the usual suggestion.
+    homeReviewTitle.textContent = "建議練習 10 字 · 10 詞義（20 題）· 約 5 分鐘";
+    homeReviewCard.style.minHeight = `${homeReviewCard.getBoundingClientRect().height}px`;
+    homeReviewTitle.textContent = "正在整理錯題…";
+  }
+  loadStatus.hidden = true;
+  home.classList.remove("is-arriving");
+}
+
 function renderHomeReviewCard() {
   if (!homeReviewCard) return;
   if (!reminderState.ready || !activeBank?.units?.length) {
-    homeReviewCard.hidden = true;
+    if (!homeCardKept || !activeBank?.units?.length) homeReviewCard.hidden = true;
     return;
   }
   const {roundCount, wordCount, isSense, activeSession, stats, incompatible, bankChanged, readError} = reminderState;
-  homeReviewCard.hidden = !activeSession && !incompatible && !roundCount && !readError;
+  homeReviewCard.hidden = !homeCardKept && !activeSession && !incompatible && !roundCount && !readError;
   if (readError && !activeSession) {
     homeReviewCard.className = "home-review-card is-clear";
     homeReviewLabel.textContent = "今日建議複習";
@@ -986,7 +1015,8 @@ function showUnitDetail() {
   detailTitle.focus({ preventScroll: true });
 }
 
-function showHome({ preserveScroll = false } = {}) {
+// Back from a unit, the list is where it was left.
+function showHome({ preserveScroll = currentScreen === detail } = {}) {
   if (reviewTab.disabled || !confirmLeaveRound() || !confirmLeaveEditor()) return;
   if (activeBank) renderHome(activeBank.units, activeBank.words);
   showScreen(home);
@@ -1930,7 +1960,8 @@ function showQuestion() {
       const neededH = Math.ceil(btn.getBoundingClientRect().height);
       probe.remove();
       btn.classList.remove("has-translation");
-      if (neededH > Math.ceil(baseH)) btn.style.minHeight = `${neededH}px`;
+      // Never lower than before the answer either: the padding gets smaller then.
+      if (neededH !== Math.ceil(baseH)) btn.style.minHeight = `${Math.max(baseH, neededH)}px`;
     });
   }
   currentRound.started = performance.now();
@@ -4585,21 +4616,29 @@ async function start() {
     // Before applyBank, which starts a migration that needs these rows.
     loadSyncCaches();
     applyBank(snapshot.bank ?? await loadDefaultBank());
-    loadStatus.hidden = true;
+    home.classList.add("is-arriving");
     home.hidden = false;
     currentScreen = home;
-    void renderQuizResume();
+    const resumeShown = renderQuizResume();
+    setTimeout(showArrivedHome, HOME_WAIT);
     reviewTab.disabled = false;
     settingsTab.disabled = false;
     try {
       await readMistakes();
       renderHome(activeBank.units, activeBank.words);
-      void refreshReviewReminder({ force: true });
+      const reminder = refreshReviewReminder({ force: true });
+      // Replaced by a newer reading: that one, or the time limit, shows the page.
+      void Promise.allSettled([resumeShown, reminder]).then(() => {
+        if (reminderState.ready || !homeReviewCard.hidden) showArrivedHome();
+      });
     } catch (error) {
+      showArrivedHome();
       showRecovery(error.message);
     }
   } catch (error) {
+    showArrivedHome();
     showRecovery(error.message);
+    loadStatus.hidden = false;
     loadStatus.classList.add("is-error");
     loadStatus.textContent = `載入單字資料失敗。 ${error.message}`;
   }
