@@ -53,7 +53,7 @@ const assetUrls = new Set(assets);
 // Written by scripts/asset-hashes.mjs. A test fails when they do not match the files.
 // hashes:start
 const hashes = {
-  "./index.html": "0202afd2e3e7ade80ccacaf90f62298e272ca434a9412d96f2138bd59852bb66",
+  "./index.html": "2ec9490b9429d1f7e56d19ea9ffa95ed731aede3834707204f30c3c476d4c5dc",
   "./style.css": "bb0918825dfd2a758bdded94d54030b55767fb0d82aada535c27d4a53a064093",
   "./app.js": "0e21a6b56359cc0e4410e75774cb032b7fabdc0cd44eb807b21acfba849387b9",
   "./study.js": "823708c5d414668dee4878c818162ebe7772150d5ecd9599571d7c534be4e6d0",
@@ -65,9 +65,9 @@ const hashes = {
   "./attempts.js": "f6d5f5329aae6494de6dc540b78820355b128a005944dee0f6e66841f1930663",
   "./learning-record.js": "53ef3b40061edc86c361b1c1c666a3e1ecf593f19fa0e87fe71ebf4220ee2542",
   "./mastery.js": "d761b22457cd81cfc9f7eb9f7c560d48eb91ac4c4b11c8d36b9966342a425ecf",
-  "./review.js": "de2117d2bfeb2a5d7c683782a9d3ac8891e8698c153f1888b27e4ec133243eb1",
+  "./review.js": "19c147ab319b14f8a7e437e5d35bd88eff3ffadc0fc6222bcf8f0829083835b8",
   "./review-session.js": "cee0362030758d86a418ec346dac0ee73faa8d1524441f7a82062513db5c4cd7",
-  "./sense-model.js": "d9b3ccfde2c19d959746fd01521eae2dc58cd197f690e3e0422eefc4d4e4adc7",
+  "./sense-model.js": "ca450073782c5e5e6cc267850d122f5821b280a1f89a61a46a6255cde5fa0760",
   "./sense-migration.js": "1039d6f8ddf5f5b34809961dee5e70de2766c8e51c56b1b5f5dbdfae6db3d9a4",
   "./sense-mastery-config.js": "98843c9c54ee442a913b9aa635f7e9189f3c0126501e6708a1c9452965466a07",
   "./sense-mastery.js": "4e6b5640f849f2a20b5ef11db6c462d0cbaeabb74d7da8e065a20566d658258c",

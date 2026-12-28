@@ -353,6 +353,37 @@ export function reconcileCatalog(bank,source,prior,newId=randomId) {
   return {words:words.map(validateWord),map,synonyms:Object.fromEntries(synonyms),conflicts:map.pending,bankToken:JSON.stringify(bank)};
 }
 
+// Whether the card of a word holds every meaning the bank has now, each as its own sense. It can
+// lack some while a migration waits, and also after one that left a new meaning in `pending`.
+// Two meanings that would claim one sense are not covered. When unsure, the answer is no.
+export function cardCoverage(catalog) {
+  const views = new Map(catalog.words.map(w=>[w.wordId,w]));
+  const unresolved = new Set((catalog.conflicts ?? catalog.map?.pending ?? []).map(c=>c.wordId));
+  let entries;
+  // Earlier wordings, needed only when a meaning is not on the card as it is written now.
+  const earlier = (view,{pos,meaningZh}) => {
+    if (!entries) {
+      entries = new Map();
+      for (const e of catalog.map?.entries ?? []) entries.set(e.wordId,[...entries.get(e.wordId) ?? [],e]);
+    }
+    const fp = makeFingerprint(catalog.map?.sourceKey,view.wordId,pos,meaningZh);
+    return (entries.get(view.wordId) ?? []).filter(e=>e.fingerprints.includes(fp) && view.senses.some(s=>s.senseId===e.senseId));
+  };
+  return word => {
+    const view = views.get(word.id);
+    if (!view || unresolved.has(word.id) || head(view.english)!==head(word.english)) return false;
+    const list = candidates(word,{kinds:new Map([[word.id,view.kind==="phrase" ? "片語" : null]])});
+    const claimed = new Set();
+    for (const c of list) {
+      const same = view.senses.filter(s=>s.pos===c.pos && normalizeGloss(s.meaningZh)===normalizeGloss(c.meaningZh));
+      const found = same.length ? same : earlier(view,c);
+      if (found.length!==1 || claimed.has(found[0].senseId)) return false;
+      claimed.add(found[0].senseId);
+    }
+    return list.length>0;
+  };
+}
+
 export function resolveEvent(event,catalog) {
   if (!text(event?.id) || !text(event.wordId)) return null;
   const entries = catalog.map.entries.filter(e=>e.wordId===event.wordId);

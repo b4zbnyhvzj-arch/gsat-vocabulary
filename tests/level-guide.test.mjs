@@ -155,7 +155,7 @@ test("mastered early: rises in two days, falls more easily, and every number fol
   assert.deepEqual([view.mastered, view.total, item.category], [2, 2, "mastered"]);
   assert.equal(filterReview(report, {view: "all"}).stats.masteryRatio, 1 / bank.words.length);
   assert.equal(look(early()).item.category, "mastered", "a word with one meaning too");
-  says("整個單字也就不再算已掌握，算百分比時通常只算半個");
+  says("整個單字通常也會跟著變回鞏固中，算百分比時只算半個");
   const less = look([...both, wrong(TUE, {wordId: "address", meaning: "地址"})], "address");
   assert.deepEqual([less.view.mastered, less.item.category], [1, "consolidating"]);
   assert.equal(filterReview(less.report, {view: "all"}).stats.masteryRatio, .5 / bank.words.length);

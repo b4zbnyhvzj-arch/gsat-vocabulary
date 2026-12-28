@@ -12,7 +12,7 @@ export {senseView, adaptiveSummary} from "./sense-mastery.js";
 import {createSenseFactory, planAdaptive, disambiguationMode, emptyMix} from "./adaptive-quiz.js";
 import {analyzeSenses, selectSenses, buildDaily, legacyMistakes} from "./sense-review.js";
 import {splitGloss} from "./bank.js";
-import {normalizeGloss, senseMapping} from "./sense-model.js";
+import {normalizeGloss, cardCoverage} from "./sense-model.js";
 
 export const REVIEW = Object.freeze({
   limit: 20, cooldown: 600000, confusionDays: 30,
@@ -152,20 +152,14 @@ function reportFor(bank, mistakes, index, now = Date.now()) {
 }
 
 // The words whose every meaning the word card shows as mastered. `snap` is what the card reads.
-// While a migration waits, the card can lack a meaning the bank has now. Such a word stays out.
+// A word stays out when the bank has a meaning that its card does not show.
 export function masteredOnCard(bank, snap) {
   const ids = new Set(), {catalog, states} = snap ?? {};
   if (!catalog || !states) return ids;
   for (const word of catalog.words) if (summarizeWord(word, states).level === 3) ids.add(word.wordId);
-  if (!ids.size || catalog.bankToken === JSON.stringify(bank)) return ids;
-  const {sensesOf, idsOf} = senseMapping(catalog);
-  for (const word of bank.words) {
-    if (!ids.has(word.id)) continue;
-    const known = new Set(sensesOf(word.id));
-    for (const sense of wordSenses(word, bank.quizSettings.wordSettings[word.id]?.sense))
-      if (!idsOf({wordId: word.id, ...sense}).every(id => known.has(id))) ids.delete(word.id);
-  }
-  return ids;
+  if (!ids.size) return ids;
+  const covered = cardCoverage(catalog);
+  return new Set(bank.words.filter(word => ids.has(word.id) && covered(word)).map(word => word.id));
 }
 
 // Those words are mastered everywhere, like after three right days: in every direction too,

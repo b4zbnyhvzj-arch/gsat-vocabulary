@@ -358,6 +358,54 @@ test("while a migration waits, a card that lacks a new meaning raises nothing, a
   for (const none of [null, undefined, {}, {catalog: null, states}]) assert.equal(masteredOnCard(bank, none).size, 0);
 });
 
+test("a new meaning that the migration left unmatched keeps the word from being raised", () => {
+  const {bank, source} = makeFixture();
+  source.complete = false;
+  const first = reconcileCatalog(bank, source, null), address = bank.words[0];
+  const complete = structuredClone(bank);
+  address.chineseMeanings[2] = address.senses[2].meaning = "在信封上寫地址";
+  address.chineseMeanings.push("稱呼");
+  address.senses.push({meaning: "稱呼", partOfSpeech: "v."});
+  const {catalog, read} = views(bank, source, first.map), {senses} = catalog.words[0];
+  assert.equal(catalog.bankToken, JSON.stringify(bank), "the migration is done");
+  assert.deepEqual([catalog.conflicts.length, senses.length], [2, 2]);
+  const cram = s => early((day, extra) => smart(s, day, extra)).map((e, i) => i === 5 ? {...e, skill: "context-sense"} : e);
+  const events = [...senses.flatMap(cram), ...early((day, extra) => answer("apple", "n.", "蘋果", day, extra))];
+  const {states, word, senses: card} = read(events), mastered = masteredOnCard(bank, {catalog, states});
+  assert.deepEqual([word("address"), card("address")], [2, 3]);
+  assert.deepEqual([...mastered], ["apple"], "other words still count");
+  const report = raiseReport(analyze(bank, [], events, start, catalog), mastered);
+  assert.deepEqual(["address", "apple"].map(id => report.items.find(i => i.wordId === id).level), [2, 3]);
+  // The same without the record of what is unmatched: the meanings themselves are missing.
+  assert.deepEqual([...masteredOnCard(bank, {catalog: {...catalog, conflicts: []}, states})], ["apple"]);
+  // Once every meaning has its own sense, the word is raised.
+  const whole = views(complete, source, first.map), all = whole.catalog.words[0].senses.flatMap(cram);
+  assert.deepEqual([...masteredOnCard(complete, {catalog: whole.catalog, states: whole.read(all).states})], ["address"]);
+});
+
+test("two meanings that claim one sense, before or after the migration, raise nothing", () => {
+  const [, pos, before, , after] = SENSE_RENAMES.find(([english]) => english === "facility");
+  const {bank, source} = makeFixture(), word = bank.words[1];
+  Object.assign(word, {english: "facility", partOfSpeech: pos, chineseMeanings: [after]});
+  const {catalog, read} = views(bank, source);
+  const events = early((day, extra) => smart(catalog.words[1].senses[0], day, extra));
+  const snap = {catalog, states: read(events).states}, has = () => masteredOnCard(bank, snap).has(word.id);
+  assert.ok(has());
+  word.chineseMeanings = [before];
+  assert.ok(has(), "only the earlier wording");
+  word.chineseMeanings = [`${pos} ${after}`];
+  assert.ok(has(), "only a label");
+  for (const cells of [[after, before], [before, after], [`${after}；${before}`]]) {
+    word.chineseMeanings = cells;
+    assert.ok(!has(), cells.join("|"));
+    const next = views(bank, source, catalog.map);
+    assert.ok(!masteredOnCard(bank, {catalog: next.catalog, states: next.read(events).states}).has(word.id), "migrated: " + cells.join("|"));
+  }
+  word.chineseMeanings = [after];
+  word.english = "faculty";
+  assert.ok(!has(), "another word under the same ID");
+});
+
 // Known and kept: the word's own older rule ignores spelling, the card does not. Neither is lowered.
 test("the other way round: a word can be mastered while its card is not", () => {
   const {bank, source} = makeFixture(), {catalog, read} = views(bank, source);
