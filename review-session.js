@@ -122,11 +122,17 @@ function oneAnswerCheck(bank) {
   };
 }
 
-// A review saved before sense tracking keeps its options too.
+// A review saved before sense tracking keeps its options too. Its word can be gone by now,
+// or no longer have the meaning that is asked.
 export function reviewQuestionCheck(bank) {
-  const oneAnswer = oneAnswerCheck(bank);
+  const oneAnswer = oneAnswerCheck(bank), words = new Map(bank.words.map(w => [w.id, w]));
+  const stillThere = q => {
+    const word = words.get(q.wordId);
+    return Boolean(word) && (q.english === undefined || word.english === q.english) &&
+      (word.chineseMeanings.includes(q.meaning) || (word.senses ?? []).some(s => s.meaning === q.meaning));
+  };
   let canSpell;
-  return q => q.skill === "spelling" ? (canSpell ??= spellingCheck(bank.words))(q.wordId, q) : oneAnswer(q);
+  return q => stillThere(q) && (q.skill === "spelling" ? (canSpell ??= spellingCheck(bank.words))(q.wordId, q) : oneAnswer(q));
 }
 export const reviewStillFits = (session, bank) => session.questions.slice(session.index).every(reviewQuestionCheck(bank));
 

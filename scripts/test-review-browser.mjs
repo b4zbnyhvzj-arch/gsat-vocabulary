@@ -2875,7 +2875,7 @@ async function exerciseResultDrill() {
   await enough(); click("#end-review-quiz"); check($("#end-confirm-title").textContent==="提前結束這次測驗？","a quiz is called a quiz");
   click("#end-confirm-cancel"); await wait(()=>!$("#end-confirm-sheet").open,"quiz cancel");
   check(!$("#quiz-screen").hidden && !$("#next-question").hidden && await saved(),"the quiz goes on");
-  click("#leave-quiz"); check(!$("#end-confirm-sheet").open,"leaving only pauses"); await wait(()=>!$(box).hidden,"saved quiz offered");
+  click("#leave-quiz"); await wait(()=>!$(box).hidden,"saved quiz offered"); check(!$("#end-confirm-sheet").open,"leaving only pauses");
   const id=(await saved()).plan.id;
   click(box+" .review-abandon-btn"); check($("#end-confirm-sheet").open,"unit page asks"); click("#end-confirm-cancel"); await pause(50);
   check((await saved())?.plan.id===id && !$(box).hidden,"unit page cancel");
@@ -2886,15 +2886,70 @@ async function exerciseResultDrill() {
   // A round that cannot be continued ends when it is left.
   await enough(); await engine.abandonQuiz((await saved()).plan.id); click("#next-question"); await wait(()=>$("#question-count").textContent==="2 / 3","second");
   await miss(); check(!$("#quiz-unsaved").hidden,"cannot be continued");
-  click("#leave-quiz"); check($("#end-confirm-sheet").open && $("#end-confirm-stop").textContent==="離開並結束","leaving for good asks");
-  click("#end-confirm-cancel"); await wait(()=>!$("#end-confirm-sheet").open,"stays"); check(!$("#quiz-screen").hidden,"still in the quiz");
-  click("#leave-quiz"); click("#end-confirm-stop"); await wait(()=>!$("#unit-detail").hidden,"left for good");
+  const leaves=async label=>{
+    const asks=async()=>{ click("#leave-quiz"); await wait(()=>$("#end-confirm-sheet").open || $("#quiz-screen").hidden,label); check($("#end-confirm-sheet").open && $("#end-confirm-stop").textContent==="離開並結束",label+" asks"); };
+    const input=()=>$("#quiz-options input")?.value, before=[$("#question-count").textContent,input()].join();
+    await asks(); click("#end-confirm-cancel"); await wait(()=>!$("#end-confirm-sheet").open,label+" stays"); await pause(30);
+    check(!$("#quiz-screen").hidden && [$("#question-count").textContent,input()].join()===before,label+" keeps the question");
+    await asks(); click("#end-confirm-stop"); await wait(()=>!$("#unit-detail").hidden,label+" left");
+  };
+  await leaves("leaving for good");
+  // Ended by another tab, before this one answers again.
+  await enough(); click("#next-question"); await wait(()=>$("#question-count").textContent==="2 / 3","second again");
+  await engine.abandonQuiz((await saved()).plan.id); await leaves("round ended elsewhere");
+  // Another round has the place, and this answer is still being saved.
+  await start(3); const mine=(await saved()).plan, {UNSURE}=await import("/learning-record.js");
+  const theirs={...structuredClone(mine),id:"other",questions:mine.questions.map((q,i)=>({...q,id:"other"+i}))};
+  await engine.saveQuiz(theirs,mine.id);
+  await engine.quiz(theirs.questions[0],UNSURE,{sessionId:"other",mode:"基礎",keep:{plan:theirs,held:false,index:0}},{id:"other",unitId:"u",totalQuestions:0,correctCount:0});
+  const rowsNow=await size(); let free; const held=new Promise(r=>{free=r;}); await new Promise(r=>navigator.locks.request("gsat-vocabulary:data:v1",()=>{r();return held;}));
+  click("#unsure-answer"); await pause(100); click("#leave-quiz"); await pause(50); check(!$("#quiz-screen").hidden,"waits for the answer");
+  free(); await wait(()=>$("#end-confirm-sheet").open,"asks while saving"); check(await size()===rowsNow+1,"the answer is kept");
+  click("#end-confirm-cancel"); await wait(()=>!$("#end-confirm-sheet").open,"saving stays"); await pause(30); await leaves("place taken elsewhere");
+  await engine.abandonQuiz("other");
+  // Typed, but nothing answered yet: there is no place to come back to.
+  const direction=v=>{ const r=frame.contentDocument.querySelector('input[name="unit-direction"][value="'+v+'"]'); r.checked=true; r.dispatchEvent(new Event("change",{bubbles:true})); };
+  direction("spelling"); await start(3); $("#quiz-options input").value="draf"; await leaves("typed first answer");
+  await start(3); click("#leave-quiz"); await wait(()=>!$("#unit-detail").hidden,"nothing typed"); check(!$("#end-confirm-sheet").open,"nothing to lose, nothing asked"); direction("zh");
   // The last answer finishes the round behind the open question: nothing is left to end.
   await start(1); const [q]=(await saved()).plan.questions;
   click("#auto-speech"); frame.contentDocument.querySelectorAll(".quiz-option")[q.options.findIndex(o=>o.isCorrect)].click();
   click("#end-review-quiz"); check($("#end-confirm-sheet").open,"asks during the feedback");
   await wait(()=>!$("#result-screen").hidden,"finished anyway"); await wait(()=>!$("#end-confirm-sheet").open,"question withdrawn");
   await pause(50); check(!$("#result-screen").hidden && $("#correct-total").textContent==="1 / 1","the result stays");
+
+  // A word removed by another tab, during the quiz and then while the page asks.
+  const bankNow=()=>JSON.parse(localStorage[bankKey]).words, remove=ids=>{ localStorage[bankKey]=JSON.stringify(bankOf(bankNow().filter(w=>!ids.includes(w.id)))); };
+  await useBank(plain); await load(); await wait(async()=>(await sense.query(bankOf(plain))).items.length>=3,"earlier mistakes");
+  for(const late of [false,true]) {
+    const label=late?"removed while asking":"removed during the quiz";
+    await useBank(plain); await load(); await start(1); const word=(await saved()).plan.questions[0].wordId;
+    const older=await sense.start(bankOf(plain),{mode:"smart",limit:3}); check(older.status==="active","older "+label);
+    await miss(); if(!late){ remove([word]); await pause(300); }
+    click("#next-question"); await wait(()=>!$("#result-screen").hidden,label);
+    const count=await size(); click(drill); await wait(settled,label);
+    if(late){ check($(sheet).open,"asks first "+label); remove([word]); await pause(300); click("#review-replace-stop"); await wait(()=>!$(sheet).open && settled(),label); }
+    check(!$(error).hidden && !$(sheet).open && $(error).textContent.includes(word+"：已不在題庫") && (await active())?.id===older.id && await size()===count,label+": "+$(error).textContent);
+    await sense.abandon(older.id);
+  }
+  // With a phrase in the round, a word with two meanings is still asked the one that was missed.
+  const bankWord={...word("bank","銀行"),chineseMeanings:["銀行","河岸"]};
+  await useBank([...plain,bankWord,word("converse with","與人交談","phr.")]);
+  await start(12); const twelve=(await saved()).plan.questions;
+  for(const [i,q] of twelve.entries()) {
+    if(q.wordId!=="bank"){ await miss(); click("#next-question"); continue; }
+    frame.contentDocument.querySelectorAll(".quiz-option")[q.options.findIndex(o=>o.isCorrect)].click();
+    await wait(()=>!$("#result-screen").hidden || $("#question-count").textContent.startsWith((i+2)+" /"),"bank right");
+  }
+  await wait(()=>!$("#result-screen").hidden,"first of two"); await load(); await missAll(12); click(drill); await wait(settled,"both meanings");
+  const banks=(await active())?.questions.filter(q=>q.wordId==="bank").map(q=>q.meaning);
+  check(banks?.join()==="銀行","practice asks a meaning that was never missed: "+banks+$(error).textContent);
+  end("#end-review-quiz"); await wait(async()=>!await active(),"both meanings ended");
+  // Every word is named, however many there are.
+  await useBank([...plain,...special]); await missAll(10);
+  const last=(await saved()).plan.questions.map(q=>q.wordId); remove(last); click(drill); await wait(settled,"ten words gone");
+  check(last.every(id=>$(error).textContent.includes(id)) && $(error+" summary").getBoundingClientRect().height>=44,"names all ten: "+$(error).textContent);
+  check(!$(error+" details").open,"folded"); click(error+" summary"); await pause(30); check($(error+" details").open,"opens");
 }
 
 async function run(scenario) {

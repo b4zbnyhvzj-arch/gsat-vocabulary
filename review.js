@@ -11,6 +11,8 @@ import {SENSE_MASTERY_CONFIG, replaySenses, summarizeWord, adaptiveSummary} from
 export {senseView, adaptiveSummary} from "./sense-mastery.js";
 import {createSenseFactory, planAdaptive, disambiguationMode, emptyMix} from "./adaptive-quiz.js";
 import {analyzeSenses, selectSenses, buildDaily, legacyMistakes} from "./sense-review.js";
+import {splitGloss} from "./bank.js";
+import {normalizeGloss} from "./sense-model.js";
 
 export const REVIEW = Object.freeze({
   limit: 20, cooldown: 600000, confusionDays: 30,
@@ -228,6 +230,39 @@ function rankReview(report, options) {
     a.wordId.localeCompare(b.wordId));
 }
 
+// Practice of the answers just missed. Each target names the word, part of speech and
+// meaning that was missed. Asks exactly that, or the whole cell that holds the meaning,
+// and tells for every target left out why. `covered` counts what fits without the limit.
+function pickTargets(report, {targets, fallback = "zh-en", limit = REVIEW.limit}) {
+  const items = new Map(report.items.map(item => [item.wordId, item]));
+  const picks = new Map(), leftOut = [];
+  const holds = (a, t) => a.partOfSpeech && splitGloss(a.meaning, a.partOfSpeech).some(s =>
+    normalizeGloss(s.meaningZh) === normalizeGloss(t.meaning) && (!t.partOfSpeech || s.pos === t.partOfSpeech));
+  targets.forEach((t, index) => {
+    const item = items.get(t.wordId);
+    const reason = !item ? "gone" : item.word.pendingVerbForms ? "forms" : null;
+    if (reason) return leftOut.push({index, reason});
+    const same = item.abilities.filter(a => a.meaning === t.meaning), exact = same.filter(a => a.partOfSpeech === t.partOfSpeech);
+    const asked = exact.length ? exact : same.length ? same : item.abilities.filter(a => holds(a, t));
+    if (!asked.length) return leftOut.push({index, reason: "changed"});
+    const choices = asked.filter(a => a.available && item.everWrong && (a.skill !== "spelling" || fallback === "spelling"));
+    if (!choices.length) return leftOut.push({index, reason: "options"});
+    let best;
+    for (const a of choices) {
+      const value = priority(item, a, report, choices.length > 1);
+      if (!best || value.score > best.score || (value.score === best.score && a.skill === fallback && best.target.skill !== fallback))
+        best = {...item, target: a, ...value};
+    }
+    // Two missed senses can share one cell. That is one question.
+    const key = senseKey({wordId: t.wordId, ...best.target});
+    if (picks.has(key)) picks.get(key).indexes.push(index);
+    else picks.set(key, {...best, indexes: [index]});
+  });
+  const ranked = [...picks.values()].sort((a, b) => b.score - a.score || a.wordId.localeCompare(b.wordId));
+  for (const {indexes} of ranked.slice(limit)) for (const index of indexes) leftOut.push({index, reason: "limit"});
+  return {picks: ranked.slice(0, limit), leftOut, covered: ranked.flatMap(p => p.indexes)};
+}
+
 // Largest remainders keep the total exact even for short rounds.
 function quotas(size) {
   const raw = categories.map(key => size * REVIEW.shares[key]);
@@ -354,6 +389,11 @@ export function reviewEngine(data, revision, policy = schedule) {
     const {misses} = await replay(store);
     return remaining.every(q => misses.has(q.wordId));
   }
+  // The page can be older than the stored bank. Questions come from what is stored now.
+  const latestBank = (store, bank) => {
+    const token = store.bankToken?.() ?? null;
+    return token === null || token === JSON.stringify(bank) ? bank : store.bank();
+  };
   const resume = () => locked(async store => {
     const session = await store.load();
     if (session && (session.version !== 1 || !Array.isArray(session.questions) || !Array.isArray(session.answers) ||
@@ -367,9 +407,11 @@ export function reviewEngine(data, revision, policy = schedule) {
   return {
     history: () => locked(store => store.history()),
     query: (bank, now) => locked(store => inspect(store, bank, now)),
-    // The words that `start` can ask about with these options. Writes nothing.
-    askable: (bank, options) => locked(async store =>
-      new Set(selectReview(await inspect(store, bank, options.now), options).map(p => p.wordId))),
+    // Which of the missed answers `start` can ask about. Writes nothing.
+    askable: (bank, options) => locked(async store => {
+      const {covered, leftOut} = pickTargets(await inspect(store, latestBank(store, bank), options.now), options);
+      return {covered, leftOut};
+    }),
     resume,
     // Every transition is already durable. Pausing just releases the UI.
     pause: resume,
@@ -381,18 +423,20 @@ export function reviewEngine(data, revision, policy = schedule) {
       return session;
     }),
     start: (bank, options = {}) => locked(async store => {
+      bank = latestBank(store, bank);
       const report = await inspect(store, bank, options.now);
-      const picks = options.mode === "daily"
+      const missed = options.targets ? pickTargets(report, options) : null;
+      const picks = missed ? missed.picks : options.mode === "daily"
         ? dailyQuestions(recommendReview(report, options.fallback).picks)
         : selectReview(report, options);
       if (options.mode === "study") return {status: picks.length ? "study" : "empty", words: picks.map(p => p.word)};
       const sense = await store.senseSession?.();
       refuseUnfinished([await store.load(), sense], options.replacing);
-      if (!picks.length) return {status:"empty", skipped:[], reason:"no-eligible-mistakes"};
+      if (!picks.length) return {status:"empty", skipped:[], reason:"no-eligible-mistakes", leftOut: missed?.leftOut};
       const session = buildSession(bank, picks, options);
       // One write starts this review and ends the replaced one. Nothing to ask leaves it alone.
       if (session.status === "active") await store.save(session, sense?.status === "active");
-      return session;
+      return missed ? {...session, leftOut: missed.leftOut} : session;
     }),
     // Without a new answer in the returned session, the question was left out
     // because the bank has changed it. Null when nothing at all is left.
@@ -519,21 +563,43 @@ export function senseReviewEngine(data, revision, policy = schedule) {
   }
 
   async function choose(tx, bank, evidence, states, options) {
+    const {bankToken} = tx.guard, {targets} = options;
+    // The page can be older than the stored bank.
+    if (bankToken !== "null" && bankToken !== JSON.stringify(bank)) bank = JSON.parse(bankToken);
+    if (targets) options = {...options, senseIds: targets.map(t => t.senseId).filter(Boolean)};
     const ctx = makeContext(bank, evidence, states, options.now ?? Date.now(), options);
     const {probe, build: make} = createSenseFactory(ctx);
     // The replaced review may have held back the migration, so the catalog can be older.
     const fits = await bankCheck(tx, await get(tx,"head"), options.kinds);
     const build = (...args) => { const q = make(...args); return q && fits && !fits(q) ? null : q; };
-    return {build, picks: selectSenses(analyzeSenses(evidence, ctx, probe, summarizeWord), options)};
+    const pick = limit => selectSenses(analyzeSenses(evidence, ctx, probe, summarizeWord), {...options, limit});
+    if (!targets) return {build, picks: pick(options.limit)};
+    // Built here, so that one that cannot be asked neither takes a place nor goes unexplained.
+    const built = new Map();
+    if (options.senseIds.length) for (const p of pick(options.senseIds.length)) {
+      const q = build(p.sense.senseId, p.skill, options.random ?? Math.random);
+      if (q) built.set(p.sense.senseId, {...p, q});
+    }
+    const picks = [...built.values()].slice(0, options.limit), chosen = new Set(picks.map(p => p.sense.senseId));
+    const words = new Map(bank.words.map(w => [w.id, w])), leftOut = [], covered = [];
+    const active = new Set(evidence.catalog.map.entries.filter(e => e.state === "active").map(e => e.senseId));
+    targets.forEach(({wordId, senseId}, index) => {
+      if (built.has(senseId)) covered.push(index);
+      if (chosen.has(senseId)) return;
+      const word = words.get(wordId);
+      leftOut.push({index, reason: !word ? "gone" : word.pendingVerbForms ? "forms" : built.has(senseId) ? "limit"
+        : senseId && (!active.has(senseId) || fits && probe(senseId, "zh-en")) ? "changed" : "options"});
+    });
+    return {picks, leftOut, covered, build: senseId => built.get(senseId)?.q ?? null};
   }
 
   return {
-    // The words that `start` can ask about with these options. Writes nothing.
+    // Which of the missed answers `start` can ask about. Writes nothing.
     askable: (bank, options) => data.withSense(null, async tx => {
       const {evidence, states} = await loadEvidence(tx);
-      if (!evidence.catalog) return new Set();
-      const {picks, build} = await choose(tx, bank, evidence, states, options);
-      return new Set(picks.filter(p => build(p.sense.senseId, p.skill)).map(p => p.word.id));
+      if (!evidence.catalog) return {covered: [], leftOut: options.targets.map((_, index) => ({index, reason: "options"}))};
+      const {covered, leftOut} = await choose(tx, bank, evidence, states, options);
+      return {covered, leftOut};
     }),
 
     // Dispatch resume, abandon and finish to the owning engine by version.
@@ -578,7 +644,7 @@ export function senseReviewEngine(data, revision, policy = schedule) {
       if (options.mode !== "study") refuseUnfinished([legacy, await get(tx,"session")], options.replacing);
       const {evidence, states} = await loadEvidence(tx);
       if (!evidence.catalog) return {status: "empty", skipped: []};
-      const {picks, build} = await choose(tx, bank, evidence, states, options);
+      const {picks, build, leftOut} = await choose(tx, bank, evidence, states, options);
       const mode = options.mode ?? "smart";
       if (mode === "study") {
         return {
@@ -588,7 +654,7 @@ export function senseReviewEngine(data, revision, policy = schedule) {
           skipped: [],
         };
       }
-      if (!picks.length) return {status: "empty", skipped: []};
+      if (!picks.length) return {status: "empty", skipped: [], leftOut};
       const random = options.random ?? Math.random;
       let plan;
       if (mode === "daily") {
@@ -614,7 +680,7 @@ export function senseReviewEngine(data, revision, policy = schedule) {
         if (wanted.has(id) && event.isCorrect===false) session.wrongIds[id]=event.id;
       }
       await tx.put([metaRow(tx.guard.revision, "session", "current", session)], legacy?.status === "active");
-      return session;
+      return leftOut ? {...session, leftOut} : session;
     }),
 
     // Questions the bank has changed since are left out. Nothing is written here.

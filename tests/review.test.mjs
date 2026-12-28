@@ -687,3 +687,63 @@ test("unresolvedMistake clears on correct answer, reappears on new miss, and pre
   // 6. Never-wrong words are always false
   assert.equal(analyze(bank,[],[]).items[1].unresolvedMistake,false);
 });
+
+// One word-based engine over a store whose bank another tab can change.
+function drillStore(words) {
+  const word = ([id, meanings, partOfSpeech = "n."]) => ({id, unitId: "u", english: id, partOfSpeech, chineseMeanings: [].concat(meanings),
+    source: {material: "m", page: null}, verificationStatus: "unverified"});
+  const bankOf = list => ({schemaVersion: 1, units: [{id: "u", name: "U", textbook: null}], words: list.map(word), quizSettings: {wordSettings: {}, excludedPairs: []}});
+  let stored = JSON.stringify(bankOf(words)), session = null;
+  const rows = [];
+  const answer = (wordId, meaning, isCorrect) => rows.push({version: 2, id: "e" + rows.length, sessionId: "s" + rows.length, mode: "基礎", wordId, unitId: "u",
+    skill: "zh-en", meaning, partOfSpeech: "n.", attempt: 0, first: true, hinted: false, isCorrect, at: new Date(Date.now() - 1e6 + rows.length).toISOString(), order: rows.length + 1});
+  const engine = reviewEngine({withRecords: (_, action) => action({history: async () => [...rows], mistakes: () => [], load: async () => session,
+    save: async next => { session = next; }, bank: () => JSON.parse(stored), bankToken: () => stored,
+    commit: async entry => { rows.push(entry.event); session = entry.session; }})}, null);
+  return {engine, rows, answer, page: bankOf(words), session: () => session, change: list => { stored = JSON.stringify(bankOf(list)); }};
+}
+const tenWords = Array.from({length: 10}, (_, i) => ["word" + i, "義" + i]);
+
+test("practice from an older page neither asks nor records a word that left the bank", async () => {
+  const {engine, rows, answer, page, session, change} = drillStore(tenWords);
+  for (const [id, meaning] of tenWords.slice(0, 2)) answer(id, meaning, false);
+  const target = ([wordId, meaning]) => ({wordId, meaning, partOfSpeech: "n."});
+  const old = await engine.start(page, {mode: "smart", limit: 1});
+  change(tenWords.slice(1));
+  const start = targets => engine.start(page, {mode: "drill", fallback: "zh-en", targets, replacing: old.id});
+  const none = await start([target(tenWords[0])]);
+  assert.deepEqual([none.status, none.leftOut], ["empty", [{index: 0, reason: "gone"}]]);
+  assert.equal(session().id, old.id, "the unfinished review stays");
+  const next = await start(tenWords.slice(0, 2).map(target));
+  assert.deepEqual([next.questions.map(q => q.wordId), next.leftOut], [["word1"], [{index: 0, reason: "gone"}]]);
+  assert.equal("leftOut" in session(), false, "the stored format is unchanged");
+  // Removed while the question is on screen.
+  change(tenWords.slice(2));
+  const count = rows.length;
+  assert.equal(await engine.submit(next.questions[0].id, 0), null);
+  assert.deepEqual([rows.length, session()], [count, null]);
+});
+
+test("practice asks the meaning that was missed, not another one of the same word", async () => {
+  const words = [...tenWords, ["bank", ["銀行", "河岸"]], ["entry", "條目；進入權"]];
+  const {engine, answer, page} = drillStore(words);
+  answer("bank", "銀行", true); answer("bank", "銀行", false); answer("entry", "條目；進入權", false);
+  const target = (wordId, meaning, partOfSpeech = "n.") => ({wordId, meaning, partOfSpeech});
+  const asked = async targets => { const s = await engine.start(page, {mode: "drill", targets, replacing: (await engine.resume())?.id});
+    return [s.questions?.map(q => q.wordId + ":" + q.meaning).sort(), s.leftOut]; };
+  assert.deepEqual(await asked([target("bank", "銀行"), target("entry", "條目；進入權")]), [["bank:銀行", "entry:條目；進入權"], []]);
+  assert.deepEqual(await asked([target("bank", "銀行"), target("bank", "河岸")]), [["bank:河岸", "bank:銀行"], []], "both, when both were missed");
+  assert.deepEqual(await asked([target("entry", "條目"), target("entry", "進入權")]), [["entry:條目；進入權"], []], "a cell is asked once, as a whole");
+  assert.deepEqual(await asked([target("bank", "岸邊"), target("bank", "銀行")]), [["bank:銀行"], [{index: 0, reason: "changed"}]]);
+});
+
+test("words beyond one round are left out for the limit, not for missing options", async () => {
+  const words = Array.from({length: 201}, (_, i) => ["word" + i, "義" + i]);
+  const {engine, answer, page} = drillStore(words);
+  for (const [id, meaning] of words) answer(id, meaning, false);
+  const options = {mode: "drill", limit: 200, targets: words.map(([wordId, meaning]) => ({wordId, meaning, partOfSpeech: "n."}))};
+  const {covered, leftOut} = await engine.askable(page, options);
+  assert.deepEqual([covered.length, leftOut.map(x => x.reason)], [201, ["limit"]]);
+  const session = await engine.start(page, options);
+  assert.deepEqual([session.questions.length, session.leftOut.map(x => x.reason)], [200, ["limit"]]);
+});

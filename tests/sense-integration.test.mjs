@@ -821,7 +821,8 @@ test("a word just missed in an ordinary quiz can be practised while an older rev
     meaning: sense.meaningZh, partOfSpeech: sense.pos, options: [{wordId: "x", text: "x", isCorrect: false}, {wordId: word.wordId, text: word.english, isCorrect: true}]},
     0, {sessionId: "round", mode: "基礎"}));
   const written = JSON.stringify(meta), options = {mode: "drill", senseIds: [sense.senseId]};
-  assert.deepEqual([...await engine.askable(bank, options)], [word.wordId]);
+  const targets = [{wordId: word.wordId, senseId: sense.senseId}, {wordId: "gone", senseId: null}];
+  assert.deepEqual(await engine.askable(bank, {mode: "drill", targets}), {covered: [0], leftOut: [{index: 1, reason: "gone"}]});
   assert.equal(JSON.stringify(meta), written, "looking writes nothing");
   await assert.rejects(engine.start(bank, options), {code: "review-active"});
   assert.deepEqual(stored(), old);

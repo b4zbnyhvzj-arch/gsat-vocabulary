@@ -2644,6 +2644,8 @@ html.is-sheet-open { overflow: hidden; }
   font-size: 1.0625rem;
   font-weight: 600;
 }
+.left-out-list summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; }
+.left-out-list div { overflow-wrap: anywhere; }
 .review-action-choice {
   justify-content: center;
   border-top: 1px solid var(--separator);

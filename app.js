@@ -436,9 +436,7 @@ let reminderRollover;
 let reminderInFlight = null;
 let reminderSeq = 0;
 let lastResultMistakeWordIds = [];
-let lastResultMistakeSenseIds = [];
-let lastResultMistakeEvents = [];
-let lastResultMistakeNames = new Map();
+let lastResultTargets = []; // each different meaning missed
 
 function estimateReviewMinutes(wordCount) {
   if (!wordCount) return 0;
@@ -1794,10 +1792,8 @@ function showQuestion() {
   if (currentRound.newSkips) {
     quizSkipped.textContent = `題庫已更新，有 ${currentRound.newSkips} 題的內容變了，已略過。略過的題目沒有記錄作答，也不影響掌握度。`;
     currentRound.newSkips = 0;
-  } else if (currentRound.notice) {
-    quizSkipped.textContent = currentRound.notice;
-    quizSkipped.hidden = false;
-    currentRound.notice = "";
+  } else if (currentRound.leftOut?.length && !currentRound.index) {
+    renderLeftOut(quizSkipped, "", currentRound.leftOut);
   }
   const otherSensesEl = document.querySelector("#quiz-other-senses");
   if (otherSensesEl) {
@@ -2327,6 +2323,7 @@ function showResults(completed) {
   const leftOut = document.querySelector("#result-skipped");
   leftOut.hidden = !left;
   leftOut.textContent = left ? `題庫已更新，本輪略過 ${left} 題內容有變的題目。這些題目沒有記錄作答，也不計入本輪成績。` : "";
+  if (!left && completed.leftOut?.length) renderLeftOut(leftOut, "", completed.leftOut);
 
   lastMix = completed.mixed;
   lastMixLimit = completed.mixLimit ?? null;
@@ -2337,13 +2334,10 @@ function showResults(completed) {
   lastResultMistakeWordIds = !isReview
     ? [...new Set(mistakes.map(m => m.wordId).filter(Boolean))]
     : [];
-  lastResultMistakeSenseIds = !isReview
-    ? [...new Set(mistakes.map(m => m.senseId).filter(Boolean))]
-    : [];
-  lastResultMistakeEvents = !isReview
-    ? mistakes.map(m => m.event).filter(Boolean)
-    : [];
-  lastResultMistakeNames = new Map(mistakes.map(m => [m.wordId, m.english]));
+  lastResultTargets = isReview ? [] : [...new Map(mistakes.filter(m => m.wordId && m.event).map(({wordId, english, event, senseId}) => {
+    const {meaning, partOfSpeech} = event;
+    return [senseId ?? JSON.stringify([wordId, partOfSpeech, meaning]), {wordId, english, meaning, partOfSpeech, senseId, event}];
+  })).values()];
 
   document.querySelector("#result-title").textContent = isReview ? "智慧複習完成"
     : completed.adaptive ? "智慧測驗完成"
@@ -3486,7 +3480,7 @@ function showReview({ preserveScroll = false } = {}) {
   return practice;
 }
 
-function openReviewSession(saved, titleOverride = null, { fromHome = false, notice = "" } = {}) {
+function openReviewSession(saved, titleOverride = null, { fromHome = false, leftOut = null } = {}) {
   const first = saved.answers.filter(e => e.first);
   round = {...saved, isReview: true, senseMode: saved.version === 2, fromHome, answer: null, timer: null,
     correctCount: first.filter(e => e.isCorrect).length,
@@ -3500,9 +3494,16 @@ function openReviewSession(saved, titleOverride = null, { fromHome = false, noti
   quizUnsaved.hidden = true;
   round.title = baseTitle;
   round.newSkips = bankSkips(saved.skipped);
-  round.notice = notice;
+  round.leftOut = leftOut;
   showScreen(quizScreen);
   showQuestion();
+}
+
+// Another tab can change the bank while this page shows a result, a list or a question.
+async function followBank() {
+  const latest = await learning().bankSnapshot(activeBank);
+  requireRevision(latest.token[1]);
+  if (JSON.stringify(latest.bank) !== JSON.stringify(activeBank)) applyBank(latest.bank);
 }
 
 const REVIEW_MOVED = "未完成的複習剛才有變動，請確認後再操作一次。";
@@ -3554,9 +3555,11 @@ async function startReviewOrAsk(begin, label, left) {
   for (;;) {
     let unfinished;
     try {
+      await followBank();
+      if (left()) return null;
       const saved = await begin(replacing);
       if (replacing && saved?.status === "active") invalidateReviewReminder();
-      else if (replacing) throw Error(`目前沒有可以做${label}的題目，上次的複習沒有變動。`);
+      else if (replacing && !saved?.leftOut) throw Error(`目前沒有可以做${label}的題目，上次的複習沒有變動。`);
       return {saved};
     } catch (error) {
       if (error.code !== "review-active") throw error;
@@ -3785,17 +3788,32 @@ async function startHomeReview() {
 }
 homeReviewAction?.addEventListener("click", () => void startHomeReview());
 
-// Names the missed words that this practice leaves out, and why.
-function drillLeftOut(wordIds, elsewhere, names) {
+const LEFT_OUT = {
+  gone: "已不在題庫，無法出題",
+  changed: "這個意思已從題庫移除或改寫，無法出題",
+  forms: "動詞三態還沒補齊，無法出題",
+  options: "找不到四個意思不重複的選項，無法出題",
+  limit: "超過一輪 200 題的上限，這輪沒有排入",
+  elsewhere: "題型和這一輪不同，這輪沒有排入",
+};
+// Names every missed word that a practice leaves out, and why. A long list folds.
+function renderLeftOut(target, lead, leftOut) {
   const reasons = new Map();
-  for (const id of wordIds) {
-    const word = wordsById.get(id);
-    const reason = !word ? "已不在題庫，無法出題" : word.pendingVerbForms ? "動詞三態還沒補齊，無法出題"
-      : elsewhere.has(id) ? "這一輪排不進來，仍在錯題本裡" : "找不到四個意思不重複的選項，無法出題";
-    if (!reasons.has(reason)) reasons.set(reason, []);
-    reasons.get(reason).push(word?.english ?? names.get(id) ?? id);
+  for (const {name, reason} of leftOut) {
+    if (!reasons.has(reason)) reasons.set(reason, new Set());
+    reasons.get(reason).add(name);
   }
-  return [...reasons].map(([reason, words]) => `${words.slice(0, 8).join("、")}${words.length > 8 ? ` 等 ${words.length} 個字` : ""}：${reason}。`).join("");
+  target.replaceChildren(lead, ...[...reasons].map(([reason, set]) => {
+    const names = [...set], text = LEFT_OUT[reason] + "。";
+    if (names.length <= 8) return names.join("、") + "：" + text;
+    const fold = document.createElement("details"), summary = document.createElement("summary"), list = document.createElement("div");
+    fold.className = "left-out-list";
+    summary.textContent = `${numberFormat.format(names.length)} 個單字${text}查看全部`;
+    list.textContent = names.join("、");
+    fold.append(summary, list);
+    return fold;
+  }));
+  target.hidden = false;
 }
 
 async function drillResultMistakes() {
@@ -3809,44 +3827,41 @@ async function drillResultMistakes() {
   try {
     const senseState = await querySenseState(activeBank);
     if (senseState?.readError) throw senseState.readError;
-    const wordIds = lastResultMistakeWordIds, names = lastResultMistakeNames;
-    const options = { mode: "drill", limit: Math.min(200, wordIds.length), fallback: reverseMode ? "en-zh" : "zh-en" };
-    let useSense = false, senseOptions, askable = new Set(), elsewhere = askable;
-    if (senseState?.enabled) {
-      const snap = await senseEngine().snapshot();
-      const senseIds = new Set(lastResultMistakeSenseIds);
-      for (const event of lastResultMistakeEvents) {
-        const id = event.evidence?.senseId ?? (snap?.catalog && resolveEvent(event, snap.catalog)?.senseId);
-        if (id) senseIds.add(id);
-      }
-      if (senseIds.size) {
-        senseOptions = { ...options, senseIds: [...senseIds], limit: Math.min(200, senseIds.size), source: { studyRows }, kinds: sheetKinds };
-        askable = await senseEngine().askable(activeBank, senseOptions);
-        useSense = askable.size > 0;
-      }
-    }
-    // Phrases, and cells asked as a whole, belong to no single sense. The word-based
-    // review asks them the way the quiz just did, so take the one that covers more.
-    if (askable.size < wordIds.length) {
-      const plain = await engine().askable(activeBank, { ...options, wordIds });
-      elsewhere = new Set([...askable, ...plain]);
-      if (plain.size > askable.size) {
-        askable = plain;
-        useSense = false;
-      }
-    }
-    if (resultScreen.hidden || round) return;
-    if (!askable.size) throw Error(`這次答錯的單字目前都無法加強。${drillLeftOut(wordIds, elsewhere, names)}`);
-    const begin = replacing => useSense
-      ? senseEngine().start(activeBank, { ...senseOptions, replacing })
-      : engine().start(activeBank, { ...options, wordIds, replacing });
-    const started = await startReviewOrAsk(begin, "本次錯題加強", () => resultScreen.hidden || Boolean(round));
+    const targets = lastResultTargets;
+    const options = { mode: "drill", limit: 200, fallback: reverseMode ? "en-zh" : "zh-en" };
+    // Chosen again whenever the start is tried, because the bank can change while the page asks.
+    let plan;
+    const choose = async () => {
+      const catalog = senseState?.enabled ? (await senseEngine().snapshot())?.catalog : null;
+      const bound = targets.map(({event, senseId, ...t}) => ({...t, senseId: senseId ?? (catalog && resolveEvent(event, catalog)?.senseId) ?? null}));
+      const bySense = { ...options, targets: bound, source: { studyRows }, kinds: sheetKinds }, byWord = { ...options, targets: bound };
+      const sense = catalog && bound.some(t => t.senseId) ? await senseEngine().askable(activeBank, bySense) : null;
+      // Phrases, and cells asked as a whole, belong to no single sense. The word-based
+      // review asks them the way the quiz just did, so take the one that covers more.
+      const plain = sense && sense.covered.length === targets.length ? null : await engine().askable(activeBank, byWord);
+      const useSense = Boolean(sense?.covered.length) && !(plain?.covered.length > sense.covered.length);
+      const other = new Set((useSense ? plain : sense)?.covered);
+      return {
+        ready: (useSense ? sense : plain).covered.length > 0,
+        leftOut: (useSense ? sense : plain).leftOut,
+        name: list => list.map(({index, reason}) => ({name: targets[index].english,
+          reason: reason !== "limit" && other.has(index) ? "elsewhere" : reason})),
+        begin: replacing => useSense ? senseEngine().start(activeBank, { ...bySense, replacing })
+          : engine().start(activeBank, { ...byWord, replacing }),
+      };
+    };
+    const explain = leftOut => {
+      renderLeftOut(errorEl, "這次答錯的單字目前都無法加強，其他紀錄沒有變動。", plan.name(leftOut));
+    };
+    const started = await startReviewOrAsk(async replacing => {
+      plan = await choose();
+      return plan.ready ? plan.begin(replacing) : {status: "empty", leftOut: plan.leftOut};
+    }, "本次錯題加強", () => resultScreen.hidden || Boolean(round));
     if (!started || resultScreen.hidden || round) return;
     const {saved, resumed} = started;
-    if (saved?.status !== "active") throw Error("目前無法針對本次錯題建立練習，請再試一次。");
     if (resumed) return openReviewSession(saved);
-    const asked = new Set(saved.questions.map(q => q.wordId));
-    openReviewSession(saved, "本次錯題加強", {notice: drillLeftOut(wordIds.filter(id => !asked.has(id)), elsewhere, names)});
+    if (saved?.status !== "active") return explain(saved?.leftOut ?? plan.leftOut);
+    openReviewSession(saved, "本次錯題加強", {leftOut: plan.name(saved.leftOut)});
   } catch (error) {
     errorEl.textContent = error.message;
     errorEl.hidden = false;
@@ -5361,11 +5376,34 @@ resultBack.addEventListener("click", () => {
   if (lastResultWasReview && !lastResultFromHome) showReview();
   else showHome();
 });
+// Leaving usually only pauses. Tells whether something would be lost instead: the stored
+// place decides, read after an answer that is still being saved.
+async function leavingEnds(ending) {
+  const typed = document.querySelector("#quiz-options input")?.value.trim();
+  const started = () => ending.index > 0 || ending.answer !== null;
+  if (!started() && !typed) return false;
+  const place = ending.isReview ? senseEngine().activeSession() : engine().loadQuiz().then(saved =>
+    saved?.answers.length ? saved.plan : null);
+  const slow = new Promise(resolve => setTimeout(resolve, 1500));
+  // Without an answer in time, ask rather than lose the round silently.
+  const stored = await Promise.race([place, slow]).catch(() => null);
+  if (stored?.id === ending.id) return false;
+  // Every question is answered: only the result was left to show.
+  return !(ending.index + 1 >= ending.questions.length && ["correct", "wrong"].includes(ending.answer));
+}
+let leaving = false;
 document.querySelector("#leave-quiz").addEventListener("click", async event => {
-  // Leaving usually only pauses. A round that cannot be continued ends here.
-  if (round && !round.isReview && !quizUnsaved.hidden && (round.index || round.answer !== null)) {
-    const ending = round;
-    if (!await confirmEnd("測驗", event.currentTarget, "離開並結束") || round !== ending) return;
+  if (leaving) return;
+  const ending = round, button = event.currentTarget;
+  if (ending) {
+    leaving = true;
+    try {
+      const ends = await leavingEnds(ending);
+      if (round !== ending) return;
+      if (ends && (!await confirmEnd(ending.isReview ? "複習" : "測驗", button, "離開並結束") || round !== ending)) return;
+    } finally {
+      leaving = false;
+    }
   }
   if (round?.isReview) {
     discardRound();
@@ -5393,7 +5431,7 @@ nextButton.addEventListener("click", () => {
 document.addEventListener("keydown", event => {
   if (!round || quizScreen.hidden || endSheet.open) return;
   const tag = event.target?.tagName;
-  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+  if (tag === "SUMMARY" || tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
   if (event.metaKey || event.ctrlKey || event.altKey) return;
 
   const key = event.key.toLowerCase();
