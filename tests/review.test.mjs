@@ -700,7 +700,7 @@ function drillStore(words) {
   const engine = reviewEngine({withRecords: (_, action) => action({history: async () => [...rows], mistakes: () => [], load: async () => session,
     save: async next => { session = next; }, bank: () => JSON.parse(stored), bankToken: () => stored,
     commit: async entry => { rows.push(entry.event); session = entry.session; }})}, null);
-  return {engine, rows, answer, page: bankOf(words), session: () => session, change: list => { stored = JSON.stringify(bankOf(list)); }};
+  return {engine, rows, answer, page: bankOf(words), session: () => session, change: list => { stored = JSON.stringify(bankOf(list)); }, changeBank: bank => { stored = JSON.stringify(bank); }};
 }
 const tenWords = Array.from({length: 10}, (_, i) => ["word" + i, "義" + i]);
 
@@ -746,4 +746,48 @@ test("words beyond one round are left out for the limit, not for missing options
   assert.deepEqual([covered.length, leftOut.map(x => x.reason)], [201, ["limit"]]);
   const session = await engine.start(page, options);
   assert.deepEqual([session.questions.length, session.leftOut.map(x => x.reason)], [200, ["limit"]]);
+});
+
+test("the same word ID with another spelling or part of speech is not what was missed", async () => {
+  for (const [label, edit] of [["spelling", w => ({...w, english: "other"})], ["part of speech", w => ({...w, partOfSpeech: "adj."})]]) {
+    const {engine, rows, answer, page, session, changeBank} = drillStore(tenWords);
+    for (const [id, meaning] of tenWords.slice(0, 2)) answer(id, meaning, false);
+    const targets = tenWords.slice(0, 2).map(([wordId, meaning]) => ({wordId, english: wordId, meaning, partOfSpeech: "n."}));
+    const old = await engine.start(page, {mode: "smart", limit: 1});
+    const change = id => changeBank({...page, words: page.words.map(w => w.id === id ? edit(w) : w)});
+    change("word0");
+    const none = await engine.start(page, {mode: "drill", targets: targets.slice(0, 1), replacing: old.id});
+    assert.deepEqual([none.status, none.leftOut, session().id], ["empty", [{index: 0, reason: "changed"}], old.id], label);
+    const next = await engine.start(page, {mode: "drill", targets, replacing: old.id});
+    assert.deepEqual([next.questions.map(q => q.wordId), next.leftOut], [["word1"], [{index: 0, reason: "changed"}]], label);
+    change("word1");
+    const count = rows.length;
+    assert.equal(await engine.submit(next.questions[0].id, 0), null, label);
+    assert.equal(rows.length, count, label);
+  }
+});
+
+test("a word-based review goes on without the questions that changed", async () => {
+  const {engine, rows, answer, page, session, change} = drillStore(tenWords);
+  for (const [id, meaning] of tenWords.slice(0, 6)) answer(id, meaning, false);
+  const targets = tenWords.slice(0, 6).map(([wordId, meaning]) => ({wordId, english: wordId, meaning, partOfSpeech: "n."}));
+  const started = await engine.start(page, {mode: "drill", targets}), right = q => q.options.findIndex(o => o.isCorrect);
+  await engine.submit(started.questions[0].id, right(started.questions[0]));
+  // The next question and the last one are gone.
+  const gone = [started.questions[1], started.questions[5]], kept = started.questions.slice(2, 5);
+  // Another word's options stay as they were, so take only the asked words away.
+  const oneRight = tenWords.filter(([id]) => !gone.some(q => q.wordId === id));
+  change(oneRight);
+  const before = structuredClone(session()), shown = await engine.resume({bank: page});
+  assert.deepEqual([shown.status, shown.index, shown.answers.length], ["active", 1, 1]);
+  assert.deepEqual(shown.questions.slice(1).map(q => q.id), kept.map(q => q.id));
+  assert.deepEqual(session(), before, "looking writes nothing");
+  await assert.rejects(engine.submit("nothing", 0));
+  const count = rows.length, next = await engine.submit(kept[0].id, right(kept[0]));
+  assert.deepEqual([rows.length, next.index, next.questions.map(q => q.id)], [count + 1, 2, shown.questions.map(q => q.id)]);
+  // Back in the bank, a question already left out does not return.
+  change(tenWords);
+  assert.deepEqual((await engine.resume()).questions.map(q => q.id), shown.questions.map(q => q.id));
+  change(tenWords.slice(6));
+  assert.deepEqual(await engine.resume(), {id: started.id, status: "incompatible", bankChanged: true});
 });

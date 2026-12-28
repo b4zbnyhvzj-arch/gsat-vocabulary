@@ -1,6 +1,6 @@
 import {buildSession, current, quizInProgress, nextSession, summary,
   startSenseSession, currentSense, nextSenseSession, senseSummary, senseQuestionCheck,
-  quizQuestionCheck, reviewQuestionCheck, dropChanged, BANK_CHANGED} from "./review-session.js";
+  quizQuestionCheck, reviewQuestionCheck, targetChange, dropChanged, BANK_CHANGED} from "./review-session.js";
 export {questionSource, quizInProgress, quizPlan, resumeQuiz, missedQuestion, scoreId, reviewStillFits, BANK_CHANGED} from "./review-session.js";
 import {recordAnswer, randomId, skillKey, senseKey, senseSkillKey, independentRecall} from "./learning-record.js";
 import {masteryIndex, mastery, overall, masteryRatio, schoolDay, DAY, MASTERY} from "./mastery.js";
@@ -240,11 +240,12 @@ function pickTargets(report, {targets, fallback = "zh-en", limit = REVIEW.limit}
     normalizeGloss(s.meaningZh) === normalizeGloss(t.meaning) && (!t.partOfSpeech || s.pos === t.partOfSpeech));
   targets.forEach((t, index) => {
     const item = items.get(t.wordId);
-    const reason = !item ? "gone" : item.word.pendingVerbForms ? "forms" : null;
+    const reason = targetChange(item?.word, t);
     if (reason) return leftOut.push({index, reason});
     const same = item.abilities.filter(a => a.meaning === t.meaning), exact = same.filter(a => a.partOfSpeech === t.partOfSpeech);
-    const asked = exact.length ? exact : same.length ? same : item.abilities.filter(a => holds(a, t));
-    if (!asked.length) return leftOut.push({index, reason: "changed"});
+    // Only a target that names no single part of speech is asked under any of them.
+    const loose = !t.partOfSpeech || t.partOfSpeech.includes("&") ? same : [];
+    const asked = exact.length ? exact : loose.length ? loose : item.abilities.filter(a => holds(a, t));
     const choices = asked.filter(a => a.available && item.everWrong && (a.skill !== "spelling" || fallback === "spelling"));
     if (!choices.length) return leftOut.push({index, reason: "options"});
     let best;
@@ -347,7 +348,7 @@ const samePrefix = (a, b, length) =>
 
 // Another tab can change the bank while a question is on screen. Read under the lock
 // that stores the answer, and built again only when the stored bank differs.
-const bankChecks = new WeakMap();
+const bankChecks = new WeakMap(), pageChecks = new WeakMap();
 function storedBankCheck(data, store, build, kinds) {
   const token = store.bankToken?.() ?? null;
   if (token === null) return null;
@@ -394,7 +395,15 @@ export function reviewEngine(data, revision, policy = schedule) {
     const token = store.bankToken?.() ?? null;
     return token === null || token === JSON.stringify(bank) ? bank : store.bank();
   };
-  const resume = () => locked(async store => {
+  // The bank that ships with the app is not stored. Then the page's own is the latest.
+  const reviewFits = (store, bank) => {
+    const fits = storedBankCheck(data, store, reviewQuestionCheck);
+    if (fits || !bank) return fits;
+    if (!pageChecks.has(bank)) pageChecks.set(bank, reviewQuestionCheck(bank));
+    return pageChecks.get(bank);
+  };
+  // Questions the bank has changed since are left out. Nothing is written here.
+  const resume = ({bank} = {}) => locked(async store => {
     const session = await store.load();
     if (session && (session.version !== 1 || !Array.isArray(session.questions) || !Array.isArray(session.answers) ||
         session.index !== session.answers.length || !["active","completed"].includes(session.status) ||
@@ -402,7 +411,10 @@ export function reviewEngine(data, revision, policy = schedule) {
       throw Error("複習進度格式不符，已保留原始資料。");
     if (session?.status === "active" && !await compatible(store, session))
       return {id: session.id, status: "incompatible"};
-    return session;
+    const fits = session?.status === "active" ? reviewFits(store, bank) : null;
+    if (!fits) return session;
+    const rest = dropChanged(session, fits).session;
+    return rest.status === "active" ? rest : {id: session.id, status: "incompatible", bankChanged: true};
   });
   return {
     history: () => locked(store => store.history()),
@@ -414,7 +426,7 @@ export function reviewEngine(data, revision, policy = schedule) {
     }),
     resume,
     // Every transition is already durable. Pausing just releases the UI.
-    pause: resume,
+    pause: () => resume(),
     abandon: id => locked(async store => {
       const session = await store.load();
       if (!session || session.status !== "active") return null;
@@ -440,16 +452,20 @@ export function reviewEngine(data, revision, policy = schedule) {
     }),
     // Without a new answer in the returned session, the question was left out
     // because the bank has changed it. Null when nothing at all is left.
-    submit: (token, response, {hinted = false, now, elapsedMs, alias, keepSpelling} = {}) => locked(async store => {
-      const session = await store.load();
+    submit: (token, response, {hinted = false, now, elapsedMs, alias, keepSpelling, bank} = {}) => locked(async store => {
+      let session = await store.load();
+      const fits = session?.version === 1 && session.status === "active" ? reviewFits(store, bank) : null;
+      if (fits) {
+        const rest = dropChanged(session, fits);
+        if (rest.dropped.some(q => q.id === token)) {
+          const left = rest.session.questions.length ? rest.session : null;
+          await store.save(left);
+          return left;
+        }
+        session = rest.session;
+      }
       const q = current(session, token);
       if (!await compatible(store, session)) throw Error("請先結束舊版混合複習。");
-      const fits = storedBankCheck(data, store, reviewQuestionCheck);
-      if (fits && !fits(q)) {
-        const rest = dropChanged(session, fits).session, left = rest.questions.length ? rest : null;
-        await store.save(left);
-        return left;
-      }
       const event = recordAnswer(q, response, {sessionId: session.id, mode: session.mode, hinted, now, elapsedMs});
       const next = nextSession(session, event);
       await store.commit({event, session: next, schedule: policy, alias,
@@ -583,12 +599,12 @@ export function senseReviewEngine(data, revision, policy = schedule) {
     const picks = [...built.values()].slice(0, options.limit), chosen = new Set(picks.map(p => p.sense.senseId));
     const words = new Map(bank.words.map(w => [w.id, w])), leftOut = [], covered = [];
     const active = new Set(evidence.catalog.map.entries.filter(e => e.state === "active").map(e => e.senseId));
-    targets.forEach(({wordId, senseId}, index) => {
+    targets.forEach((t, index) => {
+      const {wordId, senseId} = t;
       if (built.has(senseId)) covered.push(index);
       if (chosen.has(senseId)) return;
-      const word = words.get(wordId);
-      leftOut.push({index, reason: !word ? "gone" : word.pendingVerbForms ? "forms" : built.has(senseId) ? "limit"
-        : senseId && (!active.has(senseId) || fits && probe(senseId, "zh-en")) ? "changed" : "options"});
+      leftOut.push({index, reason: built.has(senseId) ? "limit" : targetChange(words.get(wordId), t) ??
+        (senseId && (!active.has(senseId) || fits && probe(senseId, "zh-en")) ? "changed" : "options")});
     });
     return {picks, leftOut, covered, build: senseId => built.get(senseId)?.q ?? null};
   }

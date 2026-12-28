@@ -5,7 +5,7 @@ import {production, defaultSheet} from "./environment.js";
 import {deviceStore, registerDevice, syncService} from "./device-sync.js";
 import {play, replaySpeech, startSpeech, finishSpeech, stopSpeech, endPromptRetries, speechLog} from "./pronunciation.js";
 import {studyCard, completeStudyColumns, keepUnreadStudy, readSheets, readSenseExamples, parseStoredSenseExamples, verifySource, headers, prepareSheets, authorize, prepareIdentity, senseSource, writeSyncStorageAtomically} from "./sheets.js";
-import {questionSource, quizInProgress, quizPlan, resumeQuiz, missedQuestion, scoreId, reviewStillFits, BANK_CHANGED, reviewEngine, senseReviewEngine, senseView, selectReview, filterReview, recommendReview, REVIEW} from "./review.js";
+import {questionSource, quizInProgress, quizPlan, resumeQuiz, missedQuestion, scoreId, BANK_CHANGED, reviewEngine, senseReviewEngine, senseView, selectReview, filterReview, recommendReview, REVIEW} from "./review.js";
 import {selectSenses, recommendSenses} from "./sense-review.js";
 import {migrateSenses, rollbackSenseMigration, restoreSenseBackup} from "./sense-migration.js";
 import {quizSenseExamples, resolveEvent, senseExamplesFor} from "./sense-model.js";
@@ -651,12 +651,7 @@ function reportSenseReadError(context, error) {
   if (statusEl) statusEl.textContent = `詞義紀錄讀取異常（${context}）：${error?.message ?? error}`;
 }
 
-// Ended the same way as an incompatible one: its answers are kept.
-async function resumeLegacyReview() {
-  const session = await engine().resume();
-  return session?.status === "active" && activeBank && !reviewStillFits(session, activeBank)
-    ? {id: session.id, status: "incompatible"} : session;
-}
+const resumeLegacyReview = () => engine().resume({bank: activeBank});
 
 async function resolveActiveSession() {
   let active = null;
@@ -2119,7 +2114,7 @@ async function answerQuestion(currentRound, index, position) {
     if (round.isReview) {
       const activeEngine = round.senseMode ? senseEngine() : engine();
       const next = await activeEngine.submit(question.id, position,
-        {elapsedMs, alias: aliases.get(question.wordId), keepSpelling: production, kinds: sheetKinds});
+        {elapsedMs, alias: aliases.get(question.wordId), keepSpelling: production, kinds: sheetKinds, bank: activeBank});
       if (!next || next.answers.length === index) return skipChanged(currentRound, next);
       adoptReview(currentRound, next);
       event = next.answers.at(-1);
@@ -5397,12 +5392,20 @@ document.querySelector("#leave-quiz").addEventListener("click", async event => {
   const ending = round, button = event.currentTarget;
   if (ending) {
     leaving = true;
+    let ends;
     try {
-      const ends = await leavingEnds(ending);
+      ends = await leavingEnds(ending);
       if (round !== ending) return;
       if (ends && (!await confirmEnd(ending.isReview ? "複習" : "測驗", button, "離開並結束") || round !== ending)) return;
     } finally {
       leaving = false;
+    }
+    // The button said that it ends, even if the place could not be read in time. Only this
+    // round, compared inside the lock, and before the next page reads what is unfinished.
+    if (ends) {
+      const {id, isReview, senseMode} = ending;
+      void (isReview ? (senseMode ? senseEngine() : engine()).abandon(id) : engine().abandonQuiz(id))
+        .catch(error => console.warn("無法結束這一輪：", error));
     }
   }
   if (round?.isReview) {

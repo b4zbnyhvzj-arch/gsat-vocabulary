@@ -2945,6 +2945,42 @@ async function exerciseResultDrill() {
   const banks=(await active())?.questions.filter(q=>q.wordId==="bank").map(q=>q.meaning);
   check(banks?.join()==="銀行","practice asks a meaning that was never missed: "+banks+$(error).textContent);
   end("#end-review-quiz"); await wait(async()=>!await active(),"both meanings ended");
+  // Edited under the same ID on the result: not what was missed, so nothing is replaced or recorded.
+  const {createBankStorage}=await import("/bank.js");
+  for(const change of [{english:"replacement"},{partOfSpeech:"adj."}]) {
+    const label="edited "+Object.keys(change);
+    await useBank(plain); await missAll(1); const word=(await saved()).plan.questions[0].wordId;
+    const older=await sense.start(bankOf(plain),{mode:"smart",limit:3}); check(older.status==="active","older "+label);
+    localStorage[bankKey]=JSON.stringify(bankOf(plain.map(w=>w.id===word?{...w,...change}:w))); await pause(300);
+    const count=await size(); click(drill); await wait(settled,label); if($(sheet).open){ click("#review-replace-stop"); await wait(()=>!$(sheet).open && settled(),label); }
+    check(!$(error).hidden && $(error).textContent.includes("移除或改寫") && (await active())?.id===older.id && await size()===count,label+": "+$(error).textContent);
+    await sense.abandon(older.id);
+  }
+  // A paused word-based practice goes on when one of its words is removed.
+  const phrase=word("converse with","與人交談","phr.");
+  await useBank([...plain,phrase]); await missAll(11); click(drill); await wait(settled,"word-based"); check((await active()).version===1,"word-based practice");
+  const paused=await active(); await miss(); click("#leave-quiz"); await wait(()=>!$("#review-resume-wrap").hidden,"paused word-based");
+  const out=paused.questions.at(-1).wordId; remove([out]); await load();
+  await wait(()=>!$("#home-review-action").hidden && !$("#home-review-action").disabled || $("#home-review-title").textContent.includes("請先結束"),"card after removal");
+  check($("#home-review-action").textContent==="繼續複習" && !$("#home-review-action").hidden,"one removed word stops the whole practice: "+$("#home-review-title").textContent);
+  click("#home-review-action"); await wait(()=>!$("#quiz-screen").hidden,"goes on"); const rest=await size();
+  check($("#question-count").textContent.startsWith("2 /") && !$("#quiz-skipped").hidden,"goes on at the second question");
+  await miss(); check(await size()===rest+1 && !(await active()).questions.some(q=>q.wordId===out),"recorded without the removed word");
+  // The place cannot be read in time: what the button says still happens, to this round only.
+  const hold=async()=>{ let free; const until=new Promise(r=>{free=r;}); await new Promise(r=>navigator.locks.request("gsat-vocabulary:data:v1",()=>{r();return until;})); return free; };
+  let release=await hold(); click("#leave-quiz"); await wait(()=>$("#end-confirm-sheet").open,"slow review asks"); click("#end-confirm-stop"); await pause(50); release();
+  await wait(async()=>$("#quiz-screen").hidden && !await active(),"slow review ended");
+  await useBank(plain); await enough(); click("#next-question"); await wait(()=>$("#question-count").textContent==="2 / 3","slow quiz");
+  release=await hold(); click("#leave-quiz"); await wait(()=>$("#end-confirm-sheet").open,"slow quiz asks"); click("#end-confirm-stop"); await pause(50); release();
+  await wait(async()=>!$("#unit-detail").hidden && !await saved(),"slow quiz ended"); await pause(50); check($(box).hidden,"nothing left to continue");
+  // Rewritten cells and phrases say so.
+  // Both engines cover the ten plain words, so the reason has to be right in either.
+  const mixed=[...plain,special[0],special[2]]; await useBank(mixed); await missAll(12);
+  localStorage[bankKey]=JSON.stringify(bankOf(mixed.map(w=>["entry","converse with"].includes(w.id)?{...w,chineseMeanings:["全新"+w.id.length]}:w)));
+  await wait(async()=>(await sense.snapshot()).catalog.bankToken===localStorage[bankKey],"catalog follows the rewrite"); await pause(200);
+  click(drill); await wait(settled,"rewritten"); const why=$("#quiz-skipped").textContent;
+  check(!$("#quiz-screen").hidden && why.includes("移除或改寫") && ["entry","converse with"].every(id=>why.split("。").find(p=>p.includes(id))?.includes("移除或改寫")),"rewritten words say so: "+why+$(error).textContent);
+  end("#end-review-quiz"); await wait(async()=>!await active(),"rewritten ended");
   // Every word is named, however many there are.
   await useBank([...plain,...special]); await missAll(10);
   const last=(await saved()).plan.questions.map(q=>q.wordId); remove(last); click(drill); await wait(settled,"ten words gone");

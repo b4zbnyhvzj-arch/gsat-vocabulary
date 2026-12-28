@@ -1,6 +1,7 @@
 import {reviewQuestions, createSpellingQuiz, meaningKeys, spellingCheck} from "./quiz.js";
 import {createOptionCheck, createSpellingCheck, shownWords} from "./adaptive-quiz.js";
-import {previewSenseWord} from "./sense-model.js";
+import {previewSenseWord, normalizeGloss} from "./sense-model.js";
+import {splitGloss} from "./bank.js";
 import {randomId, skillKey, senseSkillKey, skills} from "./learning-record.js";
 import {masteryIndex, mastery} from "./mastery.js";
 
@@ -122,15 +123,27 @@ function oneAnswerCheck(bank) {
   };
 }
 
-// A review saved before sense tracking keeps its options too. Its word can be gone by now,
-// or no longer have the meaning that is asked.
+// Why the bank no longer asks what was asked: the same spelling, part of speech and
+// meaning, as a whole cell or as one sense inside a cell. Null while it still does.
+// Choosing, answering, continuing and explaining a practice all go by this.
+export function targetChange(word, {english, partOfSpeech, meaning}) {
+  if (!word) return "gone";
+  if (english !== undefined && word.english !== english) return "changed";
+  const parts = word.partOfSpeech.trim().split(/\s*&\s*/), senses = word.senses ?? [];
+  // A word with several parts of speech can be asked under all of them together.
+  const samePart = pos => !partOfSpeech || partOfSpeech === pos || (parts.length > 1 && partOfSpeech === word.partOfSpeech);
+  const cells = [...senses, ...word.chineseMeanings.filter(m => !senses.some(s => s.meaning === m))
+    .flatMap(m => parts.map(pos => ({partOfSpeech: pos, meaning: m})))];
+  const holds = cell => (cell.meaning === meaning && samePart(cell.partOfSpeech)) ||
+    splitGloss(cell.meaning, cell.partOfSpeech).some(s => normalizeGloss(s.meaningZh) === normalizeGloss(meaning) && samePart(s.pos));
+  if (!cells.some(holds)) return "changed";
+  return word.pendingVerbForms ? "forms" : null;
+}
+
+// A review saved before sense tracking keeps its options too.
 export function reviewQuestionCheck(bank) {
   const oneAnswer = oneAnswerCheck(bank), words = new Map(bank.words.map(w => [w.id, w]));
-  const stillThere = q => {
-    const word = words.get(q.wordId);
-    return Boolean(word) && (q.english === undefined || word.english === q.english) &&
-      (word.chineseMeanings.includes(q.meaning) || (word.senses ?? []).some(s => s.meaning === q.meaning));
-  };
+  const stillThere = q => !targetChange(words.get(q.wordId), q);
   let canSpell;
   return q => stillThere(q) && (q.skill === "spelling" ? (canSpell ??= spellingCheck(bank.words))(q.wordId, q) : oneAnswer(q));
 }
@@ -179,8 +192,8 @@ export function dropChanged(session, fits) {
   if (!dropped.length) return {session, dropped};
   const questions = session.questions.slice(0, session.index).concat(rest.filter(q => !dropped.includes(q)));
   return {dropped, session: {...session, questions,
-    initial: session.initial - dropped.filter(q => q.attempt === 0).length,
-    skipped: [...session.skipped, ...dropped.map(q => ({wordId: q.wordId, senseId: q.senseId, reason: BANK_CHANGED}))],
+    initial: session.initial === undefined ? undefined : session.initial - dropped.filter(q => q.attempt === 0).length,
+    skipped: [...session.skipped ?? [], ...dropped.map(q => ({wordId: q.wordId, senseId: q.senseId, reason: BANK_CHANGED}))],
     status: session.index === questions.length ? "completed" : "active"}};
 }
 
