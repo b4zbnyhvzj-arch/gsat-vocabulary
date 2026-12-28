@@ -2472,7 +2472,6 @@ function showResults(completed) {
   document.querySelector("#unsure-total").textContent = unsureCount;
   document.querySelector("#unsure-total-item").hidden = !unsureCount;
   const missedLabel = !unsureCount ? "答錯" : unsureCount === mistakes.length ? UNSURE_TEXT : `答錯或${UNSURE_TEXT}`;
-  document.querySelector("#mistakes-title").textContent = `本輪${missedLabel}的單字`;
   document.querySelector("#accuracy").textContent = accuracyFormat.format(accuracy);
 
   const ring = document.querySelector("#accuracy-ring-fill");
@@ -2495,7 +2494,7 @@ function showResults(completed) {
     }
   }
 
-  const items = mistakes.map(({ english, meaning, partOfSpeech, unsure }) => {
+  const mistakeItem = ({ english, meaning, partOfSpeech, unsure }) => {
     const item = document.createElement("li");
     const word = document.createElement("strong");
     word.lang = "en";
@@ -2512,13 +2511,20 @@ function showResults(completed) {
       item.append(tag);
     }
     return item;
-  });
-  const mistakesSection = document.querySelector("#result-mistakes-section");
-  const list = document.querySelector("#mistake-list");
-  list.replaceChildren(...items);
-  list.hidden = items.length === 0;
+  };
+  // Display only: wrong answers first, then unsure ones, each in the order they happened.
+  for (const [group, title, list, label, unsure] of [
+    ["#wrong-group", "#mistakes-title", "#mistake-list", "答錯", false],
+    ["#unsure-group", "#unsure-title", "#unsure-list", UNSURE_TEXT, true]
+  ]) {
+    const items = mistakes.filter(m => Boolean(m.unsure) === unsure).map(mistakeItem);
+    document.querySelector(title).textContent = `本輪${label}的單字（${numberFormat.format(items.length)}）`;
+    document.querySelector(list).replaceChildren(...items);
+    document.querySelector(group).hidden = items.length === 0;
+  }
   document.querySelector("#no-mistakes").hidden = true;
-  if (mistakesSection) mistakesSection.hidden = items.length === 0;
+  const mistakesSection = document.querySelector("#result-mistakes-section");
+  if (mistakesSection) mistakesSection.hidden = mistakes.length === 0;
 
   const adaptiveSection = document.querySelector("#result-adaptive-section");
   const adaptiveList = document.querySelector("#result-adaptive-list");

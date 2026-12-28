@@ -301,7 +301,7 @@ async function exercise() {
   let stale=false;
   try { await engine.resume(); } catch { stale=true; }
   check(stale,"stale tab permitted");
-  await wait(async()=> (await caches.keys()).some(k=>k.includes("v0.19.31")),"sw install");
+  await wait(async()=> (await caches.keys()).some(k=>k.includes("v0.19.32")),"sw install");
   for(const path of ["review","review-session","mastery","confusion","learning-record","review-scheduler","sense-model","sense-migration","sense-mastery-config","sense-mastery","adaptive-config","adaptive-quiz","sense-review"])
     await wait(async()=>!!await caches.match("/"+path+".js"),"offline "+path);
   await navigator.serviceWorker.ready;
@@ -1455,7 +1455,7 @@ async function exercise() {
     await wait(()=>!$("#result-screen").hidden,"unsure result");
     check($("#correct-total").textContent==="0 / 2" && $("#wrong-total").textContent==="0" && $("#unsure-total").textContent==="2" &&
       !$("#unsure-total-item").hidden,"unsure totals");
-    check($("#mistakes-title").textContent==="本輪不確定的單字" && frame.contentDocument.querySelectorAll(".mistake-unsure-tag").length===2 &&
+    check($("#wrong-group").hidden && !$("#unsure-group").hidden && $("#unsure-title").textContent==="本輪不確定的單字（2）" && $("#unsure-list").children.length===2 && frame.contentDocument.querySelectorAll(".mistake-unsure-tag").length===2 &&
       $("#result-guide-title").textContent.endsWith("單字不確定"),"unsure is not called wrong");
     // The drill resumes after a reload with the same record.
     click("#result-drill-mistakes");
@@ -1579,7 +1579,15 @@ async function exercise() {
       await wait(()=>!$("#result-screen").hidden,"resumed result "+dir);
       const unsures=dir==="spelling"?0:1;
       check($("#correct-total").textContent==="1 / 3" && $("#wrong-total").textContent===String(2-unsures) &&
-        $("#unsure-total").textContent===String(unsures) && $("#mistake-list").children.length===2,"resumed totals "+dir);
+        $("#unsure-total").textContent===String(unsures),"resumed totals "+dir);
+      // Wrong words come first and unsure words after them, each group in the order answered.
+      const groupWords=list=>[...frame.contentDocument.querySelectorAll(list+" li strong")].map(e=>e.textContent);
+      const wrongAt=unsures?[0]:[0,1], unsureAt=unsures?[1]:[];
+      for(const [group,title,list,label,at] of [["#wrong-group","#mistakes-title","#mistake-list","答錯",wrongAt],
+          ["#unsure-group","#unsure-title","#unsure-list","不確定",unsureAt]]){
+        check($(group).hidden===!at.length && groupWords(list).join()===at.map(i=>plan.questions[i].english).join() &&
+          (!at.length || $(title).textContent===`本輪${label}的單字（${at.length}）`),label+" group "+dir);
+      }
       if(dir==="adaptive") await wait(()=>!$("#result-adaptive-section").hidden,"resumed level changes");
       const mine=results().filter(r=>r.id===plan.id);
       check((await historyRows()).length===rows+3 && results().length===rounds+1 && mine.length===1 &&

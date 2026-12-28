@@ -780,9 +780,15 @@
         </dl>
 
         <div id="result-mistakes-section" class="group-section" hidden>
-          <p id="mistakes-title" class="group-header">本輪答錯的單字</p>
           <p id="no-mistakes" class="group-list empty-inline-row" hidden>本輪沒有答錯的單字。</p>
-          <ul id="mistake-list" class="group-list mistake-list" role="list" hidden></ul>
+          <div id="wrong-group" class="group-section">
+            <p id="mistakes-title" class="group-header">本輪答錯的單字</p>
+            <ul id="mistake-list" class="group-list mistake-list" role="list" aria-labelledby="mistakes-title"></ul>
+          </div>
+          <div id="unsure-group" class="group-section" hidden>
+            <p id="unsure-title" class="group-header">本輪不確定的單字</p>
+            <ul id="unsure-list" class="group-list mistake-list" role="list" aria-labelledby="unsure-title"></ul>
+          </div>
         </div>
 
         <div id="result-adaptive-section" class="group-section" hidden>
@@ -1282,7 +1288,7 @@
             </div>
             <div class="list-row list-row-static">
               <span class="row-label">版本</span>
-              <span class="row-value app-version">v0.19.31</span>
+              <span class="row-value app-version">v0.19.32</span>
             </div>
             <div class="list-row list-row-static">
               <span class="row-label">離線狀態</span>
