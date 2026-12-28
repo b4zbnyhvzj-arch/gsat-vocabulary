@@ -50,6 +50,32 @@ function meaningsByHeadword(pool, words) {
   return heads;
 }
 
+const LABEL = /(?:^|[;；\s])[a-z]+\.(?=\s|\p{Script=Han})/u;
+// Every meaning of a word in one line, with its part of speech wherever that changes.
+function labelledMeanings(word) {
+  let shown = null;
+  return word.chineseMeanings.map(meaning => {
+    if (LABEL.test(meaning) && /^[a-z]+\./.test(meaning)) { shown = null; return meaning; }
+    const mapped = [...new Set((word.senses ?? []).filter(s => s.meaning === meaning).map(s => s.partOfSpeech))];
+    const pos = mapped.join(" & ") || word.partOfSpeech, repeated = pos === shown;
+    // A label inside the cell means that the next cell has to say its own again.
+    shown = LABEL.test(meaning) ? null : pos;
+    return repeated || !pos || pos === "未標示" ? meaning : pos + " " + meaning;
+  }).join("；");
+}
+
+// The line under an option once the answer is shown: the other language. A sense
+// question names the very sense it offered. Saved options carry only IDs or plain
+// meanings, so the rest is looked up when the question is drawn.
+export function optionNote(option, word, catalogWord, reverse) {
+  if (reverse) return option.translation ?? word?.english ?? null;
+  const sense = option.senseId && catalogWord?.senses.find(s => s.senseId === option.senseId);
+  if (sense) return (sense.pos === "未標示" ? "" : sense.pos + " ") + sense.meaningZh;
+  // The word can have changed since the question was made. Then keep what was asked.
+  if (!word || (option.translation != null && option.translation !== word.chineseMeanings.join("；"))) return option.translation ?? null;
+  return labelledMeanings(word);
+}
+
 function selectOptions(answer, candidates, exclusions, reverse, probe) {
   const selected = [answer];
   let bestSize = 1;

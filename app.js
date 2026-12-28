@@ -13,7 +13,7 @@ import {contrast} from "./confusion.js";
 import {randomId as newRoundId, UNSURE, UNSURE_TEXT} from "./learning-record.js";
 import {pendingCount, heldCount, heldEvents, pending as pendingEvents, markSent, historyRows} from "./attempts.js";
 import {isBaseOnlyVerb} from "./verb-lexicon.js";
-import {ADVANCED_QUESTION_TYPE, createAdvancedQuiz, createMixedQuiz, createQuiz, createSpellingQuiz, drawQuestions} from "./quiz.js";
+import {ADVANCED_QUESTION_TYPE, createAdvancedQuiz, createMixedQuiz, createQuiz, createSpellingQuiz, drawQuestions, optionNote} from "./quiz.js";
 import {createSenseFactory} from "./adaptive-quiz.js";
 import {planOfficialImport} from "./official-bank.js";
 import {STORAGE_KEY} from "./storage.js";
@@ -1911,8 +1911,11 @@ function showQuestion() {
   unsureButton.textContent = UNSURE_TEXT;
   // Keep compact 56px cards by default; only reserve extra card minHeight when a post-answer translation would exceed it.
   if (!spelling && question.options?.length) {
-    question.options.forEach((option, i) => {
-      const extra = option.translation ?? (currentRound.reverse ? wordsById.get(option.wordId)?.english : null);
+    // Fixed now, so that the space kept here is for the very text shown later.
+    currentRound.optionNotes = question.options.map(option => optionNote(option, wordsById.get(option.wordId),
+      senseCatalogCache.catalogByWord.get(option.wordId) ?? currentRound.senseCatalog?.words?.find(w => w.wordId === option.wordId),
+      currentRound.reverse));
+    currentRound.optionNotes.forEach((extra, i) => {
       if (!extra) return;
       const btn = buttons[i];
       const textEl = btn?.querySelector(".quiz-option-text");
@@ -2229,8 +2232,7 @@ async function answerQuestion(currentRound, index, position) {
         errSlot.replaceChildren(crossIcon("quiz-option-state"));
       }
     }
-    question.options.forEach((option, i) => {
-      const extra = option.translation ?? (currentRound.reverse ? wordsById.get(option.wordId)?.english : null);
+    currentRound.optionNotes.forEach((extra, i) => {
       if (!extra) return;
       buttons[i].classList.add("has-translation");
       const translation = document.createElement("span");

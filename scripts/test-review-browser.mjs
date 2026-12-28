@@ -301,7 +301,7 @@ async function exercise() {
   let stale=false;
   try { await engine.resume(); } catch { stale=true; }
   check(stale,"stale tab permitted");
-  await wait(async()=> (await caches.keys()).some(k=>k.includes("v0.19.23")),"sw install");
+  await wait(async()=> (await caches.keys()).some(k=>k.includes("v0.19.24")),"sw install");
   for(const path of ["review","review-session","mastery","confusion","learning-record","review-scheduler","sense-model","sense-migration","sense-mastery-config","sense-mastery","adaptive-config","adaptive-quiz","sense-review"])
     await wait(async()=>!!await caches.match("/"+path+".js"),"offline "+path);
   await navigator.serviceWorker.ready;
@@ -2986,6 +2986,41 @@ async function exerciseResultDrill() {
   const last=(await saved()).plan.questions.map(q=>q.wordId); remove(last); click(drill); await wait(settled,"ten words gone");
   check(last.every(id=>$(error).textContent.includes(id)) && $(error+" summary").getBoundingClientRect().height>=44,"names all ten: "+$(error).textContent);
   check(!$(error+" details").open,"folded"); click(error+" summary"); await pause(30); check($(error+" details").open,"opens");
+
+  // After a miss every English option says what it means, in every kind of round.
+  const many=[...plain.slice(0,8),{...word("exploit","壯舉"),chineseMeanings:["壯舉","用途"]},
+    word("mammoth","長毛象、猛獁象、非常巨大的東西、龐然大物、規模極大的事物")];
+  const byEnglish=new Map(many.map(w=>[w.english,w])), kinds={};
+  await useBank(many);
+  const inspect=async(kind,step)=>{
+    await wait(()=>!/nav-enter/.test($("#quiz-screen").className),kind+" settled");
+    const opts=[...frame.contentDocument.querySelectorAll(".quiz-option")], english=opts.map(b=>b.querySelector(".quiz-option-text").textContent);
+    const zhEn=$("#quiz-mode").textContent.includes("中選英") || kind==="zh", prompt=$("#question-meaning").textContent;
+    const rects=()=>opts.map(b=>b.getBoundingClientRect()), before=rects();
+    check(!$(".quiz-option-translation"),kind+" tells nothing before the answer");
+    if(step%2) await miss();
+    else { opts[opts.findIndex((b,i)=>zhEn?!byEnglish.get(english[i])?.chineseMeanings.includes(prompt):!byEnglish.get(prompt.split(" ")[0])?.chineseMeanings.includes(english[i]))].click();
+      await wait(()=>!$("#next-question").hidden,kind+" wrong"); }
+    const after=rects(), notes=opts.map(b=>b.querySelector(".quiz-option-translation")?.textContent);
+    if(zhEn) check(before.every((r,i)=>["left","top","width","height"].every(p=>Math.abs(r[p]-after[i][p])<=2)),kind+" moves the options");
+    if(zhEn){ kinds[kind]=(kinds[kind]??0)+1;
+      check(notes.every((note,i)=>/^[a-z]+\. /.test(note??"") && byEnglish.get(english[i]).chineseMeanings.some(m=>note.includes(m))),kind+" option without its meaning: "+english+" / "+notes);
+      if(kind!=="zh" && english.includes("exploit")) check(["n. 壯舉","n. 用途"].includes(notes[english.indexOf("exploit")]),"one sense is named: "+notes); }
+    else check(notes.every(note=>byEnglish.has(note)),kind+" shows the English word: "+notes);
+  };
+  // Practice turns the direction round, so a round of the other kind leads to 中選英 there.
+  for(const kind of ["zh","adaptive","en"]) {
+    if($("#unit-detail").hidden) click(".unit-row"); await wait(()=>!$("#unit-detail").hidden,"unit for "+kind); direction(kind);
+    await start(10); for(let i=0;i<10;i++){ await inspect(kind,i); click("#next-question"); }
+    await wait(()=>!$("#result-screen").hidden,kind+" result");
+    click(drill); await wait(settled,"practice after "+kind); check((await active())?.version===2,"by sense");
+    for(let i=0;i<4;i++){ await inspect("review",i); click("#next-question"); await wait(()=>$("#question-count").textContent.startsWith((i+2)+" /"),"next in review"); }
+    // The same after reopening the app, when only the stored questions are left.
+    await load(); await wait(()=>!$("#home-review-action").disabled && $("#home-review-action").textContent==="繼續複習","offered again");
+    click("#home-review-action"); await wait(()=>!$("#quiz-screen").hidden,"reopened"); await inspect("reopened",1);
+    end("#end-review-quiz"); await wait(async()=>!await active() && $("#quiz-screen").hidden,"ended "+kind); await load();
+  }
+  check(kinds.zh===10 && kinds.adaptive>0 && kinds.review>0 && kinds.reopened>0,"every kind was seen: "+JSON.stringify(kinds));
 }
 
 async function run(scenario) {
