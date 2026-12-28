@@ -1,6 +1,5 @@
 import {makeFingerprint,reconcileCatalog,resolveEvent} from "../sense-model.js";
 import {readEvent,recordAnswer} from "../learning-record.js";
-import {newProof,schoolDay} from "../mastery.js";
 
 export function makeFixture() {
   const now = Date.parse("2026-12-26T05:00:00Z");
@@ -44,12 +43,9 @@ export function makeFixture() {
     const bySkill = Object.fromEntries(["zh-en","en-zh","spelling","context-sense","cloze"].map(skill=>
       [skill,{correct:Number(right && skill==="spelling"),wrong:Number(wrong && skill==="spelling"),hinted:0}]));
     states.set(s.senseId,{senseId:s.senseId,mastery:0,history:event?[event.id]:[],
-      correctCount:+right,wrongCount:+wrong,
+      correctCount:+right,wrongCount:+wrong,correctStreak:+right,wrongStreak:+wrong,
       lastAt:event?.at ?? null,hintIds:[],bySkill,everWrong:wrong,unresolvedMistake:wrong,
-      familiar:false,proof:newProof()});
-    if (event?.first) Object.assign(states.get(s.senseId).proof,
-      {tried:new Set([schoolDay(Date.parse(event.at))]),days:+right,right});
-    states.get(s.senseId).mastery = +right;
+      familiar:false,stage:{hits:+right,days:[],contextHits:0,misses:+wrong}});
   }
   const ids = [...states.keys()];
   const approvedPairs = ids.flatMap((a,i)=>ids.slice(i+1).map(b=>[a,b]));

@@ -3,7 +3,7 @@ import {buildSession, current, quizInProgress, nextSession, summary,
   quizQuestionCheck, reviewQuestionCheck, targetChange, dropChanged, BANK_CHANGED} from "./review-session.js";
 export {questionSource, quizInProgress, quizPlan, resumeQuiz, missedQuestion, scoreId, reviewStillFits, BANK_CHANGED} from "./review-session.js";
 import {recordAnswer, randomId, skillKey, senseKey, senseSkillKey, independentRecall} from "./learning-record.js";
-import {masteryIndex, mastery, dayCounter, levelOf, proven, overall, masteryRatio, schoolDay, DAY, MASTERY} from "./mastery.js";
+import {masteryIndex, mastery, dayCounter, daysLevel, overall, masteryRatio, schoolDay, DAY, MASTERY} from "./mastery.js";
 import {schedule} from "./review-scheduler.js";
 import {confusions} from "./confusion.js";
 import {reviewQuestions} from "./quiz.js";
@@ -118,14 +118,14 @@ function reportFor(bank, mistakes, index, now = Date.now()) {
     errors.delete(wordId);
     const missCount = Math.max(mistake?.missCount ?? 0, misses.get(wordId) ?? 0);
     const pairCount = recentPairs.get(wordId)?.filter(t => now - t <= REVIEW.confusionDays * DAY).length ?? 0;
-    const abilities = [];
+    const abilities = [], cells = [];
     for (const sense of wordSenses(word, bank.quizSettings.wordSettings[wordId]?.sense)) {
       const known = counter.proofsOf(counter.idsOf({wordId, ...sense}));
-      const days = known.length ? Math.min(...known.map(p => p.days)) : 0;
+      cells.push(...known);
       for (const skill of types) {
         const spec = {wordId, ...sense, skill};
         const key = skillKey(spec), practised = groups.get(key) ?? mastery();
-        const m = {...practised, days, level: levelOf(known, practised.level)};
+        const m = {...practised, level: Math.max(practised.level, daysLevel(known))};
         const available = !!playable(word, spec);
         const assessment = !available ? "unavailable" : !m.total ? "untested" :
           m.assessed ? "assessed" : "insufficient";
@@ -138,7 +138,7 @@ function reportFor(bank, mistakes, index, now = Date.now()) {
     const untested = !last && !missCount;
     const own = matching ? counter.sensesOf(wordId) : null;
     const aggregate = overall(abilities.map(a => ({...a, available: a.supported})), wordLevels.get(wordId),
-      own && counter.proofsOf(own).every(proven));
+      daysLevel(own ? counter.proofsOf(own) : cells));
     const assessment = untested ? "untested" : !aggregate.complete ? "unavailable" :
       aggregate.assessed ? "assessed" : "insufficient";
     items.push({word, wordId, textbook: books.get(word.unitId), mistake, missCount,
@@ -207,7 +207,7 @@ function priority(item, a, report, rotate) {
     errorRate: 5 * (1 + m.recentErrors) / (2 + m.samples),
     errors: Math.min(2, m.recentErrors * .6),
     confusion: Math.min(2, item.pairCount * .6),
-    evidence: Math.max(0, 1 - m.valid / MASTERY.evidence),
+    evidence: Math.max(0, 1 - m.valid / MASTERY.master.count),
     spacing: Math.min(4, Math.log2(1 + days / interval)),
     rotation: Math.log2(1 + (item.sessionsSince ?? 0)),
     cooldown: recent ? (report.cooldown && item.last.sessionId === report.cooldown ? -12 : -3) : 0,

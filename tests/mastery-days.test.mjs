@@ -5,7 +5,9 @@ import {analyze, reviewEngine} from "../review.js";
 import {replaySenses, summarizeWord} from "../sense-mastery.js";
 import {reconcileCatalog, resolveEvent, SENSE_RENAMES} from "../sense-model.js";
 import {createQuiz} from "../quiz.js";
-import {recordAnswer} from "../learning-record.js";
+import {recordAnswer, skillKey} from "../learning-record.js";
+import * as old from "./v01927/sense-mastery.mjs";
+import * as oldWords from "./v01927/mastery.mjs";
 import {questionSource, summary} from "../review-session.js";
 import {makeFixture, makeRealFixture, makeV017Catalog} from "./sense-fixtures.mjs";
 
@@ -36,7 +38,7 @@ test("a word is mastered after three right days in both views, in any mix of qui
   const rows = [answer("apple", "n.", "蘋果", 0), answer("apple", "n.", "蘋果", 9, {skill: "spelling", mode: "拼字"}),
     smart(apple, 10, {skill: "en-zh"}), smart(apple, 11, {isCorrect: false}), answer("apple", "n.", "蘋果", 11), answer("apple", "n.", "蘋果", 30, {mode: "daily", skill: "en-zh"})];
   assert.deepEqual(rows.map((_, i) => read(rows.slice(0, i + 1)).word("apple")), [2, 2, 3, 2, 2, 3]);
-  assert.deepEqual(rows.map((_, i) => read(rows.slice(0, i + 1)).senses("apple")), [1, 2, 3, 2, 2, 3]);
+  assert.deepEqual(rows.map((_, i) => read(rows.slice(0, i + 1)).senses("apple")), [2, 2, 3, 2, 2, 3]);
   const {item} = read(rows.slice(0, 3));
   assert.deepEqual(item("apple").abilities.map(a => a.mastery.level), [3, 3, 3], "no direction holds it back");
 });
@@ -45,7 +47,7 @@ test("drills, retests, hints and cloze never count as a day", () => {
   const {bank, source} = makeFixture(), {read} = views(bank, source);
   for (const extra of [{mode: "drill"}, {first: false, attempt: 1}, {hinted: true}, {skill: "cloze", mode: "進階"}]) {
     const got = read([0, 1, 2, 3].map(day => answer("apple", "n.", "蘋果", day, extra)));
-    assert.ok(got.word("apple") < 3 && got.senses("apple") === 0, JSON.stringify(extra));
+    assert.ok(got.word("apple") < 3 && got.senses("apple") === got.word("apple"), JSON.stringify(extra));
     const lost = read([...[0, 1, 2].map(day => answer("apple", "n.", "蘋果", day)), answer("apple", "n.", "蘋果", 5, {...extra, isCorrect: false})]);
     assert.deepEqual([lost.word("apple"), lost.senses("apple")], [3, 3], "a miss there takes nothing: " + JSON.stringify(extra));
   }
@@ -125,44 +127,112 @@ test("the result of a review reads the same senses", () => {
   assert.deepEqual([done.targets[0].level, done.unmastered.length], [3, 0]);
 });
 
-test("both views agree on mastered for random histories", () => {
+const labelled = () => {
+  const f = makeFixture();
+  for (const [id, cell] of [["apple", "n. 蘋果"], ["river", "河流；n. 江"]]) f.bank.words.find(w => w.id === id).chineseMeanings = [cell];
+  return f;
+};
+// Every kind of answer the app can store, some of it in rounds, some stored out of order.
+function* histories(rounds) {
   let seed = 7;
   const random = n => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) % n;
-  let mastered = 0;
-  const labelled = () => {
-    const f = makeFixture();
-    for (const [id, cell] of [["apple", "n. 蘋果"], ["river", "河流；n. 江"]]) f.bank.words.find(w => w.id === id).chineseMeanings = [cell];
-    return f;
-  };
   for (const fixture of [makeFixture, makeRealFixture, labelled]) {
-    const {bank, source} = fixture(), {catalog, read} = views(bank, source);
+    const {bank, source} = fixture(), view = views(bank, source);
     const words = bank.words.filter(w => w.partOfSpeech !== "phr.");
-    for (let round = 0; round < 60; round++) {
-      const events = [];
-      for (let day = 0; day < 9; day++) for (const word of words) for (let k = random(3); k; k--) {
-        const {senses} = catalog.words.find(w => w.wordId === word.id);
-        const extra = {isCorrect: random(4) > 0, hinted: random(9) === 0, skill: ["zh-en", "en-zh", "spelling"][random(3)]};
-        if (random(2)) events.push(smart(senses[random(senses.length)], day, extra));
-        else {
+    for (let round = 0; round < rounds; round++) {
+      // From mostly right to mostly wrong, over a few days or many, with much or little of it.
+      const events = [], days = 1 + random(12), luck = 1 + random(9), busy = 1 + random(4), hints = random(3) ? 40 : 4;
+      for (let day = 0; day < days; day++) for (const word of words) for (let k = random(busy + 1); k; k--) {
+        const {senses} = view.catalog.words.find(w => w.wordId === word.id);
+        const mode = ["基礎", "智慧", "smart", "weak", "custom", "daily", "drill"][random(7)], attempt = random(5) ? 0 : 1;
+        const extra = {isCorrect: random(10) < luck, hinted: random(hints) === 0, mode, attempt, first: !attempt,
+          sessionId: random(3) ? "s" + (id + 1) : "shared" + day + random(3), at: new Date(start + (day + random(20) / 24) * DAY).toISOString()};
+        const skill = ["zh-en", "en-zh", "spelling"][random(3)];
+        if (random(2)) {
+          const sense = senses[random(senses.length)];
+          events.push(smart(sense, day, {...extra, skill: random(4) ? skill : "context-sense"}));
+        } else {
           const sense = word.senses?.[random(word.senses.length)] ?? {partOfSpeech: word.partOfSpeech, meaning: word.chineseMeanings[0]};
-          events.push(answer(word.id, sense.partOfSpeech, sense.meaning, day, extra));
+          events.push(answer(word.id, sense.partOfSpeech, sense.meaning, day, {...extra, skill: random(9) ? skill : "cloze"}));
         }
       }
-      // Half of the rounds are stored out of order.
-      if (round % 2) for (let i = events.length - 1; i; i--) {
+      if (round % 2) for (let i = events.length - 1; i > 0; i--) {
         const j = random(i + 1);
         [events[i], events[j]] = [events[j], events[i]];
       }
       events.forEach((e, i) => { e.order = i + 1; });
-      const got = read(events), cold = analyze(bank, [], events);
-      for (const {id} of words) {
-        assert.equal(cold.items.find(i => i.wordId === id).level === 3, got.word(id) === 3, "without a catalog: " + id);
-        assert.equal(got.word(id) === 3, got.senses(id) === 3, id + " in round " + round);
-        mastered += got.word(id) === 3;
-      }
+      yield {bank, words, events, ...view, name: fixture.name + " " + round};
     }
   }
-  assert.ok(mastered > 50, "enough mastered words to mean something: " + mastered);
+}
+
+test("no history gives a sense or a word a lower level than v0.19.27 did", () => {
+  let same = 0, higher = 0;
+  for (const {bank, words, events, catalog, read, name} of histories(250)) {
+    const got = read(events), cold = analyze(bank, [], events);
+    const input = {catalog, events, bindings: events.map(e => resolveEvent(e, catalog)).filter(Boolean), decisions: []};
+    for (const [senseId, {mastery, ...rest}] of old.replaySenses(input)) {
+      const {mastery: now, proof, ...same27} = got.states.get(senseId);
+      assert.deepEqual(same27, rest, name + ": the older steps run unchanged");
+      assert.ok(now >= mastery, `${name}: sense ${now} < ${mastery}`);
+      now > mastery ? higher++ : same++;
+    }
+    const wordLevels = new Map(), groups = oldWords.masteryIndex(events, null, wordLevels);
+    for (const report of [got, {item: id => cold.items.find(i => i.wordId === id)}]) for (const {id} of words) {
+      const item = report.item(id);
+      const abilities = item.abilities.map(a => ({skill: a.skill, available: a.supported, level: a.mastery.level,
+        mastery: oldWords.mastery(groups.get(skillKey({wordId: id, ...a})))}));
+      for (const a of abilities) assert.ok(a.level >= a.mastery.level, `${name}: ${id} ${a.skill}`);
+      const {level} = oldWords.overall(abilities, wordLevels.get(id));
+      assert.ok(item.level >= level, `${name}: ${id} ${item.level} < ${level}`);
+      item.level > level ? higher++ : same++;
+    }
+  }
+  assert.ok(same > 1000 && higher > 1000, `both happen: ${same} the same, ${higher} higher`);
+});
+
+test("the two views agree on a word with one sense, and three right days master any word in both", () => {
+  let single = 0, mastered = 0;
+  for (const {words, events, catalog, read, name} of histories(120)) {
+    const got = read(events);
+    const before = old.replaySenses({catalog, events, bindings: events.map(e => resolveEvent(e, catalog)).filter(Boolean), decisions: []});
+    for (const {id} of words) {
+      const {senses} = catalog.words.find(w => w.wordId === id), proofs = senses.map(s => got.states.get(s.senseId).proof);
+      if (proofs.every(p => p.days >= 3 && p.right)) {
+        mastered++;
+        assert.deepEqual([got.word(id), got.senses(id)], [3, 3], name + ": " + id);
+      }
+      // Only a higher level by the v0.19.27 sense rules, which must be kept, may set them apart.
+      if (senses.length > 1 || got.word(id) === 3) continue;
+      single++;
+      assert.equal(got.senses(id), Math.max(got.word(id), before.get(senses[0].senseId).mastery), name + ": " + id);
+    }
+  }
+  assert.ok(single > 300 && mastered > 100, `${single} with one sense, ${mastered} mastered`);
+});
+
+test("one right answer is Lv2 in both views, and so is any correction after a miss", () => {
+  const {bank, source} = makeFixture(), {catalog, read} = views(bank, source);
+  const apple = catalog.words.find(w => w.wordId === "apple").senses[0], miss = {isCorrect: false};
+  const levels = rows => [read(rows).word("apple"), read(rows).senses("apple")];
+  const word = (day, extra) => answer("apple", "n.", "蘋果", day, extra);
+  for (const make of [word, (day, extra) => smart(apple, day, extra)]) {
+    assert.deepEqual(levels([make(0)]), [2, 2]);
+    assert.deepEqual(levels([make(0, {hinted: true})]), [0, 0]);
+    assert.deepEqual(levels([make(0, miss)]), [0, 0]);
+    for (const mode of ["smart", "weak", "custom", "daily", "drill"]) {
+      const fixed = [make(0, miss), make(0.1, {mode})];
+      assert.deepEqual(levels(fixed), [2, 2], mode + " on the same day");
+      assert.equal(read(fixed).states.get(apple.senseId).proof.days, 0, "a day already used by the miss");
+      assert.deepEqual(levels([make(0, miss), make(0.1, {mode, hinted: true})]), [0, 0], mode + " with a hint");
+    }
+    assert.deepEqual(levels([make(0, {...miss, mode: "smart"}), make(0.1, {mode: "smart", attempt: 1, first: false})]), [2, 2], "retest");
+    const down = [make(0), make(1, miss), make(2, miss), make(3, miss)];
+    assert.deepEqual([1, 2, 3, 4].map(n => levels(down.slice(0, n))), [[2, 2], [2, 2], [1, 1], [0, 0]]);
+    assert.deepEqual(levels([...down, make(3.1, {mode: "drill"})]), [2, 2]);
+    // Drills never add a day: two right days and any number of drills stay at Lv2.
+    assert.deepEqual(levels([make(0), make(1), ...[2, 3, 4].map(day => make(day, {mode: "drill"}))]), [2, 2]);
+  }
 });
 
 test("the word engine follows the stored catalog, and goes on without it when it cannot be read", async () => {

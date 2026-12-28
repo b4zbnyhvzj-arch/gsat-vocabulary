@@ -21,7 +21,7 @@ function event(i, extra={}) {
     skill:"zh-en",meaning:"義0",partOfSpeech:"n.",first:true,hinted:false,isCorrect:true,...extra};
 }
 const events=n=>Array.from({length:n},(_,i)=>event(i));
-const result=rows=>mastery(masteryIndex(rows).get(skillKey(event(0))));
+const result=rows=>mastery(masteryIndex(rows).get(skillKey(event(0))),now+100*DAY);
 const mistake=(i,n=1)=>({wordId:"w"+i,unitId:"u",lastMissedAt:new Date(now).toISOString(),familiar:false,missCount:n});
 const mistakesFor = bank => bank.words.map((w,i)=>({...mistake(i),unitId:w.unitId}));
 function memory(mistakes=[],history=[],initial=null) {
@@ -76,8 +76,7 @@ test("hints, immediate repeats, retries and lapses cannot award mastery",()=>{
   assert.equal(result(events(8).map(e=>({...e,first:false}))).samples,0);
   assert.equal(result(events(8).map(e=>({...e,at:event(0).at}))).level,2);
   assert.equal(result([...events(6),event(6,{isCorrect:false})]).level,2);
-  assert.equal(result(events(2)).level,2);
-  assert.equal(result(events(3)).level,3);
+  assert.equal(result(events(3)).level,2);
 });
 
 test("deterministic grading, Taipei day boundary, clock reversal and early practice",()=>{
@@ -310,17 +309,17 @@ test("empty, untested, legacy, insufficient and stable words form one partition"
     consolidating:0,mastered:0,untested:0,masteryRatio:null});
   const old=readEvent({row:["old",event(0).at,10,"基礎","u","alias","x","[]",1,"a",1,"a",true,null,"w4"]});
   const r=analyze(fixture(),[{...mistake(5,12),familiar:true}],[
-    ...learn(1,1),...learn(2,2),...learn(3,3),old],now+9*DAY);
+    ...learn(1,1),...learn(2,2),...learn(3,5),old],now+9*DAY);
   assert.deepEqual(r.stats,{empty:false,total:6,strengthen:2,consolidating:3,mastered:1,untested:1,masteryRatio:2.5/6});
-  const [fresh,one,two,three,legacy,familiar]=r.items;
+  const [fresh,one,two,five,legacy,familiar]=r.items;
   assert.ok(fresh.untested && !fresh.everWrong && !fresh.neverWrong && !fresh.mistake);
   assert.ok(fresh.abilities.every(a=>a.assessment==="untested" && a.mastery.accuracy===null));
-  assert.deepEqual([fresh,one,two,three].map(x=>x.level),[0,2,2,3]);
+  assert.deepEqual([fresh,one,two,five].map(x=>x.level),[0,2,2,3]);
   assert.equal(one.abilities[0].assessment,"insufficient");
-  assert.ok(three.neverWrong && three.stable);
+  assert.ok(five.neverWrong && five.stable);
   assert.ok(legacy.neverWrong && !legacy.untested && legacy.level===2);
   assert.ok(familiar.everWrong && !familiar.untested && familiar.level===0);
-  assert.equal(three.abilities[2].assessment,"untested");
+  assert.equal(five.abilities[2].assessment,"untested");
   const ids=["strengthen","consolidating","mastered"].flatMap(category=>{
     const list=filterReview(r,{category,view:"all"});
     assert.equal(list.stats.total,r.stats[category]);
@@ -329,32 +328,29 @@ test("empty, untested, legacy, insufficient and stable words form one partition"
   assert.deepEqual(ids.sort(),r.items.map(x=>x.wordId));
 });
 
-test("only independent attempts count, one per Taipei day",()=>{
+test("only independent attempts count, including across Taipei midnight and exact 12h",()=>{
   const stamp=Date.parse("2026-01-01T15:59:59Z");
   const at=(i,ms)=>event(i,{at:new Date(stamp+ms).toISOString()});
-  assert.equal(result([at(0,0),at(1,1000),at(2,DAY/2-1)]).days,2);
+  assert.equal(result([at(0,0),at(1,1000),at(2,DAY/2-1)]).days,1);
   assert.equal(result([at(0,0),at(1,1000),at(2,DAY/2)]).days,2);
   assert.equal(result([at(0,1000),at(1,1000+DAY/2)]).days,1);
-  assert.equal(result([at(0,1000),at(1,1000+DAY/2),at(2,1000+DAY)]).days,2);
   const repeated=events(8).map(e=>({...e,sessionId:"same"}));
   assert.equal(result(repeated).valid,1);
   assert.equal(result([{...repeated[0],hinted:true},...repeated.slice(1)]).valid,0);
   assert.equal(result([event(1,{sessionId:null}),event(2,{hinted:null}),event(3,{attempt:1})]).valid,0);
   const mastered=events(5);
   assert.equal(result([...mastered,event(6,{first:false,isCorrect:false}),event(7,{hinted:true,isCorrect:false})]).level,3);
-  // Accuracy, streaks and the time since a miss no longer matter.
-  assert.equal(result([wrong(0),event(1),event(2)]).level,2);
-  assert.equal(result([wrong(0),event(1),event(2),event(3)]).level,3);
+  assert.equal(result([wrong(0),...events(3).map((_,i)=>event(i+1))]).level,2); // 75%
+  assert.equal(result([wrong(0),...events(4).map((_,i)=>event(i+1))]).level,2); // 80%
 });
 
-test("a miss costs Lv3 only until the next right day, whatever the idle time",()=>{
+test("hysteresis is replayable, stepwise, and independent of elapsed idle time",()=>{
   const mastered=events(7);
   const levels=events(4).map((_,i)=>result([...mastered,...events(i).map((_,j)=>wrong(j+7))]).level);
-  assert.deepEqual(levels,[3,2,2,2]);
+  assert.deepEqual(levels,[3,2,1,0]);
   assert.equal(result([...events(3),wrong(3)]).level,2);
-  assert.equal(result([...events(3),wrong(3),event(4)]).level,3);
-  assert.equal(result([...events(3),wrong(3),event(4),wrong(5)]).level,2);
-  assert.equal(result([...events(2),wrong(2),wrong(3),event(4)]).level,3,"two days are kept through misses");
+  assert.equal(result([...events(3),wrong(3),event(4),wrong(5)]).level,1);
+  assert.equal(result([...events(3),wrong(3),event(4),event(5),wrong(6)]).level,2);
   assert.equal(result([event(0),wrong(1),wrong(2)]).level,1);
   assert.equal(result([event(0),wrong(1),wrong(2),wrong(3)]).level,0);
   const rows=learn(0,6);
@@ -365,11 +361,12 @@ test("a miss costs Lv3 only until the next right day, whatever the idle time",()
   assert.equal(result([...mastered,wrong(7),...events(40).map((_,i)=>event(i+8))]).level,3);
 });
 
-test("early failures age out of the accuracy and never delay mastery",()=>{
+test("early failures age out, frequent recent misses require a fifth success day",()=>{
   const rows=events(20).map((e,i)=>i<3 ? wrong(i):{...e,at:event(3+Math.floor((i-3)/5)).at});
   assert.equal(result(rows).accuracy,.85);
   assert.equal(result(rows).days,4);
-  assert.equal(result(rows).level,3);
+  assert.equal(result(rows).level,2);
+  assert.equal(result([...rows,event(21)]).level,3);
   const recovered=events(100).map((e,i)=>i<75?wrong(i):e);
   assert.equal(result(recovered).recentErrors,0);
   assert.equal(result(recovered).level,3);
@@ -457,7 +454,7 @@ test("home and all review modes exclude thousands of Lv0–2 non-mistakes even i
 
 test("mistake quotas, priority, strict practice, Lv3 cap and shortage fallback",async()=>{
   const bank=fixture(100);
-  const rows=Array.from({length:40},(_,i)=>learn(i,i<20?0:i<30?2:3)).flat();
+  const rows=Array.from({length:40},(_,i)=>learn(i,i<20?0:i<30?2:5)).flat();
   const errors=mistakesFor(bank).slice(0,40);
   const r=analyze(bank,errors,rows);
   const picks=selectReview(r);
@@ -658,8 +655,7 @@ test("daily scores both directions, keeps their schedules and counts unmastered 
         assert.equal(t.level,t.skill===missed && !retries ? 0 : 2);
         assert.equal(m.valid,1);
         assert.equal(m.recentErrors,Number(t.skill===missed));
-        // The first direction asked is the only one that counts that day.
-        assert.equal(m.days,Number(missed!=="zh-en"));
+        assert.equal(m.days,Number(t.skill!==missed));
       }
     }
   }

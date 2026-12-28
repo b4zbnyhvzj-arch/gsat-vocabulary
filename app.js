@@ -2580,7 +2580,7 @@ function showResults(completed) {
       } else {
         adaptiveList.replaceChildren();
         adaptiveList.hidden = true;
-        adaptiveNote.textContent = "等級沒有變化。同一個意思每天第一次作答答對才算一天，滿 3 天就是已掌握。";
+        adaptiveNote.textContent = "等級沒有變化。答對過就是鞏固中，在 3 個不同的日子各答對一次就是已掌握。";
         adaptiveNote.hidden = false;
       }
       adaptiveSection.hidden = false;

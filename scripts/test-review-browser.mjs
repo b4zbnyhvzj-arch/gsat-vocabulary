@@ -301,7 +301,7 @@ async function exercise() {
   let stale=false;
   try { await engine.resume(); } catch { stale=true; }
   check(stale,"stale tab permitted");
-  await wait(async()=> (await caches.keys()).some(k=>k.includes("v0.19.28")),"sw install");
+  await wait(async()=> (await caches.keys()).some(k=>k.includes("v0.19.29")),"sw install");
   for(const path of ["review","review-session","mastery","confusion","learning-record","review-scheduler","sense-model","sense-migration","sense-mastery-config","sense-mastery","adaptive-config","adaptive-quiz","sense-review"])
     await wait(async()=>!!await caches.match("/"+path+".js"),"offline "+path);
   await navigator.serviceWorker.ready;
@@ -348,7 +348,7 @@ async function exercise() {
   frame.contentWindow.scrollTo(0, 400);
   await wait(()=>frame.contentDocument.querySelectorAll("#result-schedule-list li").length===2,"daily schedule rows");
   const dailyRows=[...frame.contentDocument.querySelectorAll("#result-schedule-list li")];
-  check(dailyRows.length===2 && dailyRows.every(row=>row.querySelector(".badge-lv0")),"two right answers cannot replace the miss that came first today");
+  check(dailyRows.length===2 && dailyRows.every(row=>row.querySelector(".badge-lv2")),"a right daily answer after a miss gives Lv2");
   check($("#result-mistakes-section").hidden,"all-correct round hides mistakes section");
   // B5: explicitly include backups and verify exactly 1 migration backup (no redundant backups)
   const senseBackups=(await readSenseMeta(restored.revision,{includeBackups:true})).filter(r=>r.id[2]==="backup");

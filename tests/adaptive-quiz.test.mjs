@@ -39,6 +39,20 @@ test("empty levels redistribute at exact weighted boundary, Lv2 mixes spelling a
   assert.equal(second(.51),"context-sense");
 });
 
+test("Lv2 keeps the question kinds of Lv1 until a second right day",()=>{
+  const {ctx,items,sample} = equal();
+  const {senseId} = items[2], state = ctx.states.get(senseId);
+  const skills = () => new Set([0,.3,.6,.99].map(r=>
+    planAdaptive(ctx,{...sample,senseIds:[senseId],random:()=>r}).questions[0].skill));
+  for (const [days,expected] of [[0,["context-sense","en-zh","zh-en"]],[1,["context-sense","en-zh","zh-en"]],[2,["context-sense","spelling"]],[3,["context-sense","spelling"]]]) {
+    state.proof = {tried:new Set(),days,right:true};
+    assert.deepEqual([...skills()].sort(),expected,days+" right days");
+  }
+  state.mastery = 3;
+  state.proof.days = 1;
+  assert.ok(skills().has("context-sense"),"Lv3 by the older rules is checked like any Lv3");
+});
+
 test("within-level weights for latest and corrected misses, time, untested and importance",()=>{
   const {ctx,items:[a,b],sample} = equal();
   const first = ctx.states.get(a.senseId), second = ctx.states.get(b.senseId);

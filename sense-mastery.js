@@ -1,12 +1,15 @@
 import {SENSE_MASTERY_CONFIG as config} from "./sense-mastery-config.js";
-import {newProof, dayCounter, levelOf, byTime} from "./mastery.js";
+import {newProof, dayCounter, daysLevel, practiceLevels, byTime} from "./mastery.js";
 export {config as SENSE_MASTERY_CONFIG};
+
+const emptyStage = () => ({hits: 0, days: [], contextHits: 0, spellingHits: 0, misses: 0});
+const schoolDay = at => Math.floor((Date.parse(at) + config.offsetHours * 3600000) / 86400000);
 
 export function initialState(senseId) {
   return {
     senseId, mastery: 0, history: [], correctCount: 0, wrongCount: 0,
-    lastAt: null, hintIds: [], bySkill: {},
-    everWrong: false, unresolvedMistake: false, familiar: false, proof: newProof()
+    correctStreak: 0, wrongStreak: 0, lastAt: null, hintIds: [], bySkill: {},
+    everWrong: false, unresolvedMistake: false, familiar: false, stage: emptyStage(), proof: newProof()
   };
 }
 
@@ -28,6 +31,62 @@ function record(state, event) {
   }
 }
 
+function takeSlot(event, senseId, roots, slots) {
+  if (event.first !== true || event.attempt !== 0 || typeof event.sessionId !== "string" ||
+      !event.sessionId.trim() || event.mode === "drill" || event.skill === "cloze") return false;
+  // Legacy events have no shared root. Their retries are excluded by first/attempt.
+  const root = event.evidence?.rootId;
+  if (root != null) {
+    if (roots.has(root)) return false;
+    roots.add(root);
+  }
+  const key = [event.sessionId, senseId];
+  if (event.mode === "daily") key.push(event.skill);
+  const slot = JSON.stringify(key);
+  if (slots.has(slot)) return false;
+  slots.add(slot);
+  return true;
+}
+
+// The log lists generations where a context sentence appeared, then vanished.
+// Answers without a generation predate sense records. A v0.17.0 catalog has no
+// log, so it keeps the old context rule until migration writes one.
+function needsContext(log, event) {
+  if (!log) return true;
+  const generation = event.evidence?.generation ?? 0;
+  return log.filter(start => start <= generation).length % 2 === 1;
+}
+
+function grade(state, event, contextLog) {
+  const {mastery, stage} = state;
+  if (!event.isCorrect) {
+    state.correctStreak = 0;
+    stage.misses = ++state.wrongStreak;
+    if (!mastery || stage.misses < config.down[mastery]) return;
+    state.mastery--;
+  } else {
+    state.wrongStreak = stage.misses = 0;
+    if (event.hinted) {
+      state.correctStreak = 0;
+      return;
+    }
+    state.correctStreak++;
+    stage.hits++;
+    const day = schoolDay(event.at);
+    if (!stage.days.includes(day)) stage.days.push(day);
+    if (event.skill === "context-sense") stage.contextHits++;
+    // Spelling is proof only while the sense had no usable context sentence.
+    if (event.skill === "spelling" && !needsContext(contextLog, event)) stage.spellingHits++;
+    const hits = mastery === 1 ? state.correctStreak : stage.hits;
+    if (mastery === 3 || hits < config.up[mastery]) return;
+    if (mastery === 2 && (stage.days.length < config.stageDays ||
+        (stage.contextHits < config.context && stage.spellingHits < config.spelling))) return;
+    state.mastery++;
+  }
+  state.stage = emptyStage();
+  state.correctStreak = state.wrongStreak = 0;
+}
+
 function eventOrder(a, b) {
   return (a.order ?? 0) - (b.order ?? 0) || Date.parse(a.at) - Date.parse(b.at) ||
     (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
@@ -41,8 +100,9 @@ export function replaySenses({catalog, events, bindings, decisions}) {
       owners.set(senseId, word.wordId);
     }
   }
+  const contextLogs = new Map((catalog.map?.entries ?? []).map(e => [e.senseId, e.contextGenerations]));
   const bound = new Map(bindings.map(b => [b.eventId, b.senseId]));
-  const seen = new Set(), counter = dayCounter(catalog);
+  const seen = new Set(), roots = new Set(), slots = new Set();
   const ordered = [...decisions].sort((a, b) => a.sequence - b.sequence || a.order - b.order);
   let next = 0;
   // A decision at sequence N follows answer N and precedes every later answer.
@@ -61,17 +121,23 @@ export function replaySenses({catalog, events, bindings, decisions}) {
     if (!state || owners.get(id) !== event.wordId || seen.has(event.id)) continue;
     seen.add(event.id);
     record(state, event);
+    if (takeSlot(event, id, roots, slots)) grade(state, event, contextLogs.get(id));
   }
   applyBefore(Infinity);
   // Separate from the bindings above: an ordinary question on a cell with several senses
   // is bound to none of them, and a miss names none, but its day counts for each.
+  const counter = dayCounter(catalog), practice = practiceLevels(), once = new Set();
+  for (const event of committed) {
+    if (once.has(event.id)) continue;
+    once.add(event.id);
+    // Rows from before v0.16 carry no meaning of their own, only a binding.
+    practice.add(event, event.version === 1 ? [bound.get(event.id)].filter(Boolean) : counter.idsOf(event));
+  }
   for (const event of byTime(committed)) counter.add(event);
-  for (const [id, proof] of counter.proofs) {
-    const state = states.get(id);
-    if (!state) continue;
-    state.proof = proof;
-    // Lv1, 2 and 3 are one, two and three right days, in any kind of question.
-    state.mastery = levelOf([proof], Math.min(proof.days, 2));
+  // The highest of three: the rules up to v0.19.27, one right answer, three right days.
+  for (const [id, state] of states) {
+    state.proof = counter.proofs.get(id) ?? state.proof;
+    state.mastery = Math.max(state.mastery, practice.levels.get(id) ?? 0, daysLevel([state.proof]));
   }
   return states;
 }

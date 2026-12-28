@@ -405,7 +405,12 @@ function weighted(items,weight,random) {
   return items.at(-1);
 }
 
-function available(probe,id,level) {
+function available(probe,id,level,state) {
+  // One right answer already gives Lv2. The kinds of Lv1 come first until a second right day.
+  if (level === 2 && state?.proof?.days < 2) {
+    const first = config.skills[1].filter(skill=>probe(id,skill));
+    if (first.length) return first;
+  }
   const skills = config.skills[level].filter(skill=>probe(id,skill));
   if (skills.length || level < 2) return skills;
   const fallback = ["spelling","zh-en"].find(skill=>probe(id,skill));
@@ -431,7 +436,7 @@ export function planAdaptive(ctx,scope) {
       if (senses && !senses.has(senseId)) continue;
       const state = ctx.states.get(senseId);
       const level = state?.mastery ?? 0;
-      const skills = available(probe,senseId,level);
+      const skills = available(probe,senseId,level,state);
       if (!skills.length) {
         skipped.push({wordId,senseId,reason:"unavailable"});
         continue;
