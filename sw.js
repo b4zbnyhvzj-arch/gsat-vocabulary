@@ -53,7 +53,7 @@ const assetUrls = new Set(assets);
 // Written by scripts/asset-hashes.mjs. A test fails when they do not match the files.
 // hashes:start
 const hashes = {
-  "./index.html": "c310106a1b208a7187c608f04f03ae0f5dbacb0f9858f8191125283630a7c124",
+  "./index.html": "19735f46b21817095b8fdcb944478b4c2bfe1775a017a3c5a429611a3e1077a6",
   "./style.css": "bb0918825dfd2a758bdded94d54030b55767fb0d82aada535c27d4a53a064093",
   "./app.js": "6676516fd503392cafefba0cc98d30002ad8dfa0ed2211c52a002f7934b6533f",
   "./study.js": "823708c5d414668dee4878c818162ebe7772150d5ecd9599571d7c534be4e6d0",

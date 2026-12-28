@@ -94,7 +94,8 @@ test("how a level falls", () => {
   says("按「不確定」和答錯一樣");
   assert.equal(level([right(0), wrong(TUE, {unsure: true}), wrong(WED, {unsure: true})]), 1);
   const known = [right(0), right(TUE), right(WED)];
-  says("之後某一天，第一次作答就答錯，會變回鞏固中。換一天，第一次作答就答對，便恢復已掌握");
+  says("已經在 3 個不同的日子答對的話，之後某一天，第一次作答就答錯，才會變回鞏固中。換一天，第一次作答就答對，便恢復已掌握");
+  says("如果已經在 3 個不同的日子答對過，換一天，第一次就答對，便會恢復");
   says("如果當天第一次已經答對，後來在另一輪才答錯，不會降");
   for (const skill of ["zh-en", "en-zh", "spelling"]) {
     assert.equal(level([...known, wrong(FRI, {skill})]), 2);
@@ -104,7 +105,7 @@ test("how a level falls", () => {
     assert.equal(level([...known, right(FRI), wrong(FRI, {skill})]), 3, "another round on a later day");
   }
   assert.ok(!plain.includes("已掌握答錯 1 次就會"), "a miss alone is not enough");
-  says("例：harvest 已經掌握，星期五第一次考就答錯，變回鞏固中。星期六第一次考就答對，又是已掌握。");
+  says("例：harvest 已經在 3 個不同的日子答對，變成已掌握。星期五第一次考就答錯，變回鞏固中。星期六第一次考就答對，又是已掌握。");
   assert.equal(level([...known, wrong(FRI), right(FRI)]), 2, "not on the same day");
   assert.equal(level([...known, wrong(FRI), right(SAT)]), 3);
   says("只答錯 1 次不會降。同一種題型最近 3 次錯了 2 次，才可能變回待加強");
@@ -142,6 +143,11 @@ test("mastered early: rises in two days, falls more easily, and only the card co
   assert.deepEqual([card(early().slice(0, -1)), card(early())], [2, 3]);
   says("就算當天第一次答對，後來在另一輪答錯，也會變回鞏固中");
   assert.equal(card([...early(), wrong(TUE)]), 2);
+  says("降級後可能要多答對幾天，才會回到已掌握");
+  says("還沒湊滿 3 天的話，可能要多答對幾天");
+  // Monday began with a miss, so only Tuesday counts as a day. One more right day is not enough.
+  const slow = [wrong(0), ...early(), wrong(WED), right(THU), right(FRI)];
+  assert.deepEqual([-3, -2, -1, slow.length].map(end => card(slow.slice(0, end))), [3, 2, 2, 3]);
   says("單字卡會寫「已掌握 2／2 義」，但算百分比時，這個字還是鞏固中，只算半個");
   const both = ["地址", "處理"].flatMap(meaning => early({wordId: "address", meaning}));
   const {view, item, report} = look(both, "address");
