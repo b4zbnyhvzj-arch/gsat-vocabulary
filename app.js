@@ -1073,7 +1073,7 @@ function warnOnUnload(event) {
 function discardRound() {
   stopSpeech();
   if (!round) return;
-  endSheet.close(); // nothing is left to end
+  closeSheet(endSheet); // nothing is left to end
   window.clearTimeout(round.timer);
   window.removeEventListener("beforeunload", warnOnUnload);
   round = null;
@@ -2825,6 +2825,47 @@ let listCategory = ""; // chosen on the statistics card, only for the word list
 function syncSheetLock() {
   document.documentElement.classList.toggle("is-sheet-open", Boolean(document.querySelector("dialog.bottom-sheet[open]")));
 }
+// Safari draws the keyboard ring on a button that a script or a closing dialog focuses, even
+// after a tap. The focus stays there; the ring waits for a key.
+const showRing = show => document.documentElement.classList.toggle("is-pointing", !show);
+document.addEventListener("pointerdown", () => showRing(false), {capture: true, passive: true});
+document.addEventListener("keydown", () => showRing(true), true);
+
+// Safari takes a closed dialog out of the top layer at once, so its own closing transition
+// would run behind the page. The dialog closes right away, and a lifeless copy slides down.
+function closeSheet(sheet) {
+  if (!sheet.open) return;
+  if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) slideSheetCopy(sheet);
+  sheet.close();
+}
+function slideSheetCopy(sheet) {
+  const leaving = document.createElement("div"), dim = document.createElement("div"), copy = document.createElement("div");
+  leaving.className = "sheet-leaving";
+  leaving.inert = true;
+  leaving.setAttribute("aria-hidden", "true");
+  dim.className = "sheet-leaving-dim";
+  copy.className = sheet.className;
+  copy.append(...sheet.cloneNode(true).childNodes);
+  // The copy must not answer to the names of the real controls, nor join their radio groups.
+  for (const node of copy.querySelectorAll("[id], [name]")) { node.removeAttribute("id"); node.removeAttribute("name"); }
+  const selects = sheet.querySelectorAll("select");
+  copy.querySelectorAll("select").forEach((node, i) => { node.selectedIndex = selects[i].selectedIndex; });
+  // It may still be on its way up.
+  const {transform, opacity} = getComputedStyle(sheet), shade = getComputedStyle(sheet, "::backdrop").opacity;
+  leaving.append(dim, copy);
+  document.body.append(leaving);
+  copy.querySelector(".bottom-sheet-body").scrollTop = sheet.querySelector(".bottom-sheet-body").scrollTop;
+  const end = getComputedStyle(copy), timing = {duration: 260, easing: "cubic-bezier(0.22, 1, 0.36, 1)", fill: "forwards"};
+  dim.animate({opacity: [shade || 1, 0]}, timing);
+  const slide = copy.animate({transform: [transform, end.transform], opacity: [opacity, end.opacity]}, timing);
+  slide.onfinish = slide.oncancel = () => leaving.remove();
+}
+// Escape too.
+for (const sheet of document.querySelectorAll("dialog.bottom-sheet")) sheet.addEventListener("cancel", event => {
+  if (event.target !== sheet) return;
+  event.preventDefault();
+  closeSheet(sheet);
+});
 let sheetOpening = 0; // a tap belongs to one opening of a sheet
 let endingSession = null; // the review that the open confirmation is about
 function openReviewSheet(name, opener) {
@@ -2840,13 +2881,13 @@ function openReviewSheet(name, opener) {
   sheet.querySelector("h2").focus({preventScroll: true});
 }
 function closeReviewSheets() {
-  for (const sheet of reviewScreen.querySelectorAll("dialog[open]")) sheet.close();
+  for (const sheet of reviewScreen.querySelectorAll("dialog[open]")) closeSheet(sheet);
   syncSheetLock();
 }
 for (const sheet of reviewScreen.querySelectorAll("dialog")) {
   sheet.addEventListener("close", syncSheetLock);
   sheet.addEventListener("click", event => {
-    if (event.target === sheet || event.target.closest("[data-close-sheet]")) sheet.close();
+    if (event.target === sheet || event.target.closest("[data-close-sheet]")) closeSheet(sheet);
   });
 }
 control("settings-open").addEventListener("click", event => openReviewSheet("settings", event.currentTarget));
@@ -3510,8 +3551,8 @@ function askInSheet(sheet, title, choices) {
   if (sheet.open) return Promise.resolve(null);
   return new Promise(resolve => {
     let choice = null;
-    for (const [button, value] of choices) button.onclick = () => { choice = value; sheet.close(); };
-    sheet.onclick = event => { if (event.target === sheet) sheet.close(); };
+    for (const [button, value] of choices) button.onclick = () => { choice = value; closeSheet(sheet); };
+    sheet.onclick = event => { if (event.target === sheet) closeSheet(sheet); };
     sheet.onclose = () => { syncSheetLock(); resolve(choice); };
     sheet.showModal();
     syncSheetLock();

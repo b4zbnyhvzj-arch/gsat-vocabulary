@@ -301,7 +301,7 @@ async function exercise() {
   let stale=false;
   try { await engine.resume(); } catch { stale=true; }
   check(stale,"stale tab permitted");
-  await wait(async()=> (await caches.keys()).some(k=>k.includes("v0.19.24")),"sw install");
+  await wait(async()=> (await caches.keys()).some(k=>k.includes("v0.19.25")),"sw install");
   for(const path of ["review","review-session","mastery","confusion","learning-record","review-scheduler","sense-model","sense-migration","sense-mastery-config","sense-mastery","adaptive-config","adaptive-quiz","sense-review"])
     await wait(async()=>!!await caches.match("/"+path+".js"),"offline "+path);
   await navigator.serviceWorker.ready;
@@ -2569,6 +2569,49 @@ async function exerciseReviewSheets() {
     await wait(()=>!shown("#review-"+name+"-sheet"),label+" goes away");
   }
 
+  // On the way out only a lifeless copy moves: it starts where the sheet was, and the page works at once.
+  // The confirmation behind "..." shares this path (closeSheet) with every other sheet.
+  const leaving=()=>$$(".sheet-leaving");
+  for(const how of ["button","backdrop","escape"]) {
+    await wait(()=>!leaving().length,"no copy before "+how);
+    $("#review-filter-open").click();
+    const sheet=$("#review-filter-sheet");
+    await pause(320); await Promise.all(sheet.getAnimations().map(a=>a.finished));
+    const top=sheet.getBoundingClientRect().top, ids=$$("[id]").length;
+    if(how==="button") { const b=sheet.querySelector("[data-close-sheet]"); b.click(); b.click(); }
+    else if(how==="backdrop") sheet.dispatchEvent(new win.MouseEvent("click",{bubbles:true}));
+    else check(!sheet.dispatchEvent(new win.Event("cancel",{cancelable:true})),"escape is handled");
+    check(!open("filter") && !shown("#review-filter-sheet") && leaving().length===1,"one copy leaves by "+how+" "+leaving().length);
+    const [box]=leaving(), copy=box.querySelector(".bottom-sheet"), moves=box.getAnimations({subtree:true});
+    check(box.inert && win.getComputedStyle(box).pointerEvents==="none" && $$("[id]").length===ids,"the copy is lifeless "+how);
+    check(moves.length===2,"sheet and shade move "+moves.length);
+    for(const a of moves) { a.pause(); a.currentTime=0; }
+    check(Math.abs(copy.getBoundingClientRect().top-top)<1 && win.getComputedStyle(box.firstChild).opacity==="1","starts where it was "+how);
+    for(const a of moves) a.currentTime=130;
+    const middle=copy.getBoundingClientRect().top, shade=Number(win.getComputedStyle(box.firstChild).opacity);
+    check(middle>top && shade>0 && shade<1,"on its way down "+middle+" "+shade);
+    $("#review-settings-open").click(); check(open("settings"),"the next sheet opens meanwhile "+how);
+    $("#review-settings-sheet").close();
+    for(const a of moves) a.play();
+    await wait(()=>!leaving().length,"the copy is removed "+how);
+  }
+  // After a tap the focus returns without a ring; a key shows it again, also on the way back.
+  const ring=q=>win.getComputedStyle($(q)).outlineStyle!=="none";
+  const finger=q=>$(q).dispatchEvent(new win.PointerEvent("pointerdown",{bubbles:true,pointerType:"touch"}));
+  const key=()=>doc.activeElement.dispatchEvent(new win.KeyboardEvent("keydown",{key:"Tab",bubbles:true}));
+  for(const [name,opener] of Object.entries(openers)) for(const tap of [true,false]) {
+    const close="#review-"+name+"-sheet [data-close-sheet]";
+    tap?finger(opener):key(); $(opener).click(); tap?finger(close):key(); $(close).click();
+    check(doc.activeElement===$(opener) && $(opener).matches(":focus-visible") && ring(opener)===!tap,name+" ring after "+(tap?"a tap":"a key"));
+    key(); check(ring(opener),name+" a key shows the ring");
+  }
+  await wait(()=>!leaving().length,"copies are gone");
+  const matchMedia=win.matchMedia;
+  win.matchMedia=q=>q.includes("reduced-motion")?{matches:true}:matchMedia.call(win,q);
+  $("#review-filter-open").click(); $("#review-filter-sheet [data-close-sheet]").click();
+  check(!open("filter") && !leaving().length,"less motion: closes at once");
+  win.matchMedia=matchMedia;
+
   // Settings change with the mode, and change nothing in the list.
   let removed=0;
   const watch=new win.MutationObserver(list=>{for(const m of list) removed+=m.removedNodes.length+m.addedNodes.length;});
@@ -2666,7 +2709,8 @@ async function exerciseReviewSheets() {
   $("#leave-quiz").click(); await wait(()=>shown("#review-resume"),"paused again"); await idle("paused again");
   $("#review-more-actions").click();
   check(open("actions") && shown("#review-abandon"),"the menu asks first");
-  $("#review-actions-sheet [data-close-sheet]").click(); await pause(100);
+  finger("#review-actions-sheet [data-close-sheet]"); $("#review-actions-sheet [data-close-sheet]").click();
+  check(doc.activeElement===$("#review-more-actions") && !ring("#review-more-actions"),"no ring on the menu button after a tap"); await pause(100);
   check((await sense.activeSession())?.id===saved.id && shown("#review-resume"),"cancel keeps the review");
   $("#review-more-actions").click(); $("#review-abandon").click();
   await wait(()=>shown("#start-review-quiz"),"ended"); await idle("ended");

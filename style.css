@@ -142,6 +142,10 @@ button[aria-busy="true"] {
 [tabindex="-1"]:focus,
 [tabindex="-1"]:focus-visible { outline: none; }
 
+/* After a tap a button keeps the focus without the ring. The next key brings it back. */
+html.is-pointing :is(button, summary):focus-visible,
+html.is-pointing :is(button, summary):focus-visible::after { outline: none !important; }
+
 /* Directional GPU-composited screen transitions (zero delay, no blank frame) */
 @keyframes nav-enter-forward {
   from { opacity: 0.72; transform: translate3d(14px, 0, 0); }
@@ -2540,7 +2544,8 @@ html.is-sheet-open { overflow: hidden; }
   color: var(--label-primary);
   overflow: hidden;
   transform: translateY(100%);
-  transition: transform 260ms var(--press-ease), overlay 260ms allow-discrete, display 260ms allow-discrete;
+  /* Only for the way in. app.js slides a copy out, see closeSheet. */
+  transition: transform 260ms var(--press-ease);
 }
 
 @supports (height: 1dvh) {
@@ -2552,7 +2557,7 @@ html.is-sheet-open { overflow: hidden; }
 .bottom-sheet::backdrop {
   background: rgba(0, 0, 0, 0.42);
   opacity: 0;
-  transition: opacity 260ms ease, overlay 260ms allow-discrete, display 260ms allow-discrete;
+  transition: opacity 260ms ease;
 }
 
 .bottom-sheet[open]::backdrop { opacity: 1; }
@@ -2561,6 +2566,9 @@ html.is-sheet-open { overflow: hidden; }
   .bottom-sheet[open] { transform: translateY(100%); }
   .bottom-sheet[open]::backdrop { opacity: 0; }
 }
+
+.sheet-leaving { position: fixed; inset: 0; z-index: 1000; overflow: hidden; pointer-events: none; }
+.sheet-leaving-dim { position: absolute; inset: 0; background: rgba(0, 0, 0, 0.42); }
 
 .bottom-sheet-panel {
   display: flex;
@@ -2663,7 +2671,7 @@ html.is-sheet-open { overflow: hidden; }
     border-radius: 16px;
     transform: translateY(1.5rem);
     opacity: 0;
-    transition: transform 200ms var(--press-ease), opacity 200ms ease, overlay 200ms allow-discrete, display 200ms allow-discrete;
+    transition: transform 200ms var(--press-ease), opacity 200ms ease;
   }
   .bottom-sheet[open] { transform: none; opacity: 1; }
   @starting-style {
