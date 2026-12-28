@@ -64,9 +64,10 @@ test("each level and its example", () => {
   assert.ok(!look([]).view.senses[0].tested && look([]).item.untested);
   says("例：星期一第一次考 harvest 就答錯。");
   assert.equal(level([wrong(0)]), 0);
-  says("例：harvest 星期一答對，星期二和星期三考「中選英」都答錯。");
+  says("例：harvest 星期一的「中選英」答對，星期二和星期三的「中選英」都答錯。");
   const down = [right(0), wrong(TUE), wrong(WED)];
   assert.equal(level(down), 1);
+  assert.equal(level([right(0, {skill: "en-zh"}), ...down.slice(1)]), 2, "why the example names the kind of question on Monday too");
   says("後來一直答錯");
   assert.equal(level([...down, wrong(THU)]), 0);
   says("例：星期一考 harvest 答對，馬上變成鞏固中。");
@@ -93,13 +94,22 @@ test("how a level falls", () => {
   says("按「不確定」和答錯一樣");
   assert.equal(level([right(0), wrong(TUE, {unsure: true}), wrong(WED, {unsure: true})]), 1);
   const known = [right(0), right(TUE), right(WED)];
-  says("某一天第一次作答就答錯，會變回鞏固中");
-  assert.equal(level([...known, wrong(FRI)]), 2);
-  assert.equal(level([...known, right(FRI), wrong(FRI)]), 3, "only the first answer of a day");
-  says("例：harvest 已經掌握，星期五考的時候答錯，變回鞏固中。星期六再考，答對了，又是已掌握。");
+  says("之後某一天，第一次作答就答錯，會變回鞏固中。換一天，第一次作答就答對，便恢復已掌握");
+  says("如果當天第一次已經答對，後來在另一輪才答錯，不會降");
+  for (const skill of ["zh-en", "en-zh", "spelling"]) {
+    assert.equal(level([...known, wrong(FRI, {skill})]), 2);
+    assert.equal(level([...known, wrong(FRI, {skill}), right(SAT, {skill})]), 3);
+    assert.equal(level([...known, wrong(FRI, {skill}), wrong(SAT, {skill}), right(SAT, {skill})]), 2, "the first answer of that other day");
+    assert.equal(level([...known, wrong(WED, {skill})]), 3, "another round on the third day itself");
+    assert.equal(level([...known, right(FRI), wrong(FRI, {skill})]), 3, "another round on a later day");
+  }
+  assert.ok(!plain.includes("已掌握答錯 1 次就會"), "a miss alone is not enough");
+  says("例：harvest 已經掌握，星期五第一次考就答錯，變回鞏固中。星期六第一次考就答對，又是已掌握。");
   assert.equal(level([...known, wrong(FRI), right(FRI)]), 2, "not on the same day");
   assert.equal(level([...known, wrong(FRI), right(SAT)]), 3);
-  says("只答錯 1 次不會降。同一種題型最近 3 次錯了 2 次，才會變回待加強");
+  says("只答錯 1 次不會降。同一種題型最近 3 次錯了 2 次，才可能變回待加強");
+  // 「可能」: a meaning that was mastered early keeps the level a little longer.
+  assert.equal(look([...early(), wrong(TUE), wrong(WED)]).view.senses[0].level, 2);
   assert.equal(level([right(0), wrong(TUE)]), 2);
   assert.equal(level([right(0), wrong(TUE), wrong(WED, {skill: "en-zh"})]), 2, "another kind of question");
   assert.equal(level([right(0), wrong(TUE), right(WED), wrong(THU)]), 1);
@@ -122,15 +132,40 @@ test("a word with several meanings", () => {
   assert.deepEqual([all.view.mastered, all.item.category], [2, "mastered"]);
 });
 
+// Seven right answers on Monday, the last one spelled, and one on Tuesday.
+const early = extra => [...Array.from({length: 6}, () => right(0, extra)), right(0, {...extra, skill: "spelling"}), right(TUE, extra)];
+
+test("mastered early: rises in two days, falls more easily, and only the card counts it", () => {
+  const card = events => look(events).view.senses[0].level;
+  says("可能第 2 天就變成已掌握");
+  says("例：星期一考了 harvest 很多次，包括拼字，全部答對。星期二又答對，可能當天就變成已掌握。");
+  assert.deepEqual([card(early().slice(0, -1)), card(early())], [2, 3]);
+  says("就算當天第一次答對，後來在另一輪答錯，也會變回鞏固中");
+  assert.equal(card([...early(), wrong(TUE)]), 2);
+  says("單字卡會寫「已掌握 2／2 義」，但算百分比時，這個字還是鞏固中，只算半個");
+  const both = ["地址", "處理"].flatMap(meaning => early({wordId: "address", meaning}));
+  const {view, item, report} = look(both, "address");
+  assert.deepEqual([view.mastered, view.total, item.category], [2, 2, "consolidating"]);
+  assert.equal(filterReview(report, {view: "all"}).stats.masteryRatio, .5 / bank.words.length);
+  assert.equal(look(early()).item.category, "consolidating", "a word with one meaning too");
+  says("每個意思都湊滿 3 個不同的日子答對後，就和一般情況一樣了");
+  const full = [...both, ...["地址", "處理"].map(meaning => right(WED, {wordId: "address", meaning}))];
+  assert.equal(look(full, "address").item.category, "mastered");
+  assert.equal(look([...full, wrong(WED, {wordId: "address", meaning: "地址"})], "address").view.mastered, 2);
+});
+
 test("the percentages and the questions", () => {
   says("單元有 10 個字，2 個已掌握，4 個鞏固中");
   assert.equal(masteryRatio({total: 10, mastered: 2, consolidating: 4}), .4);
   says("一天答對再多次，也只算 1 天");
   assert.equal(level(Array.from({length: 4}, () => right(0))), 2);
-  says("最快 2 天就會升到已掌握");
-  const busy = [...Array.from({length: 6}, () => right(0)), right(0, {skill: "spelling"}), right(TUE)];
-  assert.equal(look(busy).view.senses[0].level, 3);
-  assert.equal(look(busy.slice(0, -1)).view.senses[0].level, 2, "never on the first day");
+  says("也可能是在重測、「立即加強錯題」或進階學測型測驗裡答對，這些本來就不算天數。這兩種情況都會讓你回到鞏固中");
+  for (const extra of [retest, drill, {skill: "cloze", mode: "進階"}]) {
+    const two = [wrong(0), right(TUE), right(WED)];
+    assert.deepEqual([level([wrong(0), right(0, extra)]), level([...two, right(THU, extra)]), level([...two, right(THU, extra), right(FRI)])], [2, 2, 3]);
+  }
+  says("在一般測驗、智慧測驗或錯題複習裡，第一次就答對，就會多算 1 天");
+  for (const mode of ["基礎", "多單元", "拼字", "自適應", "daily", "smart", "weak", "custom"]) assert.equal(level([right(0), right(TUE), right(WED, {mode})]), 3, mode);
   says("首頁和錯題本的「掌握度」只算你曾經答錯的字");
   says("只要曾經答錯，就會一直留在錯題本");
   const {report} = look([wrong(0), right(TUE), right(WED), right(THU), right(0, {wordId: "river", meaning: "義river"})]);
