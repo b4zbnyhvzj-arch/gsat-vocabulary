@@ -267,6 +267,7 @@ function showScreen(screen) {
     studyScreen, quizScreen, resultScreen, reviewScreen, settingsScreen, settingsUnitsScreen,
   ];
   clearPressed();
+  closeSheet(document.querySelector("#level-guide-sheet"));
   if (screen !== studyScreen) closeStudy();
   if (screen !== reviewScreen) {
     reviewVisit++;
@@ -3605,6 +3606,21 @@ function askInSheet(sheet, title, choices) {
   });
 }
 const endSheet = document.querySelector("#end-confirm-sheet");
+// What the levels mean. Only ever opened by a tap on 「？」 or the row in the settings.
+const levelGuide = document.querySelector("#level-guide-sheet");
+document.addEventListener("click", event => {
+  const opener = event.target.closest("[data-level-guide]");
+  if (!opener || document.querySelector("dialog[open]")) return;
+  opener.focus({preventScroll: true}); // where Safari returns the focus to
+  levelGuide.showModal();
+  syncSheetLock();
+  levelGuide.querySelector(".bottom-sheet-body").scrollTop = 0;
+  levelGuide.querySelector("h2").focus({preventScroll: true});
+});
+levelGuide.addEventListener("close", syncSheetLock);
+levelGuide.addEventListener("click", event => {
+  if (event.target === levelGuide || event.target.closest("[data-close-sheet]")) closeSheet(levelGuide);
+});
 // Asked before a quiz or review ends early. A round goes on behind the sheet, so that
 // speech and the next question keep their timing. The caller checks what is left after it.
 async function confirmEnd(kind, opener, action = "提前結束") {

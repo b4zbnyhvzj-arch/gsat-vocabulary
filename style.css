@@ -707,7 +707,7 @@ body.is-focus-mode .update-banner { display: none; }
 
 /* Home Today Review Reminder */
 #home.is-arriving { visibility: hidden; }
-.home-review-card.is-waiting :is(.home-review-meta, .mastery-bar, .home-review-actions) { visibility: hidden; }
+.home-review-card.is-waiting :is(.home-review-meta-row, .mastery-bar, .home-review-actions) { visibility: hidden; }
 .home-review-card {
   display: flex;
   align-items: center;
@@ -787,6 +787,34 @@ body.is-focus-mode .update-banner { display: none; }
   color: var(--label-secondary);
   font-variant-numeric: tabular-nums;
 }
+
+.home-review-meta-row { display: flex; align-items: center; gap: 0.375rem; }
+.home-review-meta[hidden] + .level-help { display: none; }
+
+/* 「？」 beside a level. Small to look at, 44px to tap. */
+.level-help {
+  position: relative;
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 1.25rem;
+  height: 1.25rem;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--accent-tint);
+  color: var(--accent);
+  font: inherit;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  line-height: 1;
+  vertical-align: middle;
+  cursor: pointer;
+}
+.level-help::after { content: ""; position: absolute; inset: -0.75rem; }
+.level-help:is(:active, .is-pressed) { background: var(--accent-tint-active); }
+/* Levels stay in one column under the row with the 「？」. */
+.learn-sense-item + .learn-sense-item .learn-sense-lv { margin-right: 1.75rem; }
 
 .mastery-bar {
   display: flex;
@@ -2690,6 +2718,30 @@ html.is-sheet-open { overflow: hidden; }
     .bottom-sheet[open] { transform: translateY(1.5rem); opacity: 0; }
   }
 }
+
+/* 等級說明 */
+.level-guide { gap: 1.25rem; font-size: 0.9375rem; line-height: 1.6; overflow-wrap: anywhere; }
+.level-guide-lead { padding: 0 0.25rem; font-size: 1.0625rem; font-weight: 600; line-height: 1.55; }
+.level-guide-section {
+  display: grid;
+  gap: 0.625rem;
+  padding: 1rem;
+  border-radius: var(--radius-group);
+  background: var(--bg-surface);
+}
+.level-guide-section h3 { font-size: 1.0625rem; font-weight: 700; }
+.level-guide-levels { display: grid; margin: 0; padding: 0; list-style: none; }
+.level-guide-levels li { display: grid; gap: 0.25rem; padding-block: 0.75rem; }
+.level-guide-levels li:first-child { padding-top: 0; }
+.level-guide-levels li + li { border-top: 1px solid var(--separator); }
+.level-guide-points { display: grid; gap: 0.5rem; margin: 0; padding-left: 1.125rem; }
+.level-guide-example { padding: 0.5rem 0.75rem; border-radius: 10px; background: var(--bg-control); font-size: 0.875rem; }
+.level-guide-faq details + details { border-top: 1px solid var(--separator); }
+.level-guide-faq summary { padding-block: 0.6875rem; font-weight: 600; cursor: pointer; }
+.level-guide-faq p { padding-bottom: 0.75rem; }
+.level-guide-terms { display: grid; gap: 0.625rem; margin: 0; }
+.level-guide-terms dt { font-weight: 600; }
+.level-guide-terms dd { margin: 0; }
 
 .inline-alert {
   padding: 0.625rem 0.875rem;

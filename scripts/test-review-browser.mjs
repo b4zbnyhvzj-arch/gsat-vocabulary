@@ -301,7 +301,7 @@ async function exercise() {
   let stale=false;
   try { await engine.resume(); } catch { stale=true; }
   check(stale,"stale tab permitted");
-  await wait(async()=> (await caches.keys()).some(k=>k.includes("v0.19.30")),"sw install");
+  await wait(async()=> (await caches.keys()).some(k=>k.includes("v0.19.31")),"sw install");
   for(const path of ["review","review-session","mastery","confusion","learning-record","review-scheduler","sense-model","sense-migration","sense-mastery-config","sense-mastery","adaptive-config","adaptive-quiz","sense-review"])
     await wait(async()=>!!await caches.match("/"+path+".js"),"offline "+path);
   await navigator.serviceWorker.ready;
@@ -3174,6 +3174,79 @@ async function exerciseTouchLayout({send, js, go}) {
   check(tall>0,"some options have two lines");
 }
 
+// 等級說明 on a small phone: every way in, readable without sideways scrolling, never by itself.
+async function exerciseLevelGuide({send, js, go}) {
+  const check=(v,label)=>{if(!v)throw Error("level guide: "+label)};
+  const pause=ms=>new Promise(r=>setTimeout(r,ms));
+  const wait=async(x,label)=>{ for(let i=0;i<250;i++){ if(await js(`return Boolean(${x})`)) return; await pause(20); } throw Error("level guide: wait "+label); };
+  const click=q=>js(`document.querySelector(${JSON.stringify(q)}).click()`);
+  const G="document.querySelector('#level-guide-sheet')";
+  await send("Emulation.setDeviceMetricsOverride",{width:320,height:568,deviceScaleFactor:2,mobile:true});
+  await send("Emulation.setTouchEmulationEnabled",{enabled:true});
+  await go("manifest.webmanifest");
+  await js(`localStorage.clear(); const words=["harvest","river","bridge","garden","pencil","window"].map((english,i)=>({id:"w"+i,unitId:"u",english,partOfSpeech:"n.",
+      chineseMeanings:i?["義"+i]:["收穫","收成的農作物與成果"],source:{material:"s",page:null},verificationStatus:"unverified"}));
+    localStorage["gsat-vocabulary:bank:v1"]=JSON.stringify({schemaVersion:1,units:[{id:"u",name:"Unit",textbook:"B"}],words,quizSettings:{wordSettings:{},excludedPairs:[]}});
+    localStorage["gsat:auto"]="false";
+    localStorage["gsat-vocabulary:v1"]=JSON.stringify({mistakes:[],quizResults:[]});
+    const {createLearningData}=await import("/learning-data.js"), {reviewEngine}=await import("/review.js");
+    const engine=reviewEngine(createLearningData(localStorage,navigator.locks),null);
+    for(const [n,[i,answer]] of [[0,1],[0,0],[1,1],[2,0]].entries()) await engine.quiz({id:"s"+n,wordId:"w"+i,unitId:"u",skill:"zh-en",meaning:words[i].chineseMeanings[0],partOfSpeech:"n.",english:words[i].english,attempt:0,
+      options:[i,3,4,5].map((k,at)=>({wordId:"w"+k,text:words[k].english,isCorrect:!at}))},answer,{sessionId:"s"+n,mode:"基礎",now:Date.now()-9e5+n*1000,upload:false},{id:"q"+n,unitId:"u",totalQuestions:0,correctCount:0});`);
+  await go("");
+  await wait("document.querySelector('.unit-row') && document.querySelector('#home-review-action').getClientRects().length","home");
+  const HOME="#home-review-card .level-help", REVIEW="#review-summary-line .level-help", CARD="#study-senses .level-help", SETTINGS="#settings-level-guide";
+  const visit=async(q,label)=>{
+    check(!await js(`return ${G}.open`),"opened by itself: "+label);
+    await js(`document.querySelector('${q}').scrollIntoView({block:"center"})`);
+    // A finger may land anywhere in the 44px around the small circle.
+    const at=await js(`const r=document.querySelector('${q}').getBoundingClientRect(), x=r.left+r.width/2, y=r.top+r.height/2, edge=q=>document.elementFromPoint(...q)?.closest("[data-level-guide]");
+      return {x,y,hit:${q===SETTINGS}||[[x-20,y],[x+20,y],[x,y-20],[x,y+20]].every(p=>edge(p)),wide:document.documentElement.scrollWidth}`);
+    check(at.hit && at.wide<=320,label+" tap area "+JSON.stringify(at));
+    // shot: before
+    await send("Input.dispatchTouchEvent",{type:"touchStart",touchPoints:[{x:at.x,y:at.y}]});
+    await send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});
+    await wait(`${G}.open`,label+" opens"); await pause(350);
+    // shot: open
+    const now=await js(`const g=${G}, b=g.querySelector(".bottom-sheet-body"), r=g.getBoundingClientRect();
+      return {title:document.activeElement.id,top:b.scrollTop,left:r.left,right:r.right,bottom:r.bottom,over:[...g.querySelectorAll("*")].filter(n=>n.getClientRects().length && (n.getBoundingClientRect().right>320.5 || n.scrollWidth>n.clientWidth+1 && getComputedStyle(n).display!=="inline")).map(n=>n.className||n.tagName),
+        done:g.querySelector("[data-close-sheet]").getBoundingClientRect().height,locked:getComputedStyle(document.documentElement).overflowY}`);
+    check(now.title==="level-guide-title" && now.top===0 && now.left===0 && now.right===320 && now.bottom===568 && !now.over.length && now.done>=44 && now.locked==="hidden",label+" "+JSON.stringify(now));
+  };
+  const closed=async(q,label)=>{ await wait(`!${G}.open && !document.querySelector(".sheet-leaving")`,label+" closes");
+    check(await js(`return document.activeElement===document.querySelector('${q}') && getComputedStyle(document.documentElement).overflowY!=="hidden"`),label+" gives the page back"); };
+  await visit(HOME,"home");
+  const long=await js(`const b=${G}.querySelector(".bottom-sheet-body"), all=[...b.querySelectorAll("details")]; check=all.length;
+    all.forEach(d=>d.querySelector("summary").click()); await new Promise(r=>setTimeout(r,50)); b.scrollTop=1e6;
+    return {open:all.filter(d=>d.open).length,all:all.length,tap:Math.min(...all.map(d=>d.querySelector("summary").getBoundingClientRect().height)),wide:b.scrollWidth-b.clientWidth,end:b.lastElementChild.getBoundingClientRect().bottom}`.replace("check=all.length;",""));
+  check(long.all===6 && long.open===6 && long.tap>=44 && long.wide<=0 && long.end<=568,"questions "+JSON.stringify(long));
+  // shot: end
+  await click("#level-guide-sheet [data-close-sheet]"); await closed(HOME,"home");
+  await click("#review-tab"); await wait("document.querySelector('#review-list .review-word-btn') && !document.querySelector('#review-screen').hasAttribute('aria-busy')","list"); await pause(350);
+  await visit(REVIEW,"review");
+  await js(`${G}.dispatchEvent(new MouseEvent("click",{bubbles:true}))`); await closed(REVIEW,"review");
+  await js(`[...document.querySelectorAll('#review-list .review-word-btn')].find(b=>b.textContent==="harvest").click()`);
+  await wait("document.querySelector('#study-senses .level-help')","card"); await pause(400);
+  check(await js(`const lv=[...document.querySelectorAll("#study-senses .learn-sense-lv")]; return document.querySelectorAll("#study-senses .level-help").length===1 && lv.length===2 && Math.abs(lv[0].getBoundingClientRect().right-lv[1].getBoundingClientRect().right)<=1`),"one 「？」 on a card, levels in one column");
+  await visit(CARD,"card");
+  // Behind the sheet the card neither turns nor closes.
+  const place=await js(`return document.querySelector("#study-counter").textContent`);
+  const press=async key=>{ for(const type of ["keyDown","keyUp"]) await send("Input.dispatchKeyEvent",{type,key,code:key,windowsVirtualKeyCode:{ArrowRight:39,Escape:27}[key]}); };
+  await press("ArrowRight");
+  await send("Input.dispatchTouchEvent",{type:"touchStart",touchPoints:[{x:280,y:400}]});
+  await send("Input.dispatchTouchEvent",{type:"touchMove",touchPoints:[{x:80,y:400}]});
+  await send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});
+  check(await js(`return ${G}.open && document.querySelector("#study-counter").textContent===${JSON.stringify(place)}`),"the card turned behind the sheet");
+  await press("Escape"); await closed(CARD,"card");
+  check(await js(`return !document.querySelector("#study-screen").hidden`),"Escape closes only the sheet");
+  await press("ArrowRight");
+  check(await js(`return document.querySelector("#study-counter").textContent!==${JSON.stringify(place)}`),"arrows turn the card again");
+  await press("Escape"); await wait("!document.querySelector('#review-screen').hidden","back");
+  await click("#settings-tab"); await wait("!document.querySelector('#settings-screen').hidden","settings"); await pause(350);
+  await visit(SETTINGS,"settings");
+  await click("#level-guide-sheet [data-close-sheet]"); await closed(SETTINGS,"settings");
+}
+
 // Hands the page to `drive` through the DevTools protocol.
 async function attach(chrome, base, drive) {
   const address=await new Promise((resolve,reject)=>{ let text=""; chrome.once("exit",()=>reject(Error("Chrome closed")));
@@ -3259,8 +3332,9 @@ const second=run(exerciseReviewRefresh);
 const third=second.catch(()=>{}).then(()=>run(exerciseReplay));
 const first=run(exercise);
 const fourth=third.catch(()=>{}).then(()=>run(exerciseReviewSheets));
-const [main, refresh, replay, sheets, drill, touch]=await Promise.allSettled([first,second,third,fourth,
-  first.catch(()=>{}).then(()=>run(exerciseResultDrill)),fourth.catch(()=>{}).then(()=>run(null,exerciseTouchLayout))]);
+const fifth=first.catch(()=>{}).then(()=>run(exerciseResultDrill));
+const [main, refresh, replay, sheets, drill, touch, guide]=await Promise.allSettled([first,second,third,fourth,
+  fifth,fourth.catch(()=>{}).then(()=>run(null,exerciseTouchLayout)),fifth.catch(()=>{}).then(()=>run(null,exerciseLevelGuide))]);
 if(main.status==="fulfilled") {
   console.log("Chrome simulated speech to next question (end, stale pending) ms:", main.value);
   console.log("PASS Chrome upgrade, mastery filters, cross-tab refresh, review, reload, spelling, recovery, concurrency, restore, SW offline weak mode");
@@ -3270,4 +3344,5 @@ if(replay.status==="fulfilled") console.log("PASS Chrome replay: every quiz type
 if(sheets.status==="fulfilled") console.log("PASS Chrome review sheets: focus, dismissal, separate filters, modes, resume, menu, sizes; first word at px:", sheets.value);
 if(drill.status==="fulfilled") console.log("PASS Chrome result practice: ordinary mistakes, phrases, over an older review, left out words named; every early end asks first");
 if(touch.status==="fulfilled") console.log("PASS Chrome as a phone: swipe right keeps the page width, home opens without a jump, back to the same place, options keep their size");
-for(const result of [main,refresh,replay,sheets,drill,touch]) if(result.status==="rejected") { console.error("FAIL",result.reason); process.exitCode=1; }
+if(guide.status==="fulfilled") console.log("PASS Chrome level guide at 320px: home, review, card, settings, never by itself, nothing behind it moves");
+for(const result of [main,refresh,replay,sheets,drill,touch,guide]) if(result.status==="rejected") { console.error("FAIL",result.reason); process.exitCode=1; }

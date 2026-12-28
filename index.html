@@ -101,6 +101,120 @@
         </div>
       </dialog>
 
+      <!-- 等級說明：內容須與 mastery.js、sense-mastery.js 一致，例子由 tests/level-guide.test.mjs 核對 -->
+      <dialog id="level-guide-sheet" class="bottom-sheet" aria-labelledby="level-guide-title">
+        <div class="bottom-sheet-panel">
+          <div class="bottom-sheet-head">
+            <h2 id="level-guide-title" tabindex="-1">等級說明</h2>
+            <button type="button" class="text-btn" data-close-sheet>完成</button>
+          </div>
+          <div class="bottom-sheet-body level-guide">
+            <p class="level-guide-lead">答對過 1 次，就是「鞏固中」。<br>在 3 個不同的日子都答對，就是「已掌握」。</p>
+            <section class="level-guide-section">
+              <h3>每個等級是什麼意思</h3>
+              <ul class="level-guide-levels">
+                <li>
+                  <p class="level-guide-badges"><span class="badge badge-neutral">尚未測驗</span></p>
+                  <p>你還沒有考過這個意思。</p>
+                  <p class="level-guide-example">例：<span lang="en">harvest</span>（收穫）剛加入單元，你還沒考過它。</p>
+                </li>
+                <li>
+                  <p class="level-guide-badges"><span class="badge badge-lv0">Lv0 待加強</span></p>
+                  <p>考過了，但還沒有答對過。或是以前答對過，後來一直答錯。</p>
+                  <p class="level-guide-example">例：星期一第一次考 <span lang="en">harvest</span> 就答錯。</p>
+                </li>
+                <li>
+                  <p class="level-guide-badges"><span class="badge badge-lv1">Lv1 待加強</span></p>
+                  <p>以前答對過，但最近又常常答錯。</p>
+                  <p class="level-guide-example">例：<span lang="en">harvest</span> 星期一答對，星期二和星期三考「中選英」都答錯。</p>
+                </li>
+                <li>
+                  <p class="level-guide-badges"><span class="badge badge-lv2">Lv2 鞏固中</span></p>
+                  <p>答對過了，但還要改天再考，確認真的記得。</p>
+                  <p class="level-guide-example">例：星期一考 <span lang="en">harvest</span> 答對，馬上變成鞏固中。</p>
+                </li>
+                <li>
+                  <p class="level-guide-badges"><span class="badge badge-lv3">Lv3 已掌握</span></p>
+                  <p>在 3 個不同的日子都答對，隔了幾天還是記得。</p>
+                  <p class="level-guide-example">例：<span lang="en">harvest</span> 在星期一、星期三和下星期二各答對 1 次，下星期二就變成已掌握。</p>
+                </li>
+              </ul>
+              <p class="footnote">Lv 後面的數字越大，代表越熟。</p>
+            </section>
+            <section class="level-guide-section">
+              <h3>怎麼升級</h3>
+              <ul class="level-guide-points">
+                <li><strong>答對 1 次，就到鞏固中。</strong>之前答錯過也一樣。重測、錯題複習，或測驗結束後按「立即加強錯題」，只要答對就算，同一天也可以。</li>
+                <li><strong>在 3 個不同的日子各答對 1 次，就到已掌握。</strong>日子不用連續，中間答錯也不會把之前的天數歸零。</li>
+                <li><strong>每個意思，每天只看第一次作答。</strong>當天第一次就答對，才算 1 天。</li>
+                <li><strong>這些答對不算天數：</strong>同一輪裡的重測、「立即加強錯題」，還有進階學測型測驗。它們可以讓你回到鞏固中，但不會讓你更接近已掌握。</li>
+                <li>只看單字卡，不會改變等級。</li>
+              </ul>
+              <p class="level-guide-example">例：星期一第一次考 <span lang="en">harvest</span> 答錯，接著按「立即加強錯題」答對，當天就是鞏固中，但星期一不算 1 天。之後在星期二、星期四和星期六各答對 1 次，星期六就是已掌握。</p>
+            </section>
+            <section class="level-guide-section">
+              <h3>怎麼降級</h3>
+              <ul class="level-guide-points">
+                <li><strong>按「不確定」和答錯一樣。</strong></li>
+                <li><strong>已掌握：</strong>某一天第一次作答就答錯，會變回鞏固中。換一天答對 1 次，就恢復已掌握。</li>
+                <li><strong>鞏固中：</strong>只答錯 1 次不會降。同一種題型最近 3 次錯了 2 次，才會變回待加強。如果已經在 3 個不同的日子答對過，就不會再掉到待加強。</li>
+                <li>重測、「立即加強錯題」和進階學測型測驗就算答錯，也不會降級。</li>
+              </ul>
+              <p class="level-guide-example">例：<span lang="en">harvest</span> 已經掌握，星期五考的時候答錯，變回鞏固中。星期六再考，答對了，又是已掌握。</p>
+            </section>
+            <section class="level-guide-section">
+              <h3>一個單字有好幾個意思</h3>
+              <p>每個意思都有自己的等級。每一個意思都已掌握，整個單字才算已掌握。</p>
+              <p class="level-guide-example">例：<span lang="en">address</span> 有「地址」和「處理」兩個意思。「地址」已掌握，「處理」還在鞏固中，整個單字就還是鞏固中，單字卡上會寫「已掌握 1／2 義」。</p>
+            </section>
+            <section class="level-guide-section">
+              <h3>「掌握 40%」是怎麼算的</h3>
+              <p>已掌握的字算 1 個，鞏固中的字算半個，待加強和還沒考過的字不算。加起來，再除以全部的字數。</p>
+              <p class="level-guide-example">例：單元有 10 個字，2 個已掌握，4 個鞏固中。2 個加上 4 個的一半，等於 4 個，所以是 40%。</p>
+            </section>
+            <section class="level-guide-section">
+              <h3>常見疑問</h3>
+              <div class="level-guide-faq">
+                <details>
+                  <summary>為什麼同一天答對很多次，還是沒有升？</summary>
+                  <p>同一天答對再多次，也只算 1 天。今天背完馬上考，答對不代表過幾天還記得。改天再考一次，就會再往前一步。</p>
+                </details>
+                <details>
+                  <summary>為什麼今天明明答對了，卻沒有多算 1 天？</summary>
+                  <p>因為今天第一次考這個意思時答錯了。後來答對可以回到鞏固中，但今天不算 1 天。明天第一次就答對，就會算。</p>
+                </details>
+                <details>
+                  <summary>為什麼降級了？</summary>
+                  <p>最近考這個意思時答錯了，或按了「不確定」。已掌握答錯 1 次就會變回鞏固中。以前累積的天數都還在，換一天答對 1 次就會恢復。</p>
+                </details>
+                <details>
+                  <summary>為什麼還不到 3 天就變成已掌握？</summary>
+                  <p>如果一個意思練了很多次，而且一直答對，最快 2 天就會升到已掌握。</p>
+                </details>
+                <details>
+                  <summary>為什麼首頁的數字和單元的百分比不一樣？</summary>
+                  <p>因為算的字不一樣。單元的百分比會算單元裡的每一個字。首頁和錯題本的「掌握度」只算你曾經答錯的字。例如單元有 20 個字，你只答錯過其中 4 個，首頁就只看這 4 個。在錯題本把「曾經答錯」改成「全部單字」，數字也會跟著改成算全部的字。</p>
+                </details>
+                <details>
+                  <summary>已經掌握的字，為什麼還在錯題本裡？</summary>
+                  <p>只要曾經答錯，就會一直留在錯題本，方便你回頭複習。看等級就知道現在會不會了。</p>
+                </details>
+              </div>
+            </section>
+            <section class="level-guide-section">
+              <h3>其他會看到的字</h3>
+              <dl class="level-guide-terms">
+                <div><dt>未訂正</dt><dd>最近一次考這個意思時沒有答對。答對 1 次就會消失。</dd></div>
+                <div><dt>已熟悉、已確認</dt><dd>你自己做的記號，不會改變等級。</dd></div>
+                <div><dt>尚未掌握</dt><dd>還沒有升到已掌握。</dd></div>
+                <div><dt>證據不足、作答未滿 3 次</dt><dd>考的次數還太少，等級先當作參考。</dd></div>
+                <div><dt>不可評估、部分方向不可評估</dt><dd>以目前的題庫，還出不了這種題目。</dd></div>
+              </dl>
+            </section>
+          </div>
+        </div>
+      </dialog>
+
       <!-- 首頁：直接呈現單元列表 -->
       <section id="home" aria-label="單元列表" hidden>
         <div class="home-toolbar">
@@ -120,7 +234,10 @@
               </span>
             </div>
             <p id="home-review-title" class="home-review-title"></p>
-            <p id="home-review-meta" class="home-review-meta" hidden></p>
+            <div class="home-review-meta-row">
+              <p id="home-review-meta" class="home-review-meta" hidden></p>
+              <button type="button" class="level-help" data-level-guide aria-haspopup="dialog" aria-label="等級說明">?</button>
+            </div>
             <div id="home-mastery-bar" class="mastery-bar" aria-hidden="true" hidden>
               <span class="mastery-seg is-mastered"></span>
               <span class="mastery-seg is-consolidating"></span>
@@ -689,6 +806,7 @@
           <h1 id="review-title" class="page-title" tabindex="-1">錯題本</h1>
           <p id="review-summary-line" class="section-subtitle">
             共 <strong id="review-tracked-count">0</strong> 個單字<span id="review-progress"></span>
+            <button type="button" class="level-help" data-level-guide aria-haspopup="dialog" aria-label="等級說明">?</button>
           </p>
         </div>
 
@@ -1143,13 +1261,17 @@
         <div class="group-section">
           <p class="group-header">關於</p>
           <div class="group-list">
+            <button id="settings-level-guide" type="button" class="list-row list-row-button" data-level-guide aria-haspopup="dialog">
+              <span class="row-label">等級說明</span>
+              <svg class="row-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18l6-6-6-6"></path></svg>
+            </button>
             <div class="list-row list-row-static">
               <span class="row-label">應用程式</span>
               <span class="row-value">學測單字</span>
             </div>
             <div class="list-row list-row-static">
               <span class="row-label">版本</span>
-              <span class="row-value app-version">v0.19.30</span>
+              <span class="row-value app-version">v0.19.31</span>
             </div>
             <div class="list-row list-row-static">
               <span class="row-label">離線狀態</span>

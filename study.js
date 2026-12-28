@@ -1,6 +1,17 @@
 import {readEnglish, stopSpeech} from "./pronunciation.js";
 import {senseView} from "./sense-mastery.js";
 
+// app.js opens the explanation for every element with data-level-guide.
+function levelHelp() {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "level-help";
+  button.dataset.levelGuide = "";
+  button.setAttribute("aria-haspopup", "dialog");
+  button.setAttribute("aria-label", "等級說明");
+  button.textContent = "?";
+  return button;
+}
 const SENSE_MASTERY_LABELS = ["Lv0 待加強", "Lv1 待加強", "Lv2 鞏固中", "Lv3 已掌握"];
 
 const isRecord = value => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -691,6 +702,7 @@ export async function openStudy({words, title, cursorId, aliases, settings, stor
           badge.textContent = SENSE_MASTERY_LABELS[lv];
         }
         head.append(pos, text, badge);
+        if (sense === list[0]) head.append(levelHelp());
         li.append(head);
         const rawSense = rawById.get(sense.senseId);
         if (rawSense?.examples?.length) {
@@ -861,7 +873,7 @@ export async function openStudy({words, title, cursorId, aliases, settings, stor
 
   let touchStart = null;
   const onTouchStart = event => {
-    if (screen.hidden || event.touches.length !== 1 || event.target?.closest("button, a, input, select, textarea")) {
+    if (screen.hidden || document.querySelector("dialog[open]") || event.touches.length !== 1 || event.target?.closest("button, a, input, select, textarea")) {
       touchStart = null;
       return;
     }
@@ -884,7 +896,7 @@ export async function openStudy({words, title, cursorId, aliases, settings, stor
   };
   const onTouchCancel = () => { touchStart = null; };
   const onKeyDown = event => {
-    if (screen.hidden) return;
+    if (screen.hidden || document.querySelector("dialog[open]")) return;
     const tag = event.target?.tagName;
     if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
     if (event.metaKey || event.ctrlKey || event.altKey) return;
