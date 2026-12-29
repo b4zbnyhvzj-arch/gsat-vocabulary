@@ -3171,17 +3171,18 @@ async function exerciseTouchLayout({send, js, go}) {
   // Choosing units: the list scrolls until the last one is wholly above the dock, however high that is.
   const pad=()=>js("return parseFloat(getComputedStyle(document.querySelector('.shell')).paddingBottom)"), plain=await pad();
   await click("#mix-toggle"); await click("#mix-all");
-  for(const [width,height,font] of [[320,568,100],[375,667,100],[390,844,100],[390,844,150],[667,375,100],[320,568,200]]) {
+  for(const [width,height,font] of [[320,568,100],[375,667,100],[390,844,100],[390,844,150],[320,568,200],[667,375,100],[667,375,150],[667,375,200],[568,320,100],[568,320,150],[568,320,200],[422,195,100]]) {
     await send("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:2,mobile:true});
     await js(`document.documentElement.style.fontSize="${font}%"`);
     for(const way of ["zh","en","spelling","adaptive"]) {
       await js(`document.querySelector('input[name="home-direction"][value="${way}"]').click()`); await pause(100);
       const at=await js(`scrollTo(0,1e6); const dock=document.querySelector("#mix-panel"), row=[...document.querySelectorAll(".home-unit-item")].at(-1), r=row.getBoundingClientRect(), d=dock.getBoundingClientRect();
         const hit=document.elementFromPoint(r.left+r.width/2,r.bottom-3); dock.scrollTop=1e6; const s=document.querySelector("#mix-start").getBoundingClientRect();
-        const start=s.bottom<=d.bottom+.5 && s.top>=d.top; dock.scrollTop=0;
-        return {top:r.top,gap:d.top-r.bottom,open:row.contains(hit),start,dock:d.height};`);
+        const button=document.querySelector("#mix-start"), x=s.left+s.width/2;
+        const start=s.bottom<=d.bottom+.5 && s.top>=d.top && s.top>=0 && [s.top+2,s.bottom-2].every(y=>button.contains(document.elementFromPoint(x,y))); dock.scrollTop=0;
+        return {seen:r.bottom-Math.max(0,r.top),gap:d.top-r.bottom,open:row.contains(hit),start,dock:d.height};`);
       const label=[width,height,font,way].join()+" "+JSON.stringify(at);
-      check(at.top>=0 && at.gap>=0 && at.gap<=40 && at.open,"the last unit is covered or left far above: "+label);
+      check(at.seen>=24 && at.gap>=0 && at.gap<=40 && at.open,"the last unit is covered or left far above: "+label);
       check(at.start,"the start button is out of reach: "+label);
       if(process.env.SHOTS && (way==="adaptive"||way==="zh")) (await import("node:fs")).writeFileSync(`${process.env.SHOTS}/${width}x${height}-${font}-${way}.png`,Buffer.from((await send("Page.captureScreenshot")).data,"base64"));
     }

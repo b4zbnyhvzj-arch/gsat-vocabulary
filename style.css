@@ -992,9 +992,9 @@ body.is-selecting .unit-row .row-chevron { display: none; }
   border-top: 1px solid var(--separator);
   backdrop-filter: saturate(180%) blur(12px);
   -webkit-backdrop-filter: saturate(180%) blur(12px);
-  /* Large text or landscape: the dock scrolls so a unit row still fits above it. */
-  max-height: calc(100vh - var(--tab-bar-height) - env(safe-area-inset-bottom, 0px) - 8rem);
-  max-height: calc(100dvh - var(--tab-bar-height) - env(safe-area-inset-bottom, 0px) - 8rem);
+  /* Large text or landscape: the dock scrolls to leave room for the list, but never gets lower than its button. */
+  max-height: max(4.5rem, 100vh - var(--tab-bar-height) - env(safe-area-inset-bottom, 0px) - 8rem);
+  max-height: max(4.5rem, 100dvh - var(--tab-bar-height) - env(safe-area-inset-bottom, 0px) - 8rem);
   overflow-y: auto;
   overscroll-behavior: contain;
 }
