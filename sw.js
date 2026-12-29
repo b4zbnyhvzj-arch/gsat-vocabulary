@@ -1,8 +1,8 @@
-const VERSION = "v0.19.33";
+const VERSION = "v0.19.34";
 const CONTENT_REVISION = "unpublished";
 const scope = new URL(self.registration.scope);
 const cachePrefix = `gsat-vocabulary:${scope.href}:`;
-const cacheName = cachePrefix + VERSION + ":shell-r94:official:" + CONTENT_REVISION;
+const cacheName = cachePrefix + VERSION + ":shell-r95:official:" + CONTENT_REVISION;
 // The DEV site puts the commit in front of the version here, and names it on every response.
 const commit = cacheName.slice(cachePrefix.length).match(/^[0-9a-f]{40}(?=:)/)?.[0];
 const index = new URL("./index.html", scope);
@@ -53,9 +53,9 @@ const assetUrls = new Set(assets);
 // Written by scripts/asset-hashes.mjs. A test fails when they do not match the files.
 // hashes:start
 const hashes = {
-  "./index.html": "2ec9490b9429d1f7e56d19ea9ffa95ed731aede3834707204f30c3c476d4c5dc",
-  "./style.css": "bb0918825dfd2a758bdded94d54030b55767fb0d82aada535c27d4a53a064093",
-  "./app.js": "0e21a6b56359cc0e4410e75774cb032b7fabdc0cd44eb807b21acfba849387b9",
+  "./index.html": "7fab10281c01946fbcee0d7a81581a69b3d9caa7e4ba39d4b76aebbd37e50140",
+  "./style.css": "68f3b08b48f44c2b8bc22029a9b4c6881ae0427730ec0909eb93f203d697c8c8",
+  "./app.js": "d6801b26219cd95c3314507f30112d2806b9b791929b2e17e4752c959d5588f1",
   "./study.js": "823708c5d414668dee4878c818162ebe7772150d5ecd9599571d7c534be4e6d0",
   "./tab-swipe.js": "f0feaad42ba1dc84bcdb9a41e4a34fbf4ac406b3fb05384ec1379ba2fed4be98",
   "./data/study-content.json": "262e2d11a9929555572ae0d889ca31067301ee28da2e64aa8037709486c200aa",
@@ -77,7 +77,7 @@ const hashes = {
   "./confusion.js": "9b9e5791299d0bf59d5157dc4ec4522df822530fe31903fb534ea023ae9df582",
   "./review-scheduler.js": "aa62c2ac4b253a320fcd12cad87e31cdac5367321bb1484cd26db1995eca6db3",
   "./pronunciation.js": "396f19133c4fce0d5bc6c0c2fb2b123df08308609336de935f4d9b505c2f6d27",
-  "./learning-data.js": "7968d7d308c0838a12ee9b6682f19ee9dc1607e656bce045c6787c4a87e67211",
+  "./learning-data.js": "db13b824d6b71ee6a84891c8f056eb296c9f4d22536f1b874b36d028b0e89775",
   "./quiz.js": "2272e13702ed1ea42de2c7d9409317fe66b5903a8d34e8febf9ca4a41ce59226",
   "./official-bank.js": "44ba6d50d6993eafd1f1e04933a74805526a1b84aca9807a6607d8ac19624837",
   "./verb-lexicon.js": "38663021d5ab6cf3e75ec87fea8c681bdc4a3a82abad7f73677bace515ff8b1b",

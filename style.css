@@ -226,7 +226,7 @@ body.is-focus-mode .shell {
 }
 
 body.is-selecting .shell {
-  padding-bottom: calc(var(--tab-bar-height) + env(safe-area-inset-bottom, 0px) + 14rem);
+  padding-bottom: calc(var(--tab-bar-height) + env(safe-area-inset-bottom, 0px) + var(--mix-dock-height, 14rem) + 1rem);
 }
 
 /* Typography helpers */
@@ -992,6 +992,11 @@ body.is-selecting .unit-row .row-chevron { display: none; }
   border-top: 1px solid var(--separator);
   backdrop-filter: saturate(180%) blur(12px);
   -webkit-backdrop-filter: saturate(180%) blur(12px);
+  /* Large text or landscape: the dock scrolls so a unit row still fits above it. */
+  max-height: calc(100vh - var(--tab-bar-height) - env(safe-area-inset-bottom, 0px) - 8rem);
+  max-height: calc(100dvh - var(--tab-bar-height) - env(safe-area-inset-bottom, 0px) - 8rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .mix-dock-inner {
@@ -3713,7 +3718,7 @@ body.is-focus-mode .tab-bar { display: none; }
 
   .shell { padding-top: 5rem; padding-bottom: 3rem; }
   body.is-focus-mode .shell { padding-top: 1.5rem; }
-  body.is-selecting .shell { padding-bottom: 14rem; }
+  body.is-selecting .shell { padding-bottom: calc(var(--mix-dock-height, 14rem) + 1rem); }
 
   .mix-dock {
     bottom: 0;

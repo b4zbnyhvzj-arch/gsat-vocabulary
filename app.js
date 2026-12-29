@@ -185,6 +185,11 @@ function selectedUnitWords() {
   return activeBank.words.filter(word => word.unitId === selectedUnitId);
 }
 
+// The list ends above the fixed dock, whose height follows its text, the font size and the safe area.
+if (window.ResizeObserver) new ResizeObserver(() => {
+  document.body.style.setProperty("--mix-dock-height", mixPanel.offsetHeight + "px");
+}).observe(mixPanel, {box: "border-box"});
+
 function setSelectionMode(enabled) {
   selectingUnits = enabled;
   document.body.classList.toggle("is-selecting", enabled);

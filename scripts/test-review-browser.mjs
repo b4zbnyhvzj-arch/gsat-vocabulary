@@ -301,7 +301,7 @@ async function exercise() {
   let stale=false;
   try { await engine.resume(); } catch { stale=true; }
   check(stale,"stale tab permitted");
-  await wait(async()=> (await caches.keys()).some(k=>k.includes("v0.19.33")),"sw install");
+  await wait(async()=> (await caches.keys()).some(k=>k.includes("v0.19.34")),"sw install");
   for(const path of ["review","review-session","mastery","confusion","learning-record","review-scheduler","sense-model","sense-migration","sense-mastery-config","sense-mastery","adaptive-config","adaptive-quiz","sense-review"])
     await wait(async()=>!!await caches.match("/"+path+".js"),"offline "+path);
   await navigator.serviceWorker.ready;
@@ -3168,6 +3168,28 @@ async function exerciseTouchLayout({send, js, go}) {
 
   // 英選中: after a miss nothing gets lower, and the Chinese keeps its size.
   await click("#units-tab"); await wait("!document.querySelector('#home').hidden","home again");
+  // Choosing units: the list scrolls until the last one is wholly above the dock, however high that is.
+  const pad=()=>js("return parseFloat(getComputedStyle(document.querySelector('.shell')).paddingBottom)"), plain=await pad();
+  await click("#mix-toggle"); await click("#mix-all");
+  for(const [width,height,font] of [[320,568,100],[375,667,100],[390,844,100],[390,844,150],[667,375,100],[320,568,200]]) {
+    await send("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:2,mobile:true});
+    await js(`document.documentElement.style.fontSize="${font}%"`);
+    for(const way of ["zh","en","spelling","adaptive"]) {
+      await js(`document.querySelector('input[name="home-direction"][value="${way}"]').click()`); await pause(100);
+      const at=await js(`scrollTo(0,1e6); const dock=document.querySelector("#mix-panel"), row=[...document.querySelectorAll(".home-unit-item")].at(-1), r=row.getBoundingClientRect(), d=dock.getBoundingClientRect();
+        const hit=document.elementFromPoint(r.left+r.width/2,r.bottom-3); dock.scrollTop=1e6; const s=document.querySelector("#mix-start").getBoundingClientRect();
+        const start=s.bottom<=d.bottom+.5 && s.top>=d.top; dock.scrollTop=0;
+        return {top:r.top,gap:d.top-r.bottom,open:row.contains(hit),start,dock:d.height};`);
+      const label=[width,height,font,way].join()+" "+JSON.stringify(at);
+      check(at.top>=0 && at.gap>=0 && at.gap<=40 && at.open,"the last unit is covered or left far above: "+label);
+      check(at.start,"the start button is out of reach: "+label);
+      if(process.env.SHOTS && (way==="adaptive"||way==="zh")) (await import("node:fs")).writeFileSync(`${process.env.SHOTS}/${width}x${height}-${font}-${way}.png`,Buffer.from((await send("Page.captureScreenshot")).data,"base64"));
+    }
+  }
+  await js("document.documentElement.style.fontSize=''");
+  await send("Emulation.setDeviceMetricsOverride",{width:390,height:844,deviceScaleFactor:1,mobile:true});
+  await click("#mix-toggle"); await pause(100);
+  check(await pad()===plain,"space is left after choosing ends");
   await js("document.querySelectorAll('.unit-row')[8].click(); const r=document.querySelector('input[name=\"unit-direction\"][value=\"en\"]'); r.checked=true; r.dispatchEvent(new Event('change',{bubbles:true}));");
   await click("#start-quiz"); await wait("!document.querySelector('#quiz-screen').hidden","quiz"); let tall=0;
   for(let i=1;i<=4;i++) {
