@@ -114,6 +114,20 @@ export function createStudyStorage(storage) {
     return entry;
   }
 
+  // Takes back the miss just recorded for a word, and gives its round one more right answer.
+  function withdrawMistake({wordId, prior, resultId}) {
+    const state = readState(), at = state.mistakes.findIndex(entry => entry.wordId === wordId);
+    const entry = state.mistakes[at], result = state.quizResults.find(row => row.id === resultId);
+    if (!entry || !result || result.correctCount >= result.totalQuestions) throw new Error("找不到這一題的錯題紀錄。");
+    if (entry.missCount === (prior?.missCount ?? 0) + 1) {
+      if (prior) state.mistakes[at] = {...prior, familiar: prior.familiar || entry.familiar};
+      else state.mistakes.splice(at, 1);
+    } else if (--entry.missCount === 0) state.mistakes.splice(at, 1);
+    result.correctCount++;
+    result.accuracy = result.correctCount / result.totalQuestions;
+    writeState(state);
+  }
+
   function getMistakes(unitId) {
     const { mistakes } = readState();
     return unitId === undefined ? mistakes : mistakes.filter(entry => entry.unitId === unitId);
@@ -201,5 +215,5 @@ export function createStudyStorage(storage) {
     return selected;
   }
 
-  return { readState, updateDraws, recordMistake, getMistakes, markFamiliar, saveQuizProgress, saveQuizResults, saveQuizResult, getQuizResults };
+  return { readState, updateDraws, recordMistake, withdrawMistake, getMistakes, markFamiliar, saveQuizProgress, saveQuizResults, saveQuizResult, getQuizResults };
 }

@@ -22,9 +22,10 @@ const modules = [
   "learning-record.js","mastery.js","review.js","review-session.js","confusion.js","review-scheduler.js",
   "sense-model.js","sense-migration.js","sense-mastery-config.js","sense-mastery.js",
   "adaptive-config.js","adaptive-quiz.js","sense-review.js","tab-swipe.js",
+  "meaning-match.js","meaning-quiz.js",
 ];
 for(const name of new Set([...tracked, ...modules])){
-  if(!modules.includes(name) && !/^(?:(?:app|attempts|bank|device-sync|environment|learning-data|official-bank|study|pronunciation|quiz|sheets|storage|sw|verb-lexicon)\.js|index\.html|style\.css|manifest\.webmanifest|icons\/[\w-]+\.png|speech\/[\w-]+\.wav|data\/(?:study-content|advanced-examples|official-bank-manifest|official-bank|quiz-settings|units|words)\.json)$/.test(name)) continue;
+  if(!modules.includes(name) && !/^(?:(?:app|attempts|bank|device-sync|environment|learning-data|official-bank|study|pronunciation|quiz|sheets|storage|sw|verb-lexicon)\.js|index\.html|style\.css|manifest\.webmanifest|icons\/[\w-]+\.png|speech\/[\w-]+\.wav|data\/(?:study-content|meaning-answers|advanced-examples|official-bank-manifest|official-bank|quiz-settings|units|words)\.json)$/.test(name)) continue;
   let data=readFileSync(name);
   if(name==="environment.js" && blank){
     const original=execFileSync("git",["show","HEAD:environment.js"]);

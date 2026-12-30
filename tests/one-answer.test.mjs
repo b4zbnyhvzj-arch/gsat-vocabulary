@@ -127,6 +127,7 @@ function openRound(bank) {
   const store = {
     bankToken: () => stored, bank: () => { reads++; return JSON.parse(stored); },
     savedQuiz: async () => slot, saveQuiz: async plan => { slot = plan; }, attempt: async id => rows.get(id)?.event ?? null,
+    answersTo: async ids => ids.map(id => rows.get(id)?.event).filter(Boolean),
     loadQuiz: async () => slot && {plan: slot, answers: slot.questions.map(q => rows.get(q.id)?.event).filter(Boolean)},
     load: async () => review, save: async session => { review = session; },
     mistakes: () => bank.words.map(w => ({wordId: w.id, missCount: 1, lastMissedAt: "2026-01-01T00:00:00.000Z"})), history: async () => [...rows.values()].map(r => r.event),

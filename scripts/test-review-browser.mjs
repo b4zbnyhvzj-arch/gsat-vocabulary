@@ -2,7 +2,7 @@
 // synthetic bank, no credentials, no Google connection, no public server.
 import {createServer} from "node:http";
 import {spawn} from "node:child_process";
-import {mkdtempSync, readFileSync, rmSync} from "node:fs";
+import {mkdtempSync, readFileSync, rmSync, writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {once} from "node:events";
@@ -96,6 +96,8 @@ async function exercise() {
   Object.defineProperty(win,"speechSynthesis",{configurable:true,value:voice});
   click("#auto-speech");
   const timings=[];
+  // Count the answers only, not what the page still reads from before them.
+  for(let quiet=0;quiet<5;) { const {held,pending}=await navigator.locks.query(); quiet=held.length||pending.length?0:quiet+1; await new Promise(r=>setTimeout(r,20)); }
   let bankReads=0, bankParses=0;
   const parse=win.JSON.parse, bankText=localStorage["gsat-vocabulary:bank:v1"];
   win.JSON.parse=function(text,...rest){
@@ -301,7 +303,7 @@ async function exercise() {
   let stale=false;
   try { await engine.resume(); } catch { stale=true; }
   check(stale,"stale tab permitted");
-  await wait(async()=> (await caches.keys()).some(k=>k.includes("v0.19.34")),"sw install");
+  await wait(async()=> (await caches.keys()).some(k=>k.includes("v0.19.35")),"sw install");
   for(const path of ["review","review-session","mastery","confusion","learning-record","review-scheduler","sense-model","sense-migration","sense-mastery-config","sense-mastery","adaptive-config","adaptive-quiz","sense-review"])
     await wait(async()=>!!await caches.match("/"+path+".js"),"offline "+path);
   await navigator.serviceWorker.ready;
@@ -3287,11 +3289,308 @@ async function exerciseLevelGuide({send, js, go}) {
   await click("#level-guide-sheet [data-close-sheet]"); await closed(SETTINGS,"settings");
 }
 
+// 填中文: real key and input-method events, storage, and sizes on a phone.
+async function exerciseTypeMeaning({send, js, go}, sizesOnly=false) {
+  const check=(v,label)=>{if(!v)throw Error("type meaning: "+label)};
+  const pause=ms=>new Promise(r=>setTimeout(r,ms));
+  const wait=async(x,label)=>{ for(let i=0;i<250;i++){ if(await js(`return Boolean(${x})`)) return; await pause(20); }
+    throw Error("type meaning: wait "+label+" "+await js(`return ["#answer-error","#quiz-error","#mix-error","#load-status","#storage-recovery-status"].map(q=>document.querySelector(q)?.textContent).join("/")`)); };
+  const click=q=>js(`const b=document.querySelector(${JSON.stringify(q)}); if(b.disabled||!b.getClientRects().length) throw Error("cannot press ${q}"); b.click()`);
+  const size=(width,height)=>send("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:2,mobile:true});
+  const shot=async name=>{ if(!process.env.SHOTS) return; await pause(250); const {data}=await send("Page.captureScreenshot",{format:"png"}); writeFileSync(join(process.env.SHOTS,name+".png"),Buffer.from(data,"base64")); };
+  const enter=async(keyCode=13)=>{ for(const type of ["rawKeyDown","char","keyUp"]) if(keyCode===13||type!=="char")
+    await send("Input.dispatchKeyEvent",{type,key:"Enter",code:"Enter",windowsVirtualKeyCode:keyCode,...(type==="char"&&{text:"\r"})}); };
+  const type=text=>send("Input.insertText",{text});
+  const rows=()=>js(`const {historyRows,savedQuiz}=await import("/attempts.js"); return (await historyRows()).map(r=>({id:r.id,appeal:Boolean(r.appeal),row:r.row,event:r.event}))`);
+  const study=()=>js(`return JSON.parse(localStorage["gsat-vocabulary:v1"])`);
+  const word=()=>js(`return document.querySelector("#question-meaning").textContent`);
+  const count=()=>js(`return document.querySelector("#question-count").textContent`);
+  const text=q=>js(`return document.querySelector(${JSON.stringify(q)})?.textContent??""`);
+  const ready=()=>wait(`document.querySelector("#quiz-options input")?.disabled===false && document.activeElement===document.querySelector("#quiz-options input")`,"box ready");
+  const waits=()=>wait(`!document.querySelector("#next-question").hidden && document.activeElement===document.querySelector("#next-question")`,"stops");
+  // The list and the voice are the test's own, in every page.
+  const {entryKey}=await import("../meaning-match.js");
+  const listed={schemaVersion:1,answers:{[entryKey("address",{pos:"v.",meaning:"處理"})]:"應付/解決",[entryKey("harvest",{pos:"n.",meaning:"收穫"})]:"收成"}};
+  await send("Page.addScriptToEvaluateOnNewDocument",{source:`{ const load=window.fetch; window.fetch=(url,...rest)=>String(url).includes("meaning-answers.json")?Promise.resolve(new Response(${JSON.stringify(JSON.stringify(listed))})):load(url,...rest);
+    window.spoken=[]; window.voice={getVoices:()=>[],cancel(){},speaking:false,pending:false,speak(u){spoken.push(u.text);u.onstart?.();setTimeout(()=>u.onend?.(),30);}};
+    Object.defineProperty(window,"speechSynthesis",{configurable:true,value:voice}); }`});
+  await size(320,568);
+  await send("Emulation.setTouchEmulationEnabled",{enabled:true});
+  await go("manifest.webmanifest");
+  await js(`localStorage.clear(); const word=(id,unitId,english,partOfSpeech,meaning)=>({id,unitId,english,partOfSpeech,chineseMeanings:[meaning],source:{material:"s",page:null},verificationStatus:"unverified"});
+    localStorage["gsat-vocabulary:bank:v1"]=JSON.stringify({schemaVersion:1,units:[{id:"u",name:"第一單元",textbook:"B"},{id:"v",name:"第二單元",textbook:"B"}],quizSettings:{wordSettings:{},excludedPairs:[]},
+      words:[word("w1","u","address","n.","地址；v. 處理；v. 演講"),word("w2","u","harvest","n.","收穫"),word("w3","u","river","n.","河流"),word("w4","v","garden","n.","花園"),word("w5","v","address","n.","住處")]});
+    localStorage["gsat:auto"]="true"; localStorage["gsat:direction"]="meaning";
+    localStorage["gsat-vocabulary:v1"]=JSON.stringify({mistakes:[{wordId:"w1",unitId:"u",missCount:2,lastMissedAt:"2026-01-01T00:00:00.000Z",familiar:false}],quizResults:[]});`);
+  await go(""); await wait("document.querySelector('.unit-row')","home");
+
+  // All five kinds can be seen and pressed, at every size.
+  const fits=async(group,label)=>{
+    const seen=await js(`const g=document.querySelector(${JSON.stringify(group)}), wide=innerWidth, out=[];
+      for(const l of g.querySelectorAll("label")) { l.scrollIntoView({block:"center"}); await new Promise(r=>requestAnimationFrame(r));
+        const s=l.querySelector("span"), r=l.getBoundingClientRect(), range=document.createRange(); range.selectNodeContents(s); const t=range.getBoundingClientRect();
+        const hit=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);
+        out.push({name:s.textContent,ok:l.contains(hit) && t.left>=r.left-.5 && t.right<=r.right+.5 && r.left>=0 && r.right<=wide && r.height>=36 && range.getClientRects().length===1,r:[r.left,r.right,r.height],t:[t.left,t.right]}); }
+      const thumb=g.querySelector(".segmented-thumb").getBoundingClientRect(), on=g.querySelector("input:checked").closest("label").getBoundingClientRect();
+      return {out,thumb:Math.max(Math.abs(thumb.left-on.left),Math.abs(thumb.top-on.top),Math.abs(thumb.right-on.right),Math.abs(thumb.bottom-on.bottom)),wide:document.documentElement.scrollWidth-wide}`);
+    check(seen.out.map(o=>o.name).join()==="中選英,英選中,拼字,填中文,智慧測驗" && seen.out.every(o=>o.ok) && seen.thumb<=2 && seen.wide<=0,label+" "+JSON.stringify(seen));
+  };
+  const sizes=[[320,568],[390,844],[667,375]];
+  const everySize=async(group,name,look)=>{
+    for(const [w,h] of sizes) for(const font of [100,200]) {
+      await size(w,h); await js(`document.documentElement.style.fontSize="${font}%"; scrollTo(0,0)`); await pause(260);
+      if(group) for(const value of ["zh","spelling","adaptive","meaning"]) { await js(`document.querySelector('${group} input[value=${value}]').click()`); await pause(220); await fits(group,`${name} ${w} ${font}% ${value}`); }
+      await look?.(w,h,font); await shot(`${name}-${w}x${h}-${font}`);
+    }
+    await size(320,568); await js("document.documentElement.style.fontSize=''"); await pause(60);
+  };
+  if(sizesOnly) {
+  await click("#mix-toggle"); await js(`document.querySelectorAll(".unit-list input[type=checkbox],[id^=unit] input[type=checkbox]").forEach(b=>b.checked||b.click())`); await wait("!document.querySelector('#mix-panel').hidden && !document.querySelector('#mix-start').disabled","dock");
+  await everySize("#mix-panel .direction","dock",async(w,h,font)=>{
+    const d=await js(`const d=document.querySelector("#mix-panel").getBoundingClientRect(); return {top:d.top,bottom:d.bottom,height:d.height,wide:innerHeight}`);
+    check(d.bottom<=h+1 && d.top>=60 && (font===200 || w!==320 || d.height<=300),`dock height ${w}x${h} ${font} ${JSON.stringify(d)}`); });
+  await click("#mix-all"); // units too small for the other kinds were taken off
+  check(await text("#home-direction-desc")==="看英文，打出中文意思，意思相近就算對。","what it is");
+  // Both units: one question for "address", and it accepts the row of the other unit.
+  await click("#mix-start"); await wait("!document.querySelector('#quiz-screen').hidden","mixed start"); check(await count()==="1 / 4","one question for a spelling");
+  await click("#leave-quiz"); await wait("!document.querySelector('#home').hidden","home again");
+  await js(`document.querySelector("#mix-panel").hidden||document.querySelector("#mix-toggle").click()`);
+  await wait("document.querySelector('.unit-row')","units"); await click(".unit-row"); await wait("!document.querySelector('#unit-detail').hidden","unit");
+  await everySize("#unit-detail .direction","unit");
+  return;
+  }
+  await click(".unit-row"); await wait("!document.querySelector('#unit-detail').hidden","unit");
+
+  // One round. The words come in any order.
+  const start=async()=>{ await js(`spoken.length=0; document.querySelector("#start-quiz").click()`); await wait("!document.querySelector('#quiz-screen').hidden","start"); await ready(); };
+  const until=async(target,others)=>{ for(let i=0;i<4;i++){ await ready(); const now=await word(); if(now===target) return; await others(now); } throw Error("no "+target); };
+  const next=async()=>{ await click("#next-question"); };
+  await start(); check(await count()==="1 / 3" && await text("#quiz-mode")==="填中文","three words");
+  const right={address:"應付",harvest:"收成",river:"河流"}, seen=[];
+  for(let i=0;i<3;i++) {
+    await ready(); const w=await word(), at=await count(), before=(await rows()).length; seen.push(w);
+    check(await js(`return getComputedStyle(document.querySelector("#quiz-options input")).fontSize.replace("px","")>=16 && document.querySelector("#quiz-options").textContent.includes("送出答案") && !document.querySelector("#unsure-answer").hidden`),"form");
+    check(await text("#question-pos")===(w==="address"?"n. / v.":"n."),"part of speech");
+    check(await js("return spoken.join()")===w,"the word is read once when it appears");
+    if(i===0) {
+      // Blank and unfinished 注音 are not answers.
+      await type("  "); await enter(); await pause(60); await js(`document.querySelector("#quiz-options input").value=""`);
+      await type("ㄉㄧˋ"); await enter(); await wait(`!document.querySelector(".quiz-typing-hint").hidden`,"hint"); check((await rows()).length===before,"not sent");
+      await js(`document.querySelector("#quiz-options input").value=""`);
+    }
+    // Enter while the input method is open picks characters. It never sends the answer.
+    await send("Input.imeSetComposition",{text:right[w][0],selectionStart:1,selectionEnd:1});
+    check(await js(`return document.querySelector("#quiz-options input").value`)===right[w][0],"composing text stays");
+    await js(`window.composing=null; document.querySelector("#quiz-options input").addEventListener("keydown",e=>{composing=e.isComposing},{once:true})`);
+    await enter(); await pause(60);
+    check(await js("return composing")===true && (await rows()).length===before && await count()===at && await js(`const i=document.querySelector("#quiz-options input"); return i.value===${JSON.stringify(right[w][0])} && document.activeElement===i && !i.disabled`),"Enter while composing");
+    await send("Input.imeSetComposition",{text:"",selectionStart:0,selectionEnd:0});
+    await js(`document.querySelector("#quiz-options input").value=""`); await type(right[w]);
+    // Safari: the composition is over already, only the key code is left.
+    await enter(229); await pause(60); check((await rows()).length===before && await js(`return !document.querySelector("#quiz-options input").disabled`),"Safari's Enter");
+    if(w==="address") await js("spoken.length=0"); else await js(`spoken.length=0; window.sent=performance.now(); window.moved=0; new MutationObserver((_,o)=>{moved=performance.now()-sent;o.disconnect();}).observe(document.querySelector("#question-count"),{childList:true,characterData:true,subtree:true}); document.querySelector("#result-screen").hidden`);
+    await enter();
+    if(w==="address") {
+      await waits(); await pause(700); check(await count()===at,"other meanings stay on screen");
+      check(await js("return spoken.length")===0,"not read again");
+      const box=await text("#quiz-options"); check(box.includes("答對了：v.處理") && box.includes("你的作答：應付") && box.includes("其他意思n.地址v.演講") && !box.includes("我其實答對了") && await js(`return document.querySelector("#unsure-answer").hidden`),"other meanings "+box);
+      await everySize(null,"right",async()=>{ const o=await js(`return [document.documentElement.scrollWidth-innerWidth,...["#next-question",".quiz-meanings"].map(q=>{const e=document.querySelector(q);e.scrollIntoView({block:"center"});const r=e.getBoundingClientRect();return r.left<0||r.right>innerWidth;})]`); check(o[0]<=0 && !o[1] && !o[2],"right answer fits"); });
+      await next();
+    } else if(i<2) { await wait(`document.querySelector("#question-count").textContent!==${JSON.stringify(at)}`,"goes on"); const ms=await js("return moved"); check(ms>=380 && ms<1500,"feedback time "+ms); }
+  }
+  check(seen.slice().sort().join()==="address,harvest,river","no word twice");
+  await wait("!document.querySelector('#result-screen').hidden","result"); check(await text("#result-title")==="填中文測驗完成" && await text("#correct-total")==="3 / 3","result");
+  const first=await rows(); check(first.length===3 && first.every(r=>r.event.skill==="spelling" && r.event.input==="meaning" && r.event.isCorrect && r.row[3]==="填中文" && !r.appeal),"stored");
+  check((await study()).mistakes[0].missCount===2,"mistake book untouched");
+  // 鞏固中 for the sense that was hit, and only that one.
+  await js(`window.levels=async()=>{ const {createLearningData}=await import("/learning-data.js"),{senseReviewEngine,reviewEngine}=await import("/review.js"); const d=createLearningData(localStorage,navigator.locks); window.legacyEngine??=reviewEngine(d,null);
+    const s=await (window.senses??=senseReviewEngine(d,null)).snapshot(), w=s.catalog.words.find(w=>w.wordId==="w1"); return w.senses.map(x=>x.meaningZh+(s.states.get(x.senseId)?.mastery??0)).join(); }`);
+  check(await js("return levels()")==="地址0,處理2,演講0","level of the sense only");
+
+  // A miss, the learner's correction, and what is left after it.
+  await go(""); await wait("document.querySelector('.unit-row')","home"); await click(".unit-row"); await wait("!document.querySelector('#unit-detail').hidden","unit"); await start();
+  const pass=async w=>{ const at=await count(); await type({address:"地址",harvest:"收穫",river:"河流"}[w]); await enter(); if(w==="address"){ await waits(); await next(); } else await wait(`document.querySelector("#question-count").textContent!==${JSON.stringify(at)}`,"on"); };
+  await until("address",pass); const at=await count();
+  await type("說話"); await enter(); await waits();
+  const box=await text("#quiz-options"); check(box.includes("答錯了") && box.includes("你的作答：說話") && box.includes("這些意思都算對n.地址v.處理v.演講") && box.includes("我其實答對了"),"miss "+box);
+  let own=(await rows()).filter(r=>r.event.userAnswer==="說話"); check(own.length===1 && !own[0].event.isCorrect && own[0].appeal && own[0].event.meaning==="地址","held miss on the first sense");
+  check((await study()).mistakes[0].missCount===3,"miss counted");
+  await js(`${"window.levels="}(async()=>{ const {createLearningData}=await import("/learning-data.js"),{senseReviewEngine,reviewEngine}=await import("/review.js"); const d=createLearningData(localStorage,navigator.locks); window.engines??={sense:senseReviewEngine(d,null),word:reviewEngine(d,null)};
+    const s=await engines.sense.snapshot(), w=s.catalog.words.find(w=>w.wordId==="w1"), r=await engines.word.query(JSON.parse(localStorage["gsat-vocabulary:bank:v1"])); return w.senses.map(x=>x.meaningZh+(s.states.get(x.senseId)?.mastery??0)).join()+" "+r.items.find(i=>i.word.id==="w1").lastWrong; })`);
+  await js("return levels()"); // now both views are cached with the miss
+  await everySize(null,"miss",async()=>{ const o=await js(`const all=[...document.querySelectorAll("#next-question,.quiz-claim-choices .btn")].map(e=>{e.scrollIntoView({block:"center"});const r=e.getBoundingClientRect();return r.left>=0&&r.right<=innerWidth&&r.height>=44&&e.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));}); return all.length===2&&all.every(Boolean)&&document.documentElement.scrollWidth<=innerWidth`); check(o,"miss fits"); });
+  await click(".quiz-claim-choices .btn"); check(await js(`return [...document.querySelectorAll(".quiz-claim-choices .btn")].map(b=>b.textContent).join()`)==="n.地址,v.處理,v.演講,n.住處" && (await rows()).filter(r=>r.event.userAnswer==="說話")[0].event.isCorrect===false,"asks which one "+await text(".quiz-claim-choices"));
+  await everySize(null,"claim");
+  // Several taps at once, one result.
+  await js(`const b=[...document.querySelectorAll(".quiz-claim-choices .btn")]; b[2].click(); b[2].click(); b[1].click()`); await waits();
+  const claimed=await text("#quiz-options"); check(claimed.includes("已改成答對：v.演講") && claimed.includes("其他意思n.地址v.處理") && !claimed.includes("我其實答對了") && await count()===at,"claimed "+claimed);
+  const one=async label=>{ const mine=(await rows()).filter(r=>r.event.userAnswer==="說話"), s=await study(); const [r]=mine;
+    check(mine.length===1 && r.id===own[0].id && r.event.isCorrect && r.event.meaning==="演講" && r.event.order===own[0].event.order && r.event.at===own[0].event.at && r.row[12]===true && r.row[11]==="演講" && !r.appeal,label+" one row "+JSON.stringify(r));
+    check(s.mistakes.length===1 && s.mistakes[0].missCount===2 && s.mistakes[0].lastMissedAt==="2026-01-01T00:00:00.000Z",label+" mistake book as before"); };
+  await one("claimed"); check((await js("return levels()")).startsWith("地址2,處理2,演講2") || (await js("return levels()")).startsWith("地址0,處理2,演講2"),"levels follow the correction "+await js("return levels()"));
+  // Nothing can change it any more, and asking the engine again changes nothing.
+  await shot("claimed");
+  await click("#leave-quiz"); await wait("document.querySelector('#quiz-screen').hidden","left"); await one("left");
+  await go(""); await wait("document.querySelector('.unit-row')","reload"); await one("reloaded");
+  const answered=(await rows()).length-3; const saved=await js(`return document.querySelector("#home .quiz-resume").hidden`);
+  if(answered<3) {
+    check(!saved && (await text("#home .review-resume-meta")).includes("填中文 · 第 "+(answered+1)+" / 3 題"),"offered again "+await text("#home .review-resume-meta"));
+    await click("#home .review-resume-banner"); await wait("!document.querySelector('#quiz-screen').hidden","resumed"); await ready(); check(await count()===`${answered+1} / 3`,"same place");
+    while(await js(`return document.querySelector("#result-screen").hidden`)) { const w=await word(), at=await count(); await ready(); await type({harvest:"收穫",river:"河流"}[w]); await enter(); await wait(`document.querySelector("#question-count").textContent!==${JSON.stringify(at)} || !document.querySelector("#result-screen").hidden`,"on"); }
+    check(await text("#correct-total")==="3 / 3","the corrected answer counts once as right");
+  }
+  const total=await study(); check(total.quizResults.length===2 && total.quizResults.every(r=>r.correctCount===r.totalQuestions),"scores "+JSON.stringify(total.quizResults));
+
+  // One meaning: the correction goes on by itself. Unsure is a miss without a correction.
+  await go(""); await wait("document.querySelector('.unit-row')","home"); await click(".unit-row"); await wait("!document.querySelector('#unit-detail').hidden","unit"); await start();
+  for(let i=0;i<3;i++) {
+    await ready(); const w=await word(), at=await count();
+    if(w==="river") { await type("大海"); await enter(); await waits(); check((await text("#quiz-options")).includes("正確意思n.河流"),"single meaning"); await click(".quiz-claim-choices .btn"); await wait(`document.querySelector("#question-count").textContent!==${JSON.stringify(at)} || !document.querySelector("#result-screen").hidden`,"goes on after the correction"); }
+    else if(w==="harvest") { await click("#unsure-answer"); await waits(); const t=await text("#quiz-options"); check(t.includes("不確定，算答錯") && t.includes("n.收穫") && !t.includes("我其實答對了"),"unsure "+t); await enter(); }
+    else { await type("亂寫"); await enter(); await waits(); check((await rows()).filter(r=>r.appeal).length===1,"open"); await next(); }
+    await wait(`document.querySelector("#question-count").textContent!==${JSON.stringify(at)} || !document.querySelector("#result-screen").hidden`,"next");
+  }
+  await wait("!document.querySelector('#result-screen').hidden","last result"); check(await text("#correct-total")==="1 / 3","final score");
+  await wait(`(await (await import("/attempts.js")).historyRows()).every(r=>!r.appeal)`.replace(/^/,"").replace("(await (await","(await (await"),"nothing stays held");
+  const last=(await rows()).slice(), mist=(await study()).mistakes.map(m=>m.wordId+m.missCount).sort().join();
+  check(last.length===9 && last.filter(r=>r.event.input==="meaning-unsure" && r.row[9]==="不確定" && r.event.meaning==="收穫").length===1 && mist==="w1"+3+",w2"+1,"misses "+mist);
+
+  // Where answers are uploaded, a miss waits here while it can still be corrected.
+  const queue=await js(`const {createLearningData}=await import("/learning-data.js"),{reviewEngine}=await import("/review.js"),{createMeaningQuiz}=await import("/meaning-quiz.js"),A=await import("/attempts.js");
+    const d=createLearningData(localStorage,navigator.locks), e=reviewEngine(d,null), bank=JSON.parse(localStorage["gsat-vocabulary:bank:v1"]), out=[], ids=async open=>(await A.heldEvents(open)).map(r=>r.id);
+    const make=()=>createMeaningQuiz(bank,["u"],{}).questions.find(q=>q.english==="address"), send=async(q,text,now=Date.now(),id=q.id)=>e.quiz(q,text,{sessionId:id,mode:"填中文",now,upload:true},{id,unitId:"u",totalQuestions:0,correctCount:0});
+    const claim=(q,i)=>e.claimMeaning(q,i,{sessionId:q.id,resultId:q.id}), refused=p=>p.then(()=>false,()=>true), has=async(q,open)=>(await ids(open)).includes(q.id);
+    const a=make(); await send(a,"亂寫"); out.push(!await has(a)); await claim(a,1); const twice=await claim(a,2);
+    out.push(await has(a), twice.meaning===a.targets[1].meaning, (await A.heldEvents()).every(r=>!("appeal" in r)), (await A.heldEvents()).find(r=>r.id===a.id).row[12]===true);
+    const b=make(); await send(b,"亂寫"); await A.closeAppeal(b.id); out.push(await has(b), await refused(claim(b,0)));
+    const c=make(); await send(c,"亂寫",Date.now()-7e5); out.push(!await has(c,c.id), await has(c), await refused(claim(c,0)));
+    const f=make(); await send(f,"亂寫"); await send(make(),"地址"); out.push(await refused(claim(f,0)));
+    const g=make(); await send(g,"不"); const before=localStorage["gsat-vocabulary:v1"];
+    await d.withSense(null,tx=>tx.getMeta("head","current").then(async h=>tx.extendBindings(h.generation,[{eventId:g.id,senseId:"s_"+"0".repeat(32),reason:"exact"}])));
+    const bound=async()=>d.withSense(null,async tx=>{const h=await tx.getMeta("head","current"); return [h.needsBinding,(await tx.getMeta("binding",h.generation)).some(x=>x.eventId===g.id)].join();});
+    out.push(await bound()==="false,true"); await claim(g,2); out.push(await bound()==="true,false", (await d.withSense(null,tx=>tx.read())).bindings.find(x=>x.eventId===g.id)?.senseId!=="s_"+"0".repeat(32));
+    // Closed between the two stores: the next start finishes the correction.
+    const h=make(); await send(h,"不"); const missed=localStorage["gsat-vocabulary:v1"]; await claim(h,1); const done=localStorage["gsat-vocabulary:v1"];
+    localStorage["gsat-vocabulary:v1"]=missed; localStorage[A.marker]=h.id+":revised"; await d.studySnapshot(); out.push(missed!==done && localStorage["gsat-vocabulary:v1"]===done && !(A.marker in localStorage));
+    // Closed before the correction was stored: the miss stands, and nothing is blocked by it.
+    const k=make(); await send(k,"不"); const other=JSON.parse(localStorage["gsat-vocabulary:v1"]); other.mistakes[0].familiar=true; localStorage["gsat-vocabulary:v1"]=JSON.stringify(other);
+    localStorage[A.marker]=k.id+":revised"; await d.studySnapshot(); out.push(!(A.marker in localStorage) && localStorage["gsat-vocabulary:v1"]===JSON.stringify(other) && !(await A.historyRows()).find(r=>r.id===k.id).event.isCorrect);
+    // Another page closes many old misses while the learner corrects the last of them. Whichever
+    // comes first, what is sent is what is stored, and the receipt changes nothing but the queue.
+    for(let i=0;i<25;i++){ const q=make(); q.id=String(i).padStart(32,"0"); await send(q,"亂寫",Date.now()-7e5); }
+    const z=make(); z.id="f".repeat(32); await send(z,"亂寫",Date.now()-7e5); const stored=async()=>(await A.historyRows()).find(r=>r.id===z.id);
+    const [batch,late]=await Promise.all([A.heldEvents(),refused(claim(z,1))]), sent=batch.find(r=>r.id===z.id), kept=await stored();
+    out.push(!sent || JSON.stringify(sent.row)===JSON.stringify(kept.row), kept.event.isCorrect===!late, !sent || !("appeal" in kept));
+    await A.markSent(batch); const after=await stored(); out.push(JSON.stringify([after.row,after.event])===JSON.stringify([kept.row,kept.event]), !sent || after.pending===0);
+    // A receipt for something else than what is stored is not one for this row.
+    const y=make(); await send(y,"亂寫"); const [snap]=(await A.historyRows()).filter(r=>r.id===y.id); await claim(y,1);
+    out.push(await A.markSent([snap])===0, await stored().then(async()=>(await A.historyRows()).find(r=>r.id===y.id)).then(r=>r.pending===2 && r.event.isCorrect));
+    // The study record cannot be written: the answer is right already, and asking again finishes the score.
+    const x=make(); await send(x,"亂寫"); const write=Storage.prototype.setItem, code=p=>p.then(()=>"",e=>e.code??"none"), mark=()=>JSON.parse(localStorage["gsat-vocabulary:v1"]).quizResults.find(r=>r.id===x.id).correctCount;
+    Storage.prototype.setItem=function(key,v){ if(key==="gsat-vocabulary:v1") throw Error("full"); return write.call(this,key,v); };
+    out.push(await code(claim(x,1))==="revision-unfinished", mark()===0); Storage.prototype.setItem=write; out.push((await claim(x,1)).isCorrect, mark()===1);
+    // Nothing stored at all is another matter: the miss stands and can be corrected later.
+    const w=make(); await send(w,"亂寫"); Storage.prototype.setItem=function(key,v){ if(key===A.marker) throw Error("full"); return write.call(this,key,v); };
+    out.push(await code(claim(w,1))==="none"); Storage.prototype.setItem=write; out.push(!(await A.historyRows()).find(r=>r.id===w.id).event.isCorrect, (await claim(w,1)).isCorrect);
+    // A page that still remembers the miss goes on after the correction, right or wrong.
+    const R=await import("/review.js"), B=await import("/review-session.js");
+    for(const typed of ["河流","大海"]) { const q=make(), river=createMeaningQuiz(bank,["u"],{}).questions.find(q=>q.english==="river"), plan=R.quizPlan({id:q.id,unitId:"u",meaningMode:true,questions:[q,river]},{});
+      await e.saveQuiz(plan); await send(q,"亂寫"); const second=R.reviewEngine(createLearningData(localStorage,navigator.locks),null), old=B.resumeQuiz(await second.loadQuiz(),bank,null); await claim(q,1);
+      const right=Number(typed==="河流"), {snapshot}=await second.quiz(river,typed,{sessionId:q.id,mode:"填中文",upload:false,keep:{plan:old.plan,index:1,held:true}},old.scores.get("u")).catch(e=>({snapshot:e.message}));
+      out.push(snapshot.correctCount===1+right && JSON.parse(localStorage["gsat-vocabulary:v1"]).quizResults.find(r=>r.id===q.id).correctCount===1+right); await e.abandonQuiz(q.id); }
+    return out`);
+  check(queue.length===32 && queue.every(Boolean),"held while it can be corrected "+JSON.stringify(queue));
+
+  // With the keyboard open the word, the box and the button are all above it.
+  for(const [w,h,keyboard] of [[320,568,300],[390,844,380],[667,375,215]]) {
+    await size(w,h); await go(""); await wait("document.querySelector('.unit-row')","home"); await click(".unit-row"); await wait("!document.querySelector('#unit-detail').hidden","unit");
+    await js("window.confirm=()=>true"); await start(); await pause(100); await type("半"); await size(w,h-keyboard); await pause(300);
+    const v=await js(`const view=visualViewport, r=[...["#question-meaning","#quiz-options input","#quiz-options button"]].map(q=>document.querySelector(q).getBoundingClientRect()); return {inner:innerHeight,scale:view.scale,off:view.offsetTop,typing:document.querySelector("#quiz-screen").classList.contains("is-typing"),height:view.height,boxes:r.map(b=>[b.top,b.bottom,b.left,b.right]),value:document.querySelector("#quiz-options input").value,focus:document.activeElement.tagName}`);
+    check(v.typing && v.value==="半" && v.focus==="INPUT" && v.boxes.every(([t,b,l,r])=>t>=0 && b<=v.height && l>=0 && r<=w),`keyboard ${w}x${h} ${JSON.stringify(v)}`);
+    await shot(`keyboard-${w}x${h}`); await size(w,h); await pause(150);
+    check(await js(`return !document.querySelector("#quiz-screen").classList.contains("is-typing")`),"keyboard closed");
+  }
+}
+
+// The same round in two tabs, and corrections that cannot be stored, all through the page.
+async function exerciseMeaningTabs({send, js, go, tab}) {
+  const pause=ms=>new Promise(r=>setTimeout(r,ms)), check=(v,label)=>{if(!v)throw Error("meaning tabs: "+label)};
+  const person=page=>{
+    const {js,send}=page, self={...page};
+    self.wait=async(x,label)=>{ for(let i=0;i<250;i++){ if(await js(`return Boolean(${x})`)) return; await pause(20); }
+      throw Error("meaning tabs: wait "+label+" "+await js(`return document.querySelector("#answer-error").textContent+"/"+document.querySelector("#quiz-options").textContent`)); };
+    self.text=q=>js(`return document.querySelector(${JSON.stringify(q)})?.textContent??""`);
+    self.click=q=>js(`const b=document.querySelector(${JSON.stringify(q)}); if(!b||b.disabled||!b.getClientRects().length) throw Error("cannot press ${q}"); b.click()`);
+    self.front=()=>send("Page.bringToFront");
+    self.ready=()=>self.wait(`document.querySelector("#quiz-options input")?.disabled===false`,"box");
+    self.home=async()=>{ await self.front(); await page.go(""); await self.wait("document.querySelector('.unit-row')","home"); };
+    self.start=async()=>{ await self.home(); await self.click(".unit-row"); await self.wait("!document.querySelector('#unit-detail').hidden","unit"); await js(`document.querySelector("#start-quiz").click()`); await self.wait("!document.querySelector('#quiz-screen').hidden","start"); await self.ready(); };
+    self.resume=async place=>{ await self.home(); await self.wait(`!document.querySelector("#home .quiz-resume").hidden`,"offer"); await self.click("#home .review-resume-banner"); await self.wait("!document.querySelector('#quiz-screen').hidden","resumed"); await self.ready(); check(await self.text("#question-count")===place,"place "+place); };
+    self.send=async typed=>{ await self.front(); await self.ready(); await js(`const i=document.querySelector("#quiz-options input"); i.value=${JSON.stringify(typed)}; i.dispatchEvent(new Event("input",{bubbles:true})); i.form.requestSubmit()`); };
+    self.miss=async(typed="亂寫")=>{ await self.send(typed); await self.wait(`document.querySelector(".quiz-claim-choices .btn")`,"miss"); };
+    self.claim=async()=>{ await self.front(); await self.click(".quiz-claim-choices .btn"); await js(`if(document.querySelector("#quiz-options").textContent.includes("你剛才寫的是")) document.querySelector(".quiz-claim-choices .btn").click()`); };
+    // Right goes on by itself. The word with other meanings waits.
+    self.right=async()=>{ await self.ready(); const at=await self.text("#question-count"), w=await self.text("#question-meaning"); await self.send({address:"地址",harvest:"收穫",river:"河流"}[w]); await self.onward(at); };
+    self.onward=async at=>{ const gone=`(document.querySelector("#question-count").textContent!==${JSON.stringify(at)} || !document.querySelector("#result-screen").hidden)`;
+      await self.wait(`${gone} || (!document.querySelector("#next-question").hidden && !document.querySelector("#next-question").disabled)`,"answered"); if(!await js(`return ${gone}`)) await self.click("#next-question"); await self.wait(gone,"onward"); };
+    self.result=async score=>{ await self.wait("!document.querySelector('#result-screen').hidden","result"); check(await self.text("#correct-total")===score,"score "+score+" is "+await self.text("#correct-total")); };
+    return self;
+  };
+  const words=`[["w1","address","地址；v. 處理"],["w2","harvest","收穫"],["w3","river","河流"]].map(([id,english,meaning])=>({id,unitId:"u",english,partOfSpeech:"n.",chineseMeanings:[meaning],source:{material:"s",page:null},verificationStatus:"unverified"}))`;
+  const second=await tab(), voice=`{ window.voice={getVoices:()=>[],cancel(){},speaking:false,pending:false,speak(u){u.onstart?.();setTimeout(()=>u.onend?.(),10);}}; Object.defineProperty(window,"speechSynthesis",{configurable:true,value:voice}); }`;
+  for(const page of [{send},second]) { await page.send("Page.addScriptToEvaluateOnNewDocument",{source:voice}); await page.send("Emulation.setFocusEmulationEnabled",{enabled:true}); }
+  const A=person({send,js,go}), B=person(second);
+  await go("manifest.webmanifest");
+  await js(`localStorage.clear(); localStorage["gsat-vocabulary:bank:v1"]=JSON.stringify({schemaVersion:1,units:[{id:"u",name:"第一單元",textbook:"B"}],quizSettings:{wordSettings:{},excludedPairs:[]},words:${words}}); localStorage["gsat:direction"]="meaning";`);
+  // What is stored for the newest round: its score and its answers in order.
+  const stored=()=>js(`const {historyRows}=await import("/attempts.js"), {quizResults,mistakes}=JSON.parse(localStorage["gsat-vocabulary:v1"]), last=quizResults.at(-1), rows=(await historyRows()).filter(r=>r.event.sessionId===last.id).sort((a,b)=>a.event.order-b.event.order);
+    return {score:last.correctCount+"/"+last.totalQuestions,answers:rows.map(r=>Number(r.event.isCorrect)).join(""),missed:mistakes.reduce((n,m)=>n+m.missCount,0),count:quizResults.length}`);
+  const is=async(score,answers,label)=>{ const s=await stored(); check(s.score===score && s.answers===answers,label+" "+JSON.stringify(s)); return s; };
+
+  // Corrected in the first tab after the second has gone on. The second one answers right, then wrong.
+  for(const good of [true,false]) {
+    await A.start(); await A.miss(); await B.resume("2 / 3"); await A.claim(); await A.wait(`document.querySelector("#quiz-options").textContent.includes("已改成答對")`,"corrected");
+    await B.front(); if(good) await B.right(); else { await B.miss(); await B.onward("2 / 3"); }
+    await is(good?"2/2":"1/2",good?"11":"10","second tab"); await B.right(); await B.result(good?"3 / 3":"2 / 3"); await is(good?"3/3":"2/3",good?"111":"101","both tabs");
+  }
+  // The second tab has answered already: the first is told that it is too late.
+  const refused=async()=>{ await A.wait(`!document.querySelector("#answer-error").hidden`,"told"); const t=await A.text("#answer-error"); check(t.includes("已經不能改判") && !(await A.text("#quiz-options")).includes("已改成答對") && await js(`return !document.querySelector(".quiz-claim-choices") && !document.querySelector("#next-question").disabled`),"too late "+t); };
+  await A.start(); await A.miss(); await B.resume("2 / 3"); await B.right(); await A.claim(); await refused(); await is("1/2","01","too late");
+  await B.front(); await B.right(); await B.result("2 / 3"); await is("2/3","011","kept as a miss");
+  // Another tab has closed it after ten minutes, and what it sends is the miss that stays.
+  await A.start(); await A.miss(); await B.front(); await B.go("");
+  await second.js(`const {heldEvents,historyRows}=await import("/attempts.js"), {event,row}=(await historyRows()).find(r=>r.appeal); const now=Date.now; Date.now=()=>now()+660000; await heldEvents(); Date.now=now; if((await historyRows()).some(r=>r.appeal)) throw Error("still open")`).catch(e=>{ if(!/still open/.test(e.message)) throw e; });
+  const queued=await js(`return (await (await import("/attempts.js")).historyRows()).some(r=>r.appeal)`);
+  const closeAll=()=>js(`const {closeAppeal,historyRows}=await import("/attempts.js"); for(const r of await historyRows()) if(r.appeal) await closeAppeal(r.id)`);
+  if(queued) await closeAll(); // the test site never uploads, so the row is not in the queue
+  await A.claim(); await refused(); await is("0/1","0","closed elsewhere");
+  // The word "unsure" is an answer like any other.
+  await A.onward("1 / 3"); await A.miss("unsure"); check((await A.text("#quiz-options")).includes("你的作答：unsure"),"typed unsure");
+  // Stored as right, but the score is not: neither a miss nor the next question.
+  const blocked=on=>js(`window.realSet??=Storage.prototype.setItem; Storage.prototype.setItem=${on?`function(k,v){ if(k===${JSON.stringify(on)}) throw Error("full"); return realSet.call(this,k,v); }`:"realSet"}`);
+  const stuck=async()=>{ await A.wait(`document.querySelector(".quiz-claim-choices .btn")?.textContent==="再試一次" && !document.querySelector(".quiz-claim-choices .btn").disabled`,"asks to try again"); const t=await A.text("#answer-error"), at=await A.text("#question-count");
+    await js(`document.querySelector("#next-question").disabled=false; document.querySelector("#next-question").click(); document.querySelector("#next-question").disabled=true`); check(t.includes("已經改成答對") && !t.includes("仍算答錯") && await A.text("#question-count")===at,"not finished "+t); };
+  await blocked("gsat-vocabulary:v1"); await A.claim(); await stuck(); await A.click(".quiz-claim-choices .btn"); await stuck();
+  await blocked(null); await A.click(".quiz-claim-choices .btn"); await A.wait(`document.querySelector("#quiz-options").textContent.includes("已改成答對") || document.querySelector("#question-count").textContent!=="2 / 3"`,"finished"); await is("1/2","01","finished");
+  // That trouble was the last question's. The next one, closed elsewhere, is refused and lets the learner go on.
+  await A.onward("2 / 3"); await A.miss(); await closeAll(); await A.claim(); await refused(); await is("1/3","010","next one closed"); await A.onward("3 / 3"); await A.result("1 / 3");
+  // The same, but the page is closed instead.
+  await A.start(); await A.miss(); await blocked("gsat-vocabulary:v1"); await A.claim(); await stuck(); await A.resume("2 / 3"); await is("1/1","1","after reload");
+  // Nothing was stored: still a miss, and it can be corrected later.
+  await A.miss(); await blocked("gsat-vocabulary:answer-redo:v1"); await A.claim(); await A.wait(`document.querySelector("#answer-error").textContent.includes("仍算答錯")`,"not stored"); check(await js(`return !document.querySelector("#next-question").disabled`),"may go on"); await is("1/2","10","miss stands");
+  await blocked(null); await A.claim(); await A.wait(`document.querySelector("#quiz-options").textContent.includes("已改成答對") || document.querySelector("#question-count").textContent!=="2 / 3"`,"later"); await A.onward("2 / 3"); await A.right(); await A.result("3 / 3"); const end=await is("3/3","111","all"); check(end.missed===4,"mistakes "+JSON.stringify(end));
+}
+
 // Hands the page to `drive` through the DevTools protocol.
 async function attach(chrome, base, drive) {
   const address=await new Promise((resolve,reject)=>{ let text=""; chrome.once("exit",()=>reject(Error("Chrome closed")));
     chrome.stderr.on("data",d=>{ text+=d; const m=text.match(/ws:\/\/\S+/); if(m) resolve(m[0]); }); });
-  const page=(await (await fetch("http://"+new URL(address).host+"/json")).json()).find(t=>t.type==="page");
+  const host="http://"+new URL(address).host, page=(await (await fetch(host+"/json")).json()).find(t=>t.type==="page"), open=[];
+  // A second page of the same browser shares its storage, as two tabs do.
+  const tab=async()=>{ const other=await connect(await (await fetch(host+"/json/new?about:blank",{method:"PUT"})).json(),base); open.push(other); return other; };
+  try { const first=await connect(page,base); open.push(first); await drive({...first,tab}); } finally { for(const {close} of open) close(); }
+}
+async function connect(page, base) {
   const socket=new WebSocket(page.webSocketDebuggerUrl); await once(socket,"open");
   let last=0, loaded; const waiting=new Map();
   socket.onmessage=({data})=>{ const m=JSON.parse(data); if(m.method==="Page.loadEventFired") loaded?.();
@@ -3300,10 +3599,11 @@ async function attach(chrome, base, drive) {
   const js=async code=>{ const r=await send("Runtime.evaluate",{expression:`(async()=>{${code}})()`,awaitPromise:true,returnByValue:true});
     if(r.exceptionDetails) throw Error(r.exceptionDetails.exception?.description??"page error"); return r.result.value; };
   const go=async path=>{ const done=new Promise(r=>{loaded=r;}); await send("Page.navigate",{url:base+path}); await done; };
-  try { await send("Page.enable"); await drive({send,js,go}); } finally { socket.close(); }
+  await send("Page.enable");
+  return {send,js,go,close:()=>socket.close()};
 }
 
-async function run(scenario, drive) {
+async function run(scenario, drive, limit=30000) {
   const profile=mkdtempSync(join(tmpdir(),"gsat-browser-"));
   const done=Promise.withResolvers();
   let offline=false, swBumped=false, filesBroken=false, appStale=false, polyContentJson=null;
@@ -3358,7 +3658,7 @@ async function run(scenario, drive) {
     {stdio:["ignore","ignore",drive?"pipe":"ignore"]});
   chrome.on("error",done.reject);
   if(drive) attach(chrome,"http://127.0.0.1:"+server.address().port+"/",drive).then(done.resolve,done.reject);
-  const timeout=setTimeout(()=>done.reject(Error("Browser timeout")),30000);
+  const timeout=setTimeout(()=>done.reject(Error("Browser timeout")),limit);
   try { return await done.promise; }
   finally {
     clearTimeout(timeout);server.close();server.closeAllConnections();
@@ -3367,14 +3667,21 @@ async function run(scenario, drive) {
   }
 }
 
+// `meaning` runs that part alone. SHOTS names an existing folder for its screenshots.
+const meaningParts=async()=>{ const parts=await Promise.allSettled([run(null,exerciseTypeMeaning,60000),run(null,page=>exerciseTypeMeaning(page,true),60000)]).then(async parts=>[...parts,...await Promise.allSettled([run(null,exerciseMeaningTabs,60000)])]);
+  for(const part of parts) if(part.status==="rejected") throw part.reason; };
+if(process.argv[2]==="meaning") { await meaningParts(); console.log("PASS Chrome type meaning"); process.exit(); }
 // At most two browsers at once: the first scenario is sensitive to a busy machine.
 const second=run(exerciseReviewRefresh);
 const third=second.catch(()=>{}).then(()=>run(exerciseReplay));
-const first=run(exercise);
+// Only the whole takes longer on a busy machine. Every limit inside, as for speech, stays the same.
+const first=run(exercise,undefined,60000);
 const fourth=third.catch(()=>{}).then(()=>run(exerciseReviewSheets));
 const fifth=first.catch(()=>{}).then(()=>run(exerciseResultDrill));
-const [main, refresh, replay, sheets, drill, touch, guide]=await Promise.allSettled([first,second,third,fourth,
-  fifth,fourth.catch(()=>{}).then(()=>run(null,exerciseTouchLayout)),fifth.catch(()=>{}).then(()=>run(null,exerciseLevelGuide))]);
+const sixth=fourth.catch(()=>{}).then(()=>run(null,exerciseTouchLayout));
+const seventh=fifth.catch(()=>{}).then(()=>run(null,exerciseLevelGuide));
+const [main, refresh, replay, sheets, drill, touch, guide, meaning]=await Promise.allSettled([first,second,third,fourth,
+  fifth,sixth,seventh,Promise.allSettled([sixth,seventh]).then(meaningParts)]);
 if(main.status==="fulfilled") {
   console.log("Chrome simulated speech to next question (end, stale pending) ms:", main.value);
   console.log("PASS Chrome upgrade, mastery filters, cross-tab refresh, review, reload, spelling, recovery, concurrency, restore, SW offline weak mode");
@@ -3385,4 +3692,6 @@ if(sheets.status==="fulfilled") console.log("PASS Chrome review sheets: focus, d
 if(drill.status==="fulfilled") console.log("PASS Chrome result practice: ordinary mistakes, phrases, over an older review, left out words named; every early end asks first");
 if(touch.status==="fulfilled") console.log("PASS Chrome as a phone: swipe right keeps the page width, home opens without a jump, back to the same place, options keep their size");
 if(guide.status==="fulfilled") console.log("PASS Chrome level guide at 320px: home, review, card, settings, never by itself, nothing behind it moves");
-for(const result of [main,refresh,replay,sheets,drill,touch,guide]) if(result.status==="rejected") { console.error("FAIL",result.reason); process.exitCode=1; }
+if(meaning.status==="fulfilled") console.log("PASS Chrome type meaning: input method, sizes, keyboard, stop or go on, correction kept once, resume, unsure");
+for(const result of [main,refresh,replay,sheets,drill,touch,guide,meaning]) if(result.status==="rejected") { console.error("FAIL",result.reason); process.exitCode=1; }
+process.exit(); // everything above has ended

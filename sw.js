@@ -1,8 +1,8 @@
-const VERSION = "v0.19.34";
+const VERSION = "v0.19.35";
 const CONTENT_REVISION = "unpublished";
 const scope = new URL(self.registration.scope);
 const cachePrefix = `gsat-vocabulary:${scope.href}:`;
-const cacheName = cachePrefix + VERSION + ":shell-r95:official:" + CONTENT_REVISION;
+const cacheName = cachePrefix + VERSION + ":shell-r96:official:" + CONTENT_REVISION;
 // The DEV site puts the commit in front of the version here, and names it on every response.
 const commit = cacheName.slice(cachePrefix.length).match(/^[0-9a-f]{40}(?=:)/)?.[0];
 const index = new URL("./index.html", scope);
@@ -33,12 +33,15 @@ const assets = [
   "./pronunciation.js",
   "./learning-data.js",
   "./quiz.js",
+  "./meaning-match.js",
+  "./meaning-quiz.js",
   "./official-bank.js",
   "./verb-lexicon.js",
   "./storage.js",
   "./bank.js",
   "./data/units.json",
   "./data/words.json",
+  "./data/meaning-answers.json",
   "./data/quiz-settings.json",
   "./data/advanced-examples.json",
   "./data/official-bank-manifest.json",
@@ -53,21 +56,21 @@ const assetUrls = new Set(assets);
 // Written by scripts/asset-hashes.mjs. A test fails when they do not match the files.
 // hashes:start
 const hashes = {
-  "./index.html": "7fab10281c01946fbcee0d7a81581a69b3d9caa7e4ba39d4b76aebbd37e50140",
-  "./style.css": "46bec39945f82174ece0b085a81307253c6838afb7abbebe7868d64cfccf7924",
-  "./app.js": "d6801b26219cd95c3314507f30112d2806b9b791929b2e17e4752c959d5588f1",
+  "./index.html": "6ebb1a2e40ab2f3938ae186c143f3fd55847c63b588e24756a9cfebfa11cd6fe",
+  "./style.css": "23bb6605afe3ce390fcc6b040419231c374ca2004bf2542ad26565ee044f5707",
+  "./app.js": "e540839ec8c13e910823e6bc5edcad0d83fd4d07a7b1c2f589d1863c32fb1141",
   "./study.js": "823708c5d414668dee4878c818162ebe7772150d5ecd9599571d7c534be4e6d0",
   "./tab-swipe.js": "f0feaad42ba1dc84bcdb9a41e4a34fbf4ac406b3fb05384ec1379ba2fed4be98",
   "./data/study-content.json": "262e2d11a9929555572ae0d889ca31067301ee28da2e64aa8037709486c200aa",
   "./environment.js": "3bacca8e4a8093cc699a31fef5c3f742a69dc40c58fcb5d26ae8778c07973c59",
   "./device-sync.js": "e8ca897bf1e76129753617df104f59906a5df93eacd26fd8c8b07dbd5816c1e3",
   "./sheets.js": "a57bb48e988fae8538e28da07ebbeda97c838be8ac11194bb4c35771d44df901",
-  "./attempts.js": "f6d5f5329aae6494de6dc540b78820355b128a005944dee0f6e66841f1930663",
-  "./learning-record.js": "53ef3b40061edc86c361b1c1c666a3e1ecf593f19fa0e87fe71ebf4220ee2542",
+  "./attempts.js": "71b010fd26286a559514c2ad66d1f5c6aff2c569feb261cb6842926f887bd27b",
+  "./learning-record.js": "f84b3f0f670d3b76c063b7ff12f3b37fa0240b9db662ca512931652d8d22593b",
   "./mastery.js": "d761b22457cd81cfc9f7eb9f7c560d48eb91ac4c4b11c8d36b9966342a425ecf",
-  "./review.js": "19c147ab319b14f8a7e437e5d35bd88eff3ffadc0fc6222bcf8f0829083835b8",
-  "./review-session.js": "cee0362030758d86a418ec346dac0ee73faa8d1524441f7a82062513db5c4cd7",
-  "./sense-model.js": "ca450073782c5e5e6cc267850d122f5821b280a1f89a61a46a6255cde5fa0760",
+  "./review.js": "86a3520da03777099d1f322a3fce1e36f1827f044bc5d4deb2f6b1e68cf32460",
+  "./review-session.js": "7c2b7fed230534e3210e2c0b54eed45a86345422bf653fb4d48d8908bcc96570",
+  "./sense-model.js": "e70f7217238140ce11eff5dde99a9391ac8076bd87a4d4805b585adb3a6a032c",
   "./sense-migration.js": "1039d6f8ddf5f5b34809961dee5e70de2766c8e51c56b1b5f5dbdfae6db3d9a4",
   "./sense-mastery-config.js": "98843c9c54ee442a913b9aa635f7e9189f3c0126501e6708a1c9452965466a07",
   "./sense-mastery.js": "4e6b5640f849f2a20b5ef11db6c462d0cbaeabb74d7da8e065a20566d658258c",
@@ -77,14 +80,17 @@ const hashes = {
   "./confusion.js": "9b9e5791299d0bf59d5157dc4ec4522df822530fe31903fb534ea023ae9df582",
   "./review-scheduler.js": "aa62c2ac4b253a320fcd12cad87e31cdac5367321bb1484cd26db1995eca6db3",
   "./pronunciation.js": "396f19133c4fce0d5bc6c0c2fb2b123df08308609336de935f4d9b505c2f6d27",
-  "./learning-data.js": "db13b824d6b71ee6a84891c8f056eb296c9f4d22536f1b874b36d028b0e89775",
+  "./learning-data.js": "68da4919d2869b3e20770ce4ef62897de0818b626645005af06ff0195eec2ea5",
   "./quiz.js": "2272e13702ed1ea42de2c7d9409317fe66b5903a8d34e8febf9ca4a41ce59226",
+  "./meaning-match.js": "a7d205f3b1e4dbba3387da3dba1cd327afc3870f7b351f3392f360229cbd4e28",
+  "./meaning-quiz.js": "592930328117e3a50de431ed45849c6e40173a99337ca0bd18ef9443710f46d0",
   "./official-bank.js": "44ba6d50d6993eafd1f1e04933a74805526a1b84aca9807a6607d8ac19624837",
   "./verb-lexicon.js": "38663021d5ab6cf3e75ec87fea8c681bdc4a3a82abad7f73677bace515ff8b1b",
-  "./storage.js": "87f871bd5997efe3631eca0f23891c942aeb1730ab2a288f033954ba200cc17b",
+  "./storage.js": "93a83c5237a413349534d1284879fc9588aba6e28fe6c7afbda2320e9d7fea02",
   "./bank.js": "b7ff23c75be4b93886efba12dd6158939e214c65a24014c4cc3b42302102c0e8",
   "./data/units.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
   "./data/words.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+  "./data/meaning-answers.json": "0ea00c3eb2b961cbfdc975695da2c5198fee0931e1bcaa201fd701b08ddcdc8a",
   "./data/quiz-settings.json": "c4c5f411b0eb4bc4df639c7fb6a67a6a21410a7d2c50400dc368f915bfa286eb",
   "./data/advanced-examples.json": "c0a52e3008b59ce46ff80e67a74fe5aaa9ae218a4d297ffaa0b33d788e7e7f04",
   "./data/official-bank-manifest.json": "183e3baf9908fb34d67b042eefcf133d72182b7bd3a7f11d266fc5ed783c41a8",

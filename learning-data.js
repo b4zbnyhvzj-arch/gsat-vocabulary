@@ -3,10 +3,10 @@ import {randomId} from "./learning-record.js";
 import {BANK_STORAGE_KEY, createBankStorage, validateBank} from "./bank.js";
 import {readSenseRecord, hasSenseRecord, readDecisions, decisionCount, readAttempt, extendBindings,
   historyRows, readReviewMeta, readSenseMeta, readSenseHead, stageSenseBackup, finishSenseStage,
-  writeSenseMeta, commitAnswer, finishAnswer, marker, eventSequence, eventsFor, loadReview, saveReview, loadQuiz, saveQuiz, savedQuiz} from "./attempts.js";
+  writeSenseMeta, commitAnswer, reviseAnswer, openAppeal, finishAnswer, marker, eventSequence, sequenceEdits, answersTo, eventsFor, loadReview, saveReview, loadQuiz, saveQuiz, savedQuiz} from "./attempts.js";
 import {STORAGE_KEY, createStudyStorage} from "./storage.js";
 
-export const APP_VERSION = "0.19.34";
+export const APP_VERSION = "0.19.35";
 export const RESTORE_JOURNAL = "gsat-vocabulary:restore-undo:v1";
 export const RESTORE_REVISION = "gsat-vocabulary:restore-revision:v1";
 const keys = [BANK_STORAGE_KEY, STORAGE_KEY, RESTORE_REVISION];
@@ -119,7 +119,7 @@ export function createLearningData(storage, locks) {
     const values = raw(), revision = values[2];
     const sheets = Object.keys(storage).filter(key => key.startsWith("gsat:sheet")).sort()
       .flatMap(key => [key, storage.getItem(key)]);
-    const state = await Promise.all([eventSequence(revision), decisionCount(revision), readSenseHead(revision),
+    const state = await Promise.all([eventSequence(revision), sequenceEdits(revision), decisionCount(revision), readSenseHead(revision),
       loadReview(revision), readSenseRecord(revision, "session")]);
     return [...values, ...state.map(value => JSON.stringify(value ?? null)), ...sheets];
   });
@@ -223,6 +223,7 @@ export function createLearningData(storage, locks) {
     return {
       mistakes: () => study.getMistakes(),
       sequence: () => eventSequence(revision),
+      edits: () => sequenceEdits(revision),
       history: () => eventsFor(revision),
       load: () => loadReview(revision),
       senseSession: async () => (await readSenseRecord(revision,"session"))?.value,
@@ -235,6 +236,7 @@ export function createLearningData(storage, locks) {
       loadQuiz: () => loadQuiz(revision),
       savedQuiz: () => savedQuiz(revision),
       attempt: id => readAttempt(revision, id),
+      answersTo: ids => answersTo(revision, ids),
       bank: () => bank.read(),
       bankToken: () => storage.getItem(BANK_STORAGE_KEY),
       saveQuiz: plan => saveQuiz(revision, plan),
@@ -248,8 +250,20 @@ export function createLearningData(storage, locks) {
         if (!event.isCorrect) {
           draft.recordMistake({wordId: event.wordId, unitId: event.unitId, lastMissedAt: event.at}, true);
         }
+        // Only a typed meaning can be right although it was judged wrong.
+        const appeal = event.skill === "meaning" && !event.isCorrect && !event.unsure
+          ? {mistake: study.getMistakes().find(m => m.wordId === event.wordId) ?? null} : undefined;
         return commitAnswer({storage, studyKey: STORAGE_KEY, revision, event, alias, upload,
-          before, after, session, schedule, sense});
+          before, after, session, schedule, sense, appeal});
+      },
+      revise: async ({event, alias, resultId, schedule}) => {
+        const open = await openAppeal(revision, event.id);
+        if (!open) throw Object.assign(Error("這一題已經不能改判。"), {code: "appeal-closed"});
+        const before = storage.getItem(STORAGE_KEY);
+        let after = before;
+        createStudyStorage({getItem: () => after, setItem: (_, raw) => { after = raw; }})
+          .withdrawMistake({wordId: open.event.wordId, prior: open.appeal.mistake, resultId});
+        return reviseAnswer({storage, studyKey: STORAGE_KEY, revision, event, alias, before, after, schedule});
       },
     };
   }

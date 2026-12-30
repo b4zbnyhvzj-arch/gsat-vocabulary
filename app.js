@@ -5,13 +5,14 @@ import {production, defaultSheet} from "./environment.js";
 import {deviceStore, registerDevice, syncService} from "./device-sync.js";
 import {play, replaySpeech, startSpeech, finishSpeech, stopSpeech, endPromptRetries, speechLog} from "./pronunciation.js";
 import {studyCard, completeStudyColumns, keepUnreadStudy, readSheets, readSenseExamples, parseStoredSenseExamples, verifySource, headers, prepareSheets, authorize, prepareIdentity, senseSource, writeSyncStorageAtomically} from "./sheets.js";
-import {questionSource, quizInProgress, quizPlan, resumeQuiz, missedQuestion, scoreId, BANK_CHANGED, reviewEngine, senseReviewEngine, senseView, selectReview, filterReview, recommendReview, masteredOnCard, raiseReport, raiseSummary, REVIEW} from "./review.js";
+import {questionSource, quizInProgress, quizPlan, resumeQuiz, missedQuestion, scoreId, tally, BANK_CHANGED, reviewEngine, senseReviewEngine, senseView, selectReview, filterReview, recommendReview, masteredOnCard, raiseReport, raiseSummary, REVIEW} from "./review.js";
 import {selectSenses, recommendSenses} from "./sense-review.js";
 import {migrateSenses, rollbackSenseMigration, restoreSenseBackup} from "./sense-migration.js";
-import {quizSenseExamples, resolveEvent, senseExamplesFor} from "./sense-model.js";
+import {quizSenseExamples, resolveEvent, senseExamplesFor, normalizeGloss} from "./sense-model.js";
 import {contrast} from "./confusion.js";
 import {randomId as newRoundId, UNSURE, UNSURE_TEXT} from "./learning-record.js";
-import {pendingCount, heldCount, heldEvents, pending as pendingEvents, markSent, historyRows} from "./attempts.js";
+import {pendingCount, heldCount, heldEvents, pending as pendingEvents, markSent, historyRows, closeAppeal} from "./attempts.js";
+import {createMeaningQuiz, otherMeanings, shownPos as meaningPos} from "./meaning-quiz.js";
 import {isBaseOnlyVerb} from "./verb-lexicon.js";
 import {ADVANCED_QUESTION_TYPE, createAdvancedQuiz, createMixedQuiz, createQuiz, createSpellingQuiz, drawQuestions, optionNote} from "./quiz.js";
 import {createSenseFactory} from "./adaptive-quiz.js";
@@ -768,6 +769,16 @@ function buildSpellingPool(bank, unitIds, catalog = senseCatalogCache.catalog, r
   });
   return { questions, skipped: fallback.skipped, senseMode: false };
 }
+// Phrasings that count as right, read when the first quiz of this kind starts. Without
+// them the bank's own meanings still do.
+let meaningAnswers = null;
+async function loadMeaningAnswers() {
+  try { meaningAnswers ??= await loadData("./data/meaning-answers.json"); }
+  catch (error) { console.warn("無法讀取可接受的中文說法，只比對題庫釋義：", error); }
+  return meaningAnswers;
+}
+// Typed answers count questions, not words.
+const typedDirection = () => quizDirection === "spelling" || quizDirection === "meaning";
 function recomputeUnitQuizState(bank) {
   unitQuizErrors.clear();
   unitSpellingCounts.clear();
@@ -778,6 +789,10 @@ function recomputeUnitQuizState(bank) {
         const { questions } = buildSpellingPool(bank, [unit.id], senseCatalogCache.catalog, () => 0.5);
         unitSpellingCounts.set(unit.id, questions.length);
         if (!questions.length) throw new Error("此單元目前沒有可唯一作答的拼字題目。");
+      } else if (quizDirection === "meaning") {
+        const { questions } = createMeaningQuiz(bank, [unit.id], { kinds: sheetKinds });
+        unitSpellingCounts.set(unit.id, questions.length);
+        if (!questions.length) throw new Error("此單元目前沒有可以填中文的單字。");
       } else {
         const questions = createQuiz(quizReadyWords(bank.words), unit.id,
           { quizSettings: bank.quizSettings, reverse: reverseMode, random: () => 0.5, allWords: bank.words });
@@ -792,7 +807,7 @@ function recomputeUnitQuizState(bank) {
 }
 function unitQuestionTotal(unitId, words) {
   if (unitQuizErrors.has(unitId)) return 0;
-  if (quizDirection === "spelling") return unitSpellingCounts.get(unitId) ?? 0;
+  if (typedDirection()) return unitSpellingCounts.get(unitId) ?? 0;
   return unitQuizCounts.get(unitId) ?? quizReadyWords(words).length;
 }
 // Words this direction can ask about. Spelling counts questions separately.
@@ -1127,6 +1142,7 @@ function discardRound() {
   stopSpeech();
   if (!round) return;
   closeSheet(endSheet); // nothing is left to end
+  settleAppeal(round);
   window.clearTimeout(round.timer);
   window.removeEventListener("beforeunload", warnOnUnload);
   round = null;
@@ -1253,26 +1269,27 @@ async function startQuiz(advanced = false, retryLimit) {
 let quizDirection = "zh";
 try {
   const savedDir = localStorage.getItem("gsat:direction");
-  if (["zh", "en", "spelling", "adaptive"].includes(savedDir)) quizDirection = savedDir;
+  if (["zh", "en", "spelling", "meaning", "adaptive"].includes(savedDir)) quizDirection = savedDir;
 } catch {}
 let reverseMode = quizDirection === "en";
 const DIRECTION_DESC = {
   zh: "看中文，選英文。",
   en: "看英文，選中文。",
   spelling: "看中文，拼出英文單字。",
+  meaning: "看英文，打出中文意思，意思相近就算對。",
   adaptive: "依每個詞義的掌握度安排題目，沒練過和答錯的優先。",
 };
 const directions = document.querySelectorAll(".direction input");
 function syncDirections() {
   for (const radio of directions) {
     const isAdaptiveGroup = radio.closest(".direction-adaptive");
-    const target = !isAdaptiveGroup && (quizDirection === "adaptive" || quizDirection === "spelling") ? "zh" : quizDirection;
+    const target = !isAdaptiveGroup && (quizDirection === "adaptive" || typedDirection()) ? "zh" : quizDirection;
     radio.checked = radio.value === target;
   }
   for (const group of document.querySelectorAll(".segmented.direction")) {
     const isAdaptiveGroup = group.classList.contains("direction-adaptive");
-    const target = !isAdaptiveGroup && (quizDirection === "adaptive" || quizDirection === "spelling") ? "zh" : quizDirection;
-    group.dataset.active = target === "adaptive" ? "3" : target === "spelling" ? "2" : target === "en" ? "1" : "0";
+    const target = !isAdaptiveGroup && (quizDirection === "adaptive" || typedDirection()) ? "zh" : quizDirection;
+    group.dataset.active = target === "adaptive" ? "4" : target === "meaning" ? "3" : target === "spelling" ? "2" : target === "en" ? "1" : "0";
   }
   const descText = DIRECTION_DESC[quizDirection] ?? "";
   for (const id of ["#home-direction-desc", "#unit-direction-desc"]) {
@@ -1593,6 +1610,9 @@ async function openQuiz(unitId, advanced, examples, mixed, limit) {
   if (!advanced && quizDirection === "spelling") {
     return beginSpellingQuiz(unitId, mixed, limit);
   }
+  if (!advanced && quizDirection === "meaning") {
+    return beginMeaningQuiz(unitId, mixed, limit);
+  }
   if (limit == null) return beginQuiz(unitId, advanced, examples, mixed, null);
   const screen = [home, detail, resultScreen].find(el => !el.hidden);
   const bank = activeBank;
@@ -1652,6 +1672,53 @@ async function beginSpellingQuiz(unitId, mixed, mixLimitValue) {
   ];
   if (skipped > 0) coverageParts.push(`已略過 ${skipped} 題不可唯一拼寫`);
   document.querySelector("#quiz-coverage").textContent = coverageParts.join(" · ");
+  rememberQuiz();
+  progressBar.max = questions.length;
+  showScreen(quizScreen);
+  showQuestion();
+}
+
+async function beginMeaningQuiz(unitId, mixed, mixLimitValue) {
+  if (round) return;
+  const screen = [home, detail, resultScreen].find(el => !el.hidden);
+  const bank = activeBank;
+  const moved = () => round || !screen || screen.hidden || bank !== activeBank || (screen === detail && selectedUnitId !== unitId);
+  const answers = await loadMeaningAnswers();
+  if (moved()) return;
+  let { questions } = createMeaningQuiz(bank, mixed ?? [unitId], { answers, kinds: sheetKinds });
+  if (!questions.length) {
+    const error = new Error("目前沒有可以填中文的單字，請先確認單字的中文意思。");
+    if (mixed) throw error;
+    showUnitDetail();
+    quizError.hidden = false;
+    quizError.textContent = error.message;
+    return;
+  }
+  const totalCount = questions.length;
+  if (mixLimitValue != null) {
+    try {
+      await learning().writeStudy(revision, study => {
+        questions = study.updateDraws(history => drawQuestions(questions, unitId, mixLimitValue, history));
+      });
+    } catch (error) {
+      console.warn("無法保存填中文抽題輪替紀錄：", error);
+      questions = questions.slice(0, mixLimitValue);
+    }
+    if (moved()) return;
+  }
+  round = {
+    id: newRoundId(),
+    unitId, isReview: false, advanced: false, adaptive: false, meaningMode: true, senseMode: false,
+    mixed, mixLimit: mixLimitValue, reverse: true, scores: new Map(),
+    questions, index: 0, correctCount: 0, mistakes: [], events: [],
+    answer: null, timer: null,
+  };
+  document.querySelector("#quiz-title").textContent = mixed ? `${mixed.length} 單元填中文測驗` : unitNames.get(unitId);
+  const mode = document.querySelector("#quiz-mode");
+  mode.hidden = false;
+  mode.textContent = "填中文";
+  document.querySelector("#quiz-coverage").textContent = questions.length < totalCount
+    ? `隨機抽取 ${questions.length} / ${totalCount} 題` : `共 ${questions.length} 題`;
   rememberQuiz();
   progressBar.max = questions.length;
   showScreen(quizScreen);
@@ -1806,7 +1873,7 @@ function renderOptionText(textEl, text, isEnglish) {
 }
 
 const MASTERY_LABELS = ["Lv0 待加強", "Lv1 待加強", "Lv2 鞏固中", "Lv3 已掌握"];
-const SKILL_LABELS = { "zh-en": "中選英", "en-zh": "英選中", spelling: "拼寫", "context-sense": "語境判義" };
+const SKILL_LABELS = { "zh-en": "中選英", "en-zh": "英選中", spelling: "拼寫", meaning: "填中文", "context-sense": "語境判義" };
 const ADAPTIVE_REASON_LABELS = {
   new: "第一次練這個意思",
   "recent-mistake": "最近沒答對，再練一次",
@@ -1838,7 +1905,8 @@ function showQuestion() {
   const question = questions[index];
   const spelling = question.skill === "spelling";
   const isContext = question.skill === "context-sense";
-  currentRound.reverse = question.skill === "en-zh" || isContext;
+  const typesMeaning = question.skill === "meaning";
+  currentRound.reverse = question.skill === "en-zh" || isContext || typesMeaning;
   progressBar.max = questions.length;
   document.querySelector("#answer-error").hidden = true;
   quizSkipped.hidden = !currentRound.newSkips;
@@ -1962,6 +2030,11 @@ function showQuestion() {
     buttons.push(form);
     spellingInput = input;
   }
+  if (typesMeaning) {
+    const form = meaningForm(currentRound, index);
+    buttons.push(form);
+    spellingInput = form.querySelector("input");
+  }
   optionList.replaceChildren(...buttons);
   unsureButton.hidden = spelling;
   unsureButton.disabled = false;
@@ -1996,8 +2069,68 @@ function showQuestion() {
   window.scrollTo(0, 0);
   if (spellingInput) spellingInput.focus({ preventScroll: true });
   else questionMeaning.focus({ preventScroll: true });
+  if (typesMeaning) fitTyping();
   if (currentRound.reverse) void play(question.english, null);
 }
+
+function meaningForm(currentRound, index) {
+  const form = document.createElement("form");
+  form.className = "quiz-spelling-form";
+  const input = document.createElement("input");
+  input.className = "quiz-spelling-input";
+  input.placeholder = "請輸入中文意思";
+  input.setAttribute("aria-label", "中文意思");
+  input.lang = "zh-Hant";
+  input.autocomplete = "off";
+  input.setAttribute("autocorrect", "off");
+  input.enterKeyHint = "done";
+  input.spellcheck = false;
+  input.required = true;
+  input.maxLength = 200;
+  const submit = document.createElement("button");
+  submit.type = "submit";
+  submit.className = "btn btn-primary btn-lg btn-block";
+  submit.textContent = "送出答案";
+  const hint = document.createElement("p");
+  hint.className = "quiz-typing-hint";
+  hint.setAttribute("role", "status");
+  hint.hidden = true;
+  form.append(input, submit, hint);
+  // Enter picks the characters while an input method is open. Safari ends the composition
+  // before this event and only keeps the old key code 229.
+  input.addEventListener("keydown", event => {
+    if (event.key === "Enter" && (event.isComposing || event.keyCode === 229)) event.preventDefault();
+  });
+  form.onsubmit = event => {
+    event.preventDefault();
+    if (!input.value.trim()) return;
+    // The button can be tapped before the last characters are picked.
+    hint.hidden = !/[\u3105-\u312f\u31a0-\u31bf]/u.test(input.value);
+    if (!hint.hidden) hint.textContent = "還有注音沒選成國字，選好再送出。";
+    else answerQuestion(currentRound, index, input.value);
+  };
+  return form;
+}
+
+// Phones draw the keyboard over the page. Then the word, the box and the button move
+// together to the top of what is left.
+function fitTyping() {
+  const input = optionList.querySelector(".quiz-spelling-input"), view = window.visualViewport;
+  // Some phones shrink the page instead, so remember how high it was without the keyboard.
+  fitTyping.full = fitTyping.width === window.innerWidth ? Math.max(window.innerHeight, fitTyping.full) : window.innerHeight;
+  fitTyping.width = window.innerWidth;
+  const typing = !quizScreen.hidden && round?.meaningMode === true && round.answer === null &&
+    document.activeElement === input && view && view.scale < 1.05 && view.height < fitTyping.full - 120;
+  quizScreen.classList.toggle("is-typing", Boolean(typing));
+  if (!typing) return;
+  const top = document.querySelector(".quiz-prompt").getBoundingClientRect().top;
+  const bottom = input.form.getBoundingClientRect().bottom;
+  if (top < view.offsetTop || bottom > view.offsetTop + view.height) window.scrollBy(0, top - view.offsetTop - 4);
+}
+window.visualViewport?.addEventListener("resize", fitTyping);
+window.addEventListener("resize", fitTyping);
+optionList.addEventListener("focusin", () => requestAnimationFrame(fitTyping));
+optionList.addEventListener("focusout", () => requestAnimationFrame(fitTyping));
 
 // Local only, also in production: helps someone who heard nothing report why.
 function renderSpeechLog() {
@@ -2165,8 +2298,9 @@ const ALL_CHANGED = "題庫已更新，這一輪的題目都變了，已結束�
 async function answerQuestion(currentRound, index, position) {
   if (round !== currentRound || round.index !== index || round.answer !== null) return;
   const question = round.questions[index];
+  const typesMeaning = question.skill === "meaning";
   const spelling = question.skill === "spelling";
-  if (spelling && typeof position !== "string") return;
+  if ((spelling || typesMeaning) && typeof position !== "string" && !(typesMeaning && position === UNSURE)) return;
   if (currentRound.reverse) endPromptRetries();
   const speech = currentRound.reverse ? null : startSpeech(question.english, false, true);
   const buttons = optionList.children;
@@ -2197,15 +2331,22 @@ async function answerQuestion(currentRound, index, position) {
       const activeEngine = round.senseMode ? senseEngine() : engine();
       const result = await activeEngine.quiz(question, position, {
         sessionId: round.id, elapsedMs, alias: aliases.get(question.wordId),
+        // A typed meaning can fit a sense of another row with the same spelling.
+        ...(typesMeaning && {alias: undefined, aliasOf: id => aliases.get(id)}),
         upload: production && question.skill !== "context-sense",
         kinds: sheetKinds,
         keep: {plan: round.plan, held: round.held === true, index},
         mode: round.adaptive
           ? "自適應"
+          : round.meaningMode
+            ? (round.mixed ? "多單元 · 填中文" : "填中文")
           : round.spellingMode
             ? (round.mixed ? "多單元 · 拼字" : "拼字")
             : (round.advanced ? "進階" : round.mixed ? "多單元" : "基礎") + (round.reverse ? " · 英選中" : ""),
       }, {...score, id});
+      // Another tab has corrected an earlier answer of this round. Only a typed meaning can be.
+      if (typesMeaning && result.answers.length === index && result.answers.some((e, i) => e.isCorrect !== currentRound.events[i]?.isCorrect))
+        Object.assign(currentRound, tally(currentRound.plan, result.answers));
       currentRound.scores.set(unitId, result.snapshot);
       if (result.kept) currentRound.held = true;
       if (round === currentRound) quizUnsaved.hidden = result.kept || index + 1 === currentRound.questions.length;
@@ -2231,6 +2372,7 @@ async function answerQuestion(currentRound, index, position) {
   const {isCorrect, correct: correctPosition} = event;
   round.answer = isCorrect ? "correct" : "wrong";
   progressBar.value = index + 1;
+  if (typesMeaning) return showMeaningResult(currentRound, index, event, clicked);
   if (spelling) {
     const feedback = document.createElement("div");
     feedback.className = `quiz-spelling-feedback ${isCorrect ? "is-correct" : "is-wrong"}`;
@@ -2308,7 +2450,6 @@ async function answerQuestion(currentRound, index, position) {
     });
   }
   const otherSensesEl = document.querySelector("#quiz-other-senses");
-  const senseExampleEl = document.querySelector("#quiz-sense-example");
   if (currentRound.adaptive || currentRound.senseMode) {
     const cw = currentRound.senseCatalog?.words?.find(w => w.wordId === question.wordId)
       ?? senseCatalogCache.catalogByWord.get(question.wordId);
@@ -2320,46 +2461,236 @@ async function answerQuestion(currentRound, index, position) {
         otherSensesEl.hidden = false;
       }
     }
-    if (senseExampleEl && cw?.kind === "word" && currentSenseId) {
-      const ex = mergedSenseExamples(cw, currentSenseId)[0];
-      if (ex?.sentence) {
-        const nodes = [];
-        const en = document.createElement("p");
-        en.className = "quiz-sense-example-en";
-        en.lang = "en";
-        en.textContent = ex.sentence;
-        nodes.push(en);
-        if (ex.translation) {
-          const zh = document.createElement("p");
-          zh.className = "quiz-sense-example-zh";
-          zh.lang = "zh-Hant";
-          zh.textContent = ex.translation;
-          nodes.push(zh);
-        }
-        if (ex.reviewed === false) {
-          const tag = document.createElement("span");
-          tag.className = "badge badge-neutral quiz-sense-example-tag";
-          tag.textContent = "例句未核對";
-          nodes.push(tag);
-        }
-        senseExampleEl.replaceChildren(...nodes);
-        senseExampleEl.hidden = false;
-      }
-    }
+    renderSenseExample(cw, currentSenseId);
   }
   replayButton.hidden = replayButton.disabled = false;
   nextButton.hidden = false;
   nextButton.focus({ preventScroll: true });
 }
 
+function renderSenseExample(cw, senseId) {
+  const box = document.querySelector("#quiz-sense-example");
+  if (!box || cw?.kind !== "word" || !senseId) return;
+  const ex = mergedSenseExamples(cw, senseId)[0];
+  if (!ex?.sentence) return;
+  const nodes = [];
+  const en = document.createElement("p");
+  en.className = "quiz-sense-example-en";
+  en.lang = "en";
+  en.textContent = ex.sentence;
+  nodes.push(en);
+  if (ex.translation) {
+    const zh = document.createElement("p");
+    zh.className = "quiz-sense-example-zh";
+    zh.lang = "zh-Hant";
+    zh.textContent = ex.translation;
+    nodes.push(zh);
+  }
+  if (ex.reviewed === false) {
+    const tag = document.createElement("span");
+    tag.className = "badge badge-neutral quiz-sense-example-tag";
+    tag.textContent = "例句未核對";
+    nodes.push(tag);
+  }
+  box.replaceChildren(...nodes);
+  box.hidden = false;
+}
+
+// A list of "part of speech + meaning".
+function meaningList(title, senses) {
+  const box = document.createElement("div");
+  box.className = "quiz-meanings";
+  const heading = document.createElement("p");
+  heading.className = "quiz-meanings-title";
+  heading.textContent = title;
+  const list = document.createElement("ul");
+  list.append(...senses.map(sense => {
+    const li = document.createElement("li");
+    li.append(...meaningText(sense));
+    return li;
+  }));
+  box.append(heading, list);
+  return box;
+}
+function meaningText({pos, meaning}) {
+  if (!meaningPos(pos)) return [meaning];
+  const label = document.createElement("span");
+  label.className = "quiz-meaning-pos";
+  label.lang = "en";
+  label.textContent = pos;
+  return [label, meaning];
+}
+
+// Right with one meaning goes on like 英選中. Everything else waits for 下一題.
+function showMeaningResult(currentRound, index, event, clicked) {
+  const question = currentRound.questions[index];
+  const others = otherMeanings(question, event);
+  const advance = () => {
+    const saved = performance.now();
+    currentRound.timer = window.setTimeout(() => {
+      if (round !== currentRound || round.index !== index) return;
+      advanceQuestion();
+      if (!production) recordQuizTiming(index, {requested: clicked, reason: "prompt"}, saved);
+    }, 400);
+  };
+  const hit = {pos: event.partOfSpeech, meaning: event.meaning};
+  const render = (event, extra) => {
+    const {isCorrect} = event;
+    const feedback = document.createElement("div");
+    feedback.className = `quiz-spelling-feedback ${isCorrect ? "is-correct" : "is-wrong"}`;
+    feedback.setAttribute("role", "status");
+    const body = document.createElement("div");
+    body.className = "quiz-spelling-feedback-body";
+    const line = document.createElement("strong");
+    const target = {pos: event.partOfSpeech, meaning: event.meaning};
+    line.append(...(isCorrect ? [event.claimed ? "已改成答對：" : "答對了：", ...meaningText(target)] : [event.unsure ? "不確定，算答錯" : "答錯了"]));
+    body.append(line);
+    if (!event.unsure) {
+      const yours = document.createElement("span");
+      yours.className = "quiz-spelling-yours";
+      yours.textContent = `你的作答：${event.userAnswer}`;
+      body.append(yours);
+    }
+    feedback.append(isCorrect ? checkIcon("quiz-option-state") : crossIcon("quiz-option-state"), body);
+    optionList.replaceChildren(feedback, ...extra);
+    showSenseExample(event);
+  };
+  const wait = answer => {
+    round.answer = answer;
+    replayButton.hidden = replayButton.disabled = false;
+    nextButton.hidden = nextButton.disabled = false;
+    nextButton.focus({ preventScroll: true });
+  };
+  unsureButton.hidden = true;
+  quizScreen.classList.remove("is-typing");
+  window.scrollTo(0, 0);
+  if (event.isCorrect) {
+    currentRound.correctCount++;
+    render(event, others.length ? [meaningList("其他意思", others)] : []);
+    if (others.length) wait("read");
+    else advance();
+    return;
+  }
+  currentRound.mistakes.push(missedQuestion(question, event));
+  // In bank order, so that no meaning looks like the only right one.
+  const all = question.targets.filter(t => (t.wordId === event.wordId && t.pos === hit.pos && t.meaning === hit.meaning) || others.includes(t));
+  const extra = [meaningList(all.length > 1 ? "這些意思都算對" : "正確意思", all)];
+  if (!event.unsure) {
+    currentRound.appeal = event.id;
+    const box = document.createElement("div");
+    box.className = "quiz-claim-choices";
+    const button = (content, action) => {
+      const el = document.createElement("button");
+      el.type = "button";
+      el.className = "btn btn-tinted btn-block";
+      el.append(...content);
+      el.addEventListener("click", action);
+      return el;
+    };
+    const claim = target => void claimRight(currentRound, index, target, box, revised => {
+      render(revised, others.length ? [meaningList("其他意思", otherMeanings(question, revised))] : []);
+      if (others.length) wait("read");
+      else { nextButton.hidden = replayButton.hidden = true; advance(); }
+    });
+    box.append(button(["我其實答對了"], () => {
+      if (all.length === 1) return claim(all[0]);
+      const ask = document.createElement("p");
+      ask.className = "quiz-meanings-title";
+      ask.textContent = "你剛才寫的是哪一個意思？";
+      box.replaceChildren(ask, ...all.map(t => button(meaningText(t), () => claim(t))));
+      box.querySelector("button").focus({ preventScroll: true });
+    }));
+    extra.push(box);
+  }
+  render(event, extra);
+  wait("wrong");
+}
+
+// Replaces the stored miss. Until that is done the page neither moves on nor takes a second tap.
+async function claimRight(currentRound, index, target, box, done) {
+  if (round !== currentRound || round.index !== index || round.answer !== "wrong") return;
+  const question = round.questions[index], controls = [...box.querySelectorAll("button"), nextButton];
+  const warning = document.querySelector("#answer-error");
+  const say = text => { warning.hidden = false; warning.textContent = text; };
+  warning.hidden = true;
+  round.answer = "saving";
+  for (const control of controls) control.disabled = true;
+  // Of this question alone: the next one starts over.
+  let unfinished = false;
+  const claim = () => engine().claimMeaning(question, question.targets.indexOf(target), {
+    sessionId: currentRound.id, resultId: scoreId(currentRound, question.unitId), aliasOf: id => aliases.get(id)});
+  const store = async () => {
+    try { return await claim(); }
+    // Stored as right, but the study record is not. The second call finishes that.
+    catch (error) { if (error.code !== "revision-unfinished") throw error; }
+    unfinished = true;
+    return claim();
+  };
+  const attempt = async () => {
+    currentRound.claiming = store();
+    try {
+      const event = await currentRound.claiming;
+      Object.assign(currentRound, tally(currentRound.plan, currentRound.events.map(e => e.id === event.id ? event : e)));
+      warning.hidden = true;
+      showQueue();
+      void refreshStudyCache();
+      invalidateReviewReminder();
+      if (round !== currentRound) return;
+      round.answer = "correct";
+      done(event);
+    } catch (error) {
+      if (round !== currentRound) return;
+      if (unfinished) {
+        // Neither a miss nor finished: the next question has to wait for the score.
+        const again = document.createElement("button");
+        again.type = "button";
+        again.className = "btn btn-tinted btn-block";
+        again.textContent = "再試一次";
+        again.addEventListener("click", () => { again.disabled = true; void attempt(); });
+        box.replaceChildren(again);
+        again.focus({ preventScroll: true });
+        return say("已經改成答對，但成績還沒存好。請按「再試一次」，存好後才能進下一題。");
+      }
+      round.answer = "wrong";
+      nextButton.disabled = false;
+      if (error.code === "appeal-closed") {
+        box.remove();
+        nextButton.focus({ preventScroll: true });
+        return say("這一題已經不能改判，仍算答錯。離開太久，或在其他分頁往下作答後，就不能再改。");
+      }
+      for (const control of controls) control.disabled = false;
+      say("沒有改成答對，這一題仍算答錯。" + error.message);
+    }
+  };
+  await attempt();
+}
+
+// Moving on makes the answer final, so that it can be uploaded.
+function settleAppeal({appeal, claiming}) {
+  if (!appeal) return;
+  void Promise.resolve(claiming).catch(() => {}).then(() => closeAppeal(appeal)).then(flushEvents)
+    .catch(error => console.warn("無法送出作答紀錄，稍後會再試：", error));
+}
+
+// The example of the sense that was answered, if the bank has one.
+function showSenseExample({wordId, partOfSpeech, meaning}) {
+  const word = senseCatalogCache.catalogByWord.get(wordId);
+  const sense = word?.senses.find(s => s.pos === partOfSpeech && normalizeGloss(s.meaningZh) === normalizeGloss(meaning));
+  renderSenseExample(word, sense?.senseId);
+}
+
+const waitsForNext = () => round?.answer === "wrong" || round?.answer === "read";
+
 // Only a question that waits for the user can be replayed.
 function replayQuestion() {
-  if (!round || !(round.answer === "wrong" || (round.answer === null && round.reverse))) return;
+  if (!round || !(waitsForNext() || (round.answer === null && round.reverse))) return;
   void replaySpeech(round.questions[round.index].english);
 }
 
 function advanceQuestion() {
   stopSpeech();
+  settleAppeal(round);
+  round.appeal = round.claiming = null;
   window.clearTimeout(round.timer);
   round.timer = null;
   round.index++;
@@ -2404,6 +2735,7 @@ function showResults(completed) {
   document.querySelector("#result-title").textContent = isReview ? "智慧複習完成"
     : completed.adaptive ? "智慧測驗完成"
     : completed.spellingMode ? "拼字測驗完成"
+    : completed.meaningMode ? "填中文測驗完成"
     : advanced ? "進階學測型測驗完成" : "測驗完成";
 
   const scheduleSection = document.querySelector("#result-schedule-section");
@@ -4083,7 +4415,7 @@ function createUnitRow(unit, count, ready, stats) {
   meta.className = "unit-meta";
   const countSpan = document.createElement("span");
   countSpan.textContent = count === 0 ? "尚無單字"
-    : quizDirection === "spelling"
+    : typedDirection()
       ? (ready > 0 ? `${formatWordCount(count)} · ${numberFormat.format(ready)} 題` : unitWordCounts(count, 0))
     : count === ready ? formatWordCount(count)
       : unitWordCounts(count, ready);
@@ -4129,7 +4461,7 @@ function renderHome(units, words) {
     }
     counts.set(word.unitId, counts.get(word.unitId) + 1);
   }
-  if (quizDirection === "spelling") {
+  if (typedDirection()) {
     for (const unit of units) {
       if (!unitQuizErrors.has(unit.id)) readyCounts.set(unit.id, unitSpellingCounts.get(unit.id) ?? 0);
     }
@@ -5619,7 +5951,7 @@ async function leavingEnds(ending) {
   const stored = await Promise.race([place, slow]).catch(() => null);
   if (stored?.id === ending.id) return false;
   // Every question is answered: only the result was left to show.
-  return !(ending.index + 1 >= ending.questions.length && ["correct", "wrong"].includes(ending.answer));
+  return !(ending.index + 1 >= ending.questions.length && ["correct", "wrong", "read"].includes(ending.answer));
 }
 let leaving = false;
 document.querySelector("#leave-quiz").addEventListener("click", async event => {
@@ -5662,7 +5994,7 @@ unsureButton.addEventListener("click", () => {
 });
 replayButton.addEventListener("click", replayQuestion);
 nextButton.addEventListener("click", () => {
-  if (round?.answer === "wrong") advanceQuestion();
+  if (waitsForNext()) advanceQuestion();
 });
 
 // Keyboard shortcuts in focus quiz mode
@@ -5674,13 +6006,13 @@ document.addEventListener("keydown", event => {
 
   const key = event.key.toLowerCase();
   if (event.target === replayButton && (key === "enter" || key === " ")) return;
-  if (round.answer === null && round.questions[round.index].skill !== "spelling") {
+  if (round.answer === null && !["spelling", "meaning"].includes(round.questions[round.index].skill)) {
     const map = { "1": 0, "2": 1, "3": 2, "4": 3, a: 0, b: 1, c: 2, d: 3 };
     if (Object.hasOwn(map, key)) {
       event.preventDefault();
       answerQuestion(round, round.index, map[key]);
     }
-  } else if (round.answer === "wrong" && (key === "enter" || key === " ")) {
+  } else if (!event.target?.closest?.(".quiz-claim-choices") && waitsForNext() && (key === "enter" || key === " ")) {
     event.preventDefault();
     advanceQuestion();
   }
@@ -5738,7 +6070,11 @@ function loadSyncCaches() {
   const map = key => new Map(JSON.parse(localStorage.getItem(key) || "[]"));
   try { aliases = map(aliasKey); } catch {}
   try { studyRows = map(studyRowsKey); } catch {}
-  try { sheetKinds = map(kindsKey); } catch {}
+  // The same content stays the same object, so that the next answer need not check the bank again.
+  try {
+    const next = map(kindsKey);
+    if (JSON.stringify([...next]) !== JSON.stringify([...sheetKinds])) sheetKinds = next;
+  } catch {}
   // Damaged approvals count as none.
   try { senseExampleRows = parseStoredSenseExamples(localStorage.getItem(senseExamplesKey)); }
   catch { senseExampleRows = []; }
@@ -5784,7 +6120,7 @@ async function showQueue() {
   try {
     const [waiting, held] = await Promise.all([pendingCount(), heldCount()]);
     label.textContent = (production ? "待上傳作答 " : "本機待傳紀錄（DEV 不上傳）") + waiting + " 筆" +
-      (held ? `。另有 ${held} 筆拼字或不確定的作答先存在本機${production ? "，同步服務支援後會自動補傳" : ""}。` : "");
+      (held ? `。另有 ${held} 筆拼字、填中文或不確定的作答先存在本機${production ? "，同步服務支援後會自動補傳" : ""}。` : "");
   }
   catch { label.textContent = "無法讀取逐題紀錄，請確認瀏覽器儲存空間。"; }
 }
@@ -5811,7 +6147,7 @@ async function flushEvents() {
       let batch = await pendingEvents();
       const waiting = !batch.length;
       if (waiting) {
-        batch = await heldEvents();
+        batch = await heldEvents(round?.appeal);
         if (!batch.length || !await serviceAcceptsBlanks(key)) break;
       }
       if (token !== key || disconnect.disabled) break;
@@ -5821,7 +6157,8 @@ async function flushEvents() {
         if (waiting) { blanksAccepted = false; nextBlankCheck = 0; }
         throw error;
       }
-      await learning().writeStudy(revision, () => markSent(batch));
+      // Nothing left the queue: what is stored is no longer what was sent. Never send it in a circle.
+      if (!await learning().writeStudy(revision, () => markSent(batch))) break;
     }
   } catch (e) {
     if (e.revoked) await forgetDevice(key);

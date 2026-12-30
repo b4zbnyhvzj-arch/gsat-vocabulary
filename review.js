@@ -1,7 +1,7 @@
 import {buildSession, current, quizInProgress, nextSession, summary,
   startSenseSession, currentSense, nextSenseSession, senseSummary, senseQuestionCheck,
   quizQuestionCheck, reviewQuestionCheck, targetChange, dropChanged, BANK_CHANGED} from "./review-session.js";
-export {questionSource, quizInProgress, quizPlan, resumeQuiz, missedQuestion, scoreId, reviewStillFits, BANK_CHANGED} from "./review-session.js";
+export {questionSource, quizInProgress, quizPlan, resumeQuiz, missedQuestion, scoreId, reviewStillFits, tally, BANK_CHANGED} from "./review-session.js";
 import {recordAnswer, randomId, skillKey, senseKey, senseSkillKey, independentRecall} from "./learning-record.js";
 import {masteryIndex, mastery, dayCounter, daysLevel, overall, masteryRatio, schoolDay, DAY, MASTERY} from "./mastery.js";
 import {schedule} from "./review-scheduler.js";
@@ -385,9 +385,12 @@ const bankChecks = new WeakMap(), pageChecks = new WeakMap();
 function storedBankCheck(data, store, build, kinds) {
   const token = store.bankToken?.() ?? null;
   if (token === null) return null;
-  let cached = bankChecks.get(data);
-  if (cached?.token !== token || cached.build !== build || cached.kinds !== kinds)
-    bankChecks.set(data, cached = {token, build, kinds, fits: build(store.bank(), kinds)});
+  // Each kind of check keeps its own, so that a review read in between costs no answer a second reading.
+  if (!bankChecks.has(data)) bankChecks.set(data, new Map());
+  const kept = bankChecks.get(data);
+  let cached = kept.get(build);
+  if (cached?.token !== token || cached.kinds !== kinds)
+    kept.set(build, cached = {token, kinds, fits: build(store.bank(), kinds)});
   return cached.fits;
 }
 
@@ -405,11 +408,11 @@ const indexes = new WeakMap();
 export function reviewEngine(data, revision, policy = schedule) {
   const locked = action => data.withRecords(revision, action);
   async function replay(store) {
-    const sequence = await store.sequence?.(), senses = await catalogOf(store);
+    const sequence = await store.sequence?.(), edits = await store.edits?.(), senses = await catalogOf(store);
     let cached = indexes.get(data);
     if (sequence == null || senses.failed || !cached || cached.revision !== revision ||
-        cached.sequence !== sequence || cached.generation !== senses.generation) {
-      cached = {revision, sequence, ...senses, index: historyIndex(await store.history(), senses.catalog)};
+        cached.sequence !== sequence || cached.edits !== edits || cached.generation !== senses.generation) {
+      cached = {revision, sequence, edits, ...senses, index: historyIndex(await store.history(), senses.catalog)};
       if (sequence != null && !senses.failed) indexes.set(data, cached);
     }
     return cached.index;
@@ -562,12 +565,29 @@ export function reviewEngine(data, revision, policy = schedule) {
         // Names every question left that changed, so that the rest can be continued later.
         if (fits && !fits(q)) throw Object.assign(Error(BANK_CHANGED), {code: "bank-changed",
           dropped: keep ? keep.plan.questions.slice(keep.index).filter(q => !fits(q)).map(q => q.id) : [q.id]});
-        const snapshot = {...progress, completedAt: event.at, totalQuestions: progress.totalQuestions + 1,
-          correctCount: progress.correctCount + Number(event.isCorrect)};
-        await store.commit({event, snapshot, alias: context.alias, upload: context.upload, schedule: policy});
-        return {event, snapshot, kept: await keepQuiz(store, keep)};
+        // Another tab can have corrected an earlier answer of this round. So the score comes
+        // from the stored answers, not from what the page remembers.
+        const answers = keep ? await store.answersTo(keep.plan.questions.slice(0, keep.index).map(q => q.id)) : [];
+        const inUnit = new Set(keep?.plan.questions.filter(x => x.unitId === q.unitId).map(x => x.id));
+        const own = answers.filter(e => inUnit.has(e.id));
+        const known = keep ? {...progress, totalQuestions: own.length, correctCount: own.filter(e => e.isCorrect).length} : progress;
+        const snapshot = {...known, completedAt: event.at, totalQuestions: known.totalQuestions + 1,
+          correctCount: known.correctCount + Number(event.isCorrect)};
+        await store.commit({event, snapshot, alias: context.aliasOf?.(event.wordId) ?? context.alias, upload: context.upload, schedule: policy});
+        return {event, snapshot, answers, kept: await keepQuiz(store, keep)};
       });
     },
+    // 「我其實答對了」: the miss just stored becomes a right answer for sense `claim`.
+    // Asking again changes nothing, so that repeated taps leave one result.
+    claimMeaning: (q, claim, {sessionId, resultId, aliasOf}) => locked(async store => {
+      const old = await store.attempt(q.id);
+      if (old?.skill !== "meaning" || old.unsure || old.sessionId !== sessionId) throw Error("找不到這一題的作答。");
+      if (old.isCorrect) return old;
+      const event = recordAnswer(q, old.userAnswer, {sessionId, mode: old.mode, hinted: old.hinted,
+        now: Date.parse(old.at), elapsedMs: old.elapsedMs, claim});
+      await store.revise({event, resultId, alias: aliasOf?.(event.wordId), schedule: policy});
+      return event;
+    }),
   };
 }
 
@@ -588,7 +608,7 @@ export function senseReviewEngine(data, revision, policy = schedule) {
     checkRevision(tx);
     const decisions = tx.decisionCount ? await tx.decisionCount() :
       (await tx.metadata()).filter(r=>r.id[2]==="decision").length;
-    const key = JSON.stringify([decisions,tx.bindingPending,tx.guard.revision, tx.guard.epoch, tx.guard.sequence,
+    const key = JSON.stringify([decisions,tx.bindingPending,tx.guard.revision, tx.guard.epoch, tx.guard.sequence, await tx.edits?.(),
       tx.guard.bankToken, SENSE_MASTERY_CONFIG.version]);
     if (cached && cached.key === key) return cached;
     const evidence = await tx.read();

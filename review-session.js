@@ -2,6 +2,7 @@ import {reviewQuestions, createSpellingQuiz, meaningKeys, spellingCheck} from ".
 import {createOptionCheck, createSpellingCheck, shownWords} from "./adaptive-quiz.js";
 import {previewSenseWord, normalizeGloss} from "./sense-model.js";
 import {splitGloss} from "./bank.js";
+import {meaningQuestionCheck} from "./meaning-quiz.js";
 import {randomId, skillKey, senseSkillKey, skills} from "./learning-record.js";
 import {masteryIndex, mastery, dayCounter} from "./mastery.js";
 
@@ -76,15 +77,16 @@ export function summary(session, events, catalog = null) {
 
 // Ordinary quizzes never repeat a question, so the saved questions and the
 // answers so far describe the whole round.
-export const quizInProgress = saved => saved?.plan?.version === 1 && saved.answers.length > 0 &&
+// Version 2 has questions that versions before 0.19.35 cannot show. They leave it alone.
+export const quizInProgress = saved => [1, 2].includes(saved?.plan?.version) && saved.answers.length > 0 &&
   saved.answers.length < saved.plan.questions.length;
 
 export function quizPlan(round, labels) {
-  const {id, unitId, advanced, adaptive = false, spellingMode = false, senseMode = false, mixed, mixLimit,
+  const {id, unitId, advanced, adaptive = false, spellingMode = false, meaningMode = false, senseMode = false, mixed, mixLimit,
     reverse, questions, insights, mix, beforeStates} = round;
   const levels = beforeStates && new Map(questions.map(q =>
     [q.senseId, {mastery: beforeStates.get(q.senseId)?.mastery ?? 0}]));
-  return structuredClone({version: 1, id, unitId, advanced, adaptive, spellingMode, senseMode, mixed, mixLimit,
+  return structuredClone({version: meaningMode ? 2 : 1, ...(meaningMode && {meaningMode}), id, unitId, advanced, adaptive, spellingMode, senseMode, mixed, mixLimit,
     reverse, questions, insights, mix, beforeStates: levels, labels});
 }
 
@@ -94,8 +96,8 @@ export const missedQuestion = (question, event) => ({
   event,
   unsure: event.unsure === true,
   english: question.english,
-  meaning: question.meaning,
-  partOfSpeech: question.partOfSpeech ?? "",
+  meaning: question.skill === "meaning" ? event.meaning : question.meaning,
+  partOfSpeech: (question.skill === "meaning" ? event : question).partOfSpeech ?? "",
 });
 
 export const scoreId = (round, unitId) => round.mixed ? round.id + ":" + round.mixed.indexOf(unitId) : round.id;
@@ -202,8 +204,9 @@ export function dropChanged(session, fits) {
 export function quizQuestionCheck(bank, kinds) {
   const words = new Map(bank.words.map(w => [w.id, w]));
   const senseKeyOf = q => JSON.stringify([q.wordId, q.partOfSpeech, q.meaning]);
-  let askable, oneAnswer;
+  let askable, oneAnswer, sameMeanings;
   const matches = (q, word) => {
+    if (q.skill === "meaning") return (sameMeanings ??= meaningQuestionCheck(bank, kinds))(q);
     if (q.skill === "spelling") {
       askable ??= new Set(createSpellingQuiz(bank.words, [...new Set(bank.words.map(w => w.unitId))], {kinds})
         .questions.map(senseKeyOf));
@@ -218,22 +221,12 @@ export function quizQuestionCheck(bank, kinds) {
   };
   return q => {
     const word = words.get(q.wordId);
-    return Boolean(word && word.unitId === q.unitId && word.english === q.english && matches(q, word));
+    return Boolean(word && word.unitId === q.unitId && (word.english === q.english || (q.skill === "meaning" && word.english.trim() === q.english)) && matches(q, word));
   };
 }
 
-// A sense round leaves out the questions that no longer match the word bank. Its
-// shorter `plan` has to be stored before the next answer. Any other round, or one
-// with nothing left, returns null.
-export function resumeQuiz({plan: saved, answers}, bank, catalog, kinds) {
-  const index = answers.length, unanswered = saved.questions.slice(index);
-  const remaining = unanswered.filter(saved.senseMode ? senseQuestionCheck(bank, catalog, kinds) : quizQuestionCheck(bank, kinds));
-  const newSkips = unanswered.length - remaining.length;
-  if (newSkips && (!saved.senseMode || !remaining.length)) return null;
-  const plan = newSkips ? {...saved, questions: saved.questions.slice(0, index).concat(remaining)} : saved;
-  // Same sense after a sync: answer it against the current catalog.
-  const questions = plan.questions.slice(0, index).concat(plan.senseMode
-    ? remaining.map(q => ({...q, generation: catalog.map.generation})) : remaining);
+// The score of a round follows from its stored answers alone.
+export function tally(plan, answers) {
   const scores = new Map(), mistakes = [];
   answers.forEach((event, i) => {
     const {unitId} = plan.questions[i];
@@ -242,9 +235,24 @@ export function resumeQuiz({plan: saved, answers}, bank, catalog, kinds) {
       correctCount: score.correctCount + Number(event.isCorrect)});
     if (!event.isCorrect) mistakes.push(missedQuestion(plan.questions[i], event));
   });
+  return {scores, mistakes, events: [...answers], correctCount: answers.length - mistakes.length};
+}
+
+// A sense round, or one that asks to type the meaning, leaves out the questions that no longer match the word bank. Its
+// shorter `plan` has to be stored before the next answer. Any other round, or one
+// with nothing left, returns null.
+export function resumeQuiz({plan: saved, answers}, bank, catalog, kinds) {
+  const index = answers.length, unanswered = saved.questions.slice(index);
+  const remaining = unanswered.filter(saved.senseMode ? senseQuestionCheck(bank, catalog, kinds) : quizQuestionCheck(bank, kinds));
+  const newSkips = unanswered.length - remaining.length;
+  if (newSkips && (!(saved.senseMode || saved.meaningMode) || !remaining.length)) return null;
+  const plan = newSkips ? {...saved, questions: saved.questions.slice(0, index).concat(remaining)} : saved;
+  // Same sense after a sync: answer it against the current catalog.
+  const questions = plan.questions.slice(0, index).concat(plan.senseMode
+    ? remaining.map(q => ({...q, generation: catalog.map.generation})) : remaining);
   const {version, labels, ...round} = plan;
-  return {...round, plan, newSkips, bankSkipped: newSkips, isReview: false, questions, index, scores, mistakes, events: [...answers],
-    correctCount: index - mistakes.length, senseCatalog: catalog ?? null, answer: null, timer: null};
+  return {...round, plan, newSkips, bankSkipped: newSkips, isReview: false, questions, index, ...tally(plan, answers),
+    senseCatalog: catalog ?? null, answer: null, timer: null};
 }
 
 const senseText = value => typeof value === "string" && !!value.trim();

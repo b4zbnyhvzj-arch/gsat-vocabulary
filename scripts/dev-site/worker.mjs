@@ -53,7 +53,7 @@ export default {
     if (path === "dev-version.json") return Response.json({commit:sha || baseline,connected},{headers});
     let body;
     // Never proxy a private bank or injected environment. Static assets are bundled.
-    if (sha && sha !== baseline && (/\.(js|html|css|webmanifest)$/.test(path) || path === "data/study-content.json")
+    if (sha && sha !== baseline && (/\.(js|html|css|webmanifest)$/.test(path) || ["data/study-content.json","data/meaning-answers.json"].includes(path))
         && path !== "environment.js") {
       try {
         const response = await fetch("https://raw.githubusercontent.com/" + repo + "/" + sha + "/" + path,

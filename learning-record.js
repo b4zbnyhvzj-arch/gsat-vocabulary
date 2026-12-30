@@ -1,7 +1,9 @@
+import {matchMeaning} from "./meaning-match.js";
 // Only this boundary turns an actual response into evidence. UI supplies no score.
 export const skills = ["en-zh", "zh-en", "spelling", "cloze", "context-sense"];
-// Passed instead of an option index when the learner is not sure.
-export const UNSURE = "unsure";
+// Passed instead of an option index or a text when the learner is not sure. Only the
+// button can pass it: no typed text is ever the same.
+export const UNSURE = Symbol("unsure");
 export const UNSURE_TEXT = "不確定";
 export const senseKey = ({wordId, partOfSpeech, meaning}) =>
   JSON.stringify([wordId, partOfSpeech ?? null, meaning ?? null]);
@@ -30,8 +32,43 @@ export function firstEncounter(e) {
     (e.attempt == null || e.attempt === 0) && typeof e.isCorrect === "boolean";
 }
 
+// Typing the Chinese meaning. The answer belongs to the sense it fits, which can sit in
+// another row with the same spelling. `claim` is the sense the learner says they meant
+// after a miss. See question.missed for the sense that a miss or an unsure answer goes to.
+function recordMeaning(question, response, {sessionId, mode, hinted = false, now = Date.now(), elapsedMs = 0, claim}) {
+  const {id, english, targets, attempt} = question, unsure = response === UNSURE && claim === undefined;
+  if (![id, sessionId, mode, english, unsure ? UNSURE_TEXT : response].every(text) || response.length > 200 || typeof hinted !== "boolean" ||
+      !Number.isInteger(attempt) || attempt < 0 || !Number.isFinite(now) || !Number.isFinite(elapsedMs) || elapsedMs < 0 ||
+      !Array.isArray(targets) || !targets[question.missed] || (claim !== undefined && !targets[claim]) ||
+      !targets.every(t => [t.wordId, t.unitId, t.pos, t.meaning].every(text))) throw Error("作答資料不完整。");
+  const hit = unsure ? -1 : claim ?? matchMeaning(response, targets);
+  const {wordId, unitId, pos, meaning, textbook, material} = targets[hit < 0 ? question.missed : hit];
+  return {...(unsure && {unsure: true}), ...(claim !== undefined && {claimed: true}), version: 2, id, sessionId, mode, wordId, unitId,
+    textbook: textbook ?? null, material: material ?? null, skill: "meaning", meaning, partOfSpeech: pos,
+    attempt, first: attempt === 0, hinted, isCorrect: hit >= 0, correctAnswer: meaning,
+    userAnswer: unsure ? UNSURE_TEXT : response, selectedWordId: null, at: new Date(now).toISOString(),
+    elapsedMs: Math.round(elapsedMs), position: null, correct: null, prompt: english, choices: []};
+}
+
+// Versions before 0.19.35 refuse the whole history if one answer has a skill they do not
+// know, or a spelling answer marked unsure. So these answers are stored as spelling with a
+// mark of their own, and as not the first try. Those versions list them under the same sense,
+// but neither raise nor lower a level by them: a first try would lower the one of real spelling.
+export function storedEvent(event) {
+  if (event.skill !== "meaning") return event;
+  const {unsure, ...rest} = event;
+  return {...rest, skill: "spelling", first: false, input: unsure ? "meaning-unsure" : "meaning"};
+}
+function fromStored(event) {
+  if (event.skill !== "spelling" || !["meaning", "meaning-unsure"].includes(event.input)) return event;
+  const {input, ...rest} = event;
+  return {...rest, skill: "meaning", first: rest.attempt === 0, ...(input === "meaning-unsure" && {unsure: true})};
+}
+
 export function recordAnswer(question, response, {sessionId, mode, hinted = false,
-  now = Date.now(), elapsedMs = 0} = {}) {
+  now = Date.now(), elapsedMs = 0, claim} = {}) {
+  if (question.skill === "meaning")
+    return recordMeaning(question, response, {sessionId, mode, hinted, now, elapsedMs, claim});
   const {id, wordId, unitId, skill, meaning, partOfSpeech, textbook, material, attempt, options} = question;
   if (![id, wordId, unitId, sessionId, mode, meaning].every(text) || !skills.includes(skill) ||
       !Number.isInteger(attempt) || attempt < 0 || typeof hinted !== "boolean" ||
@@ -95,7 +132,7 @@ export function requestBatch(items, limit = 1500000) {
 // Preserve the existing 15-column export. Never infer an option ID from text.
 // Every version of the sync service accepts answers with both option numbers.
 export const acceptedByService = row => row[8] !== null && row[10] !== null;
-// Spelling has no option numbers and an unsure answer has no selected one. Only
+// A typed answer has no option numbers and an unsure answer has no selected one. Only
 // a newer service takes them, and one bad row refuses its whole batch, so this
 // repeats that service's complete rule for them.
 export function acceptedWithBlanks(row) {
@@ -129,9 +166,9 @@ function validSenseEvent(e) {
 
 export function readEvent(entry) {
   if (entry?.event) {
-    const e = entry.event;
+    const e = fromStored(entry.event);
     if (e.version !== 2 || !text(e.id) || e.id !== entry.id || !text(e.wordId) ||
-        !skills.includes(e.skill) ||
+        !(skills.includes(e.skill) || e.skill === "meaning") ||
         (e.unsure !== undefined && (e.unsure !== true || e.isCorrect !== false ||
           e.skill === "spelling" || e.selectedWordId !== null || (e.evidence?.selectedSenseId ?? null) !== null)) ||
         ((e.evidence !== undefined || e.skill === "context-sense") && !validSenseEvent(e)) ||

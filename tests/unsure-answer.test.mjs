@@ -39,7 +39,7 @@ test("an unsure answer is never correct and is never recorded as a chosen option
 
 test("typing the word unsure in a spelling question stays an ordinary answer", () => {
   const q = question("q", {skill: "spelling", options: [], english: "unsure"});
-  const e = answer(q, UNSURE);
+  const e = answer(q, "unsure");
   assert.equal(e.isCorrect, true);
   assert.equal(e.unsure, undefined);
 });

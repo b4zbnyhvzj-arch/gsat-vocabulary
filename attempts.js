@@ -1,6 +1,6 @@
 // Keep DB v1 for rollback. Existing string keys are attempts. Array keys hold
 // local metadata only and never enter the pending index or attempt export.
-import {readEvent, exportRow, skillKey, senseSkillKey, acceptedByService, acceptedWithBlanks, requestBatch} from "./learning-record.js";
+import {readEvent, storedEvent, exportRow, skillKey, senseSkillKey, acceptedByService, acceptedWithBlanks, requestBatch} from "./learning-record.js";
 
 let database;
 function open() {
@@ -39,9 +39,51 @@ export async function pending() {
   return requestBatch(rows.filter(r=>acceptedByService(r.row)));
 }
 // Only call the result sendable after the service has said it accepts them.
-export const heldEvents = async () => requestBatch(
-  (await transaction(s=>s.index("pending").getAll(HELD),"readonly")).filter(r=>acceptedWithBlanks(r.row)));
-export const markSent=events=>transaction(s=>{for (const e of events) s.put({...e,pending:0});});
+// The service can never change a row it has. So a missed meaning that the learner may still
+// correct (`appeal`) stays here until they move on, or this long after a page was closed.
+// `open` is the one on screen now.
+const APPEAL_MS = 600000;
+export const heldEvents = async open => {
+  const final = [];
+  // Read and closed in one transaction, so that a correction comes either before it, and is
+  // sent, or after it, and is refused. What is sent is always what is stored.
+  await transaction(s=>{
+    const request=s.index("pending").getAll(HELD);
+    request.onsuccess=()=>{
+      for (const {appeal,...row} of request.result) {
+        if (appeal && (row.id===open || Date.now()-Date.parse(row.event.at)<=APPEAL_MS)) continue;
+        if (appeal) s.put(row);
+        if (acceptedWithBlanks(row.row)) final.push(row);
+      }
+    };
+  });
+  return requestBatch(final);
+};
+// From here on the answer is final.
+export const closeAppeal = id => transaction(s=>{
+  const request=s.get(id);
+  request.onsuccess=()=>{
+    if (!request.result?.appeal) return;
+    const {appeal,...row}=request.result;
+    s.put(row);
+  };
+});
+// Takes only rows that are still what was sent out of the queue, and says how many.
+export async function markSent(events) {
+  let marked = 0;
+  await transaction(s=>{
+    for (const sent of events) {
+      const request=s.get(sent.id);
+      request.onsuccess=()=>{
+        const now=request.result;
+        if (!now || JSON.stringify(now.row)!==JSON.stringify(sent.row)) return;
+        s.put({...now,pending:0});
+        marked++;
+      };
+    }
+  });
+  return marked;
+}
 export const historyRows=()=>transaction(s=>s.getAll(IDBKeyRange.upperBound([],true)),"readonly");
 export const pendingCount=()=>transaction(s=>s.index("pending").count(READY),"readonly");
 export const heldCount=()=>transaction(s=>s.index("pending").count(HELD),"readonly");
@@ -49,6 +91,8 @@ const get = key => transaction(s => s.get(key), "readonly");
 const meta = (revision, key) => ["review-v1", revision ?? "", key];
 const sessionKey = revision => meta(revision, "session");
 export const eventSequence = async revision => (await get(meta(revision, "sequence")))?.value ?? 0;
+// Counts the changes made to the newest answer. Its sequence stays the same.
+export const sequenceEdits = async revision => (await get(meta(revision, "sequence")))?.edits ?? 0;
 export const loadReview = async revision => (await get(sessionKey(revision)))?.value ?? null;
 // Only one review is unfinished at a time, in either format. `endOther` ends the one in
 // the other format in the same transaction, so a failure keeps the old review.
@@ -86,6 +130,15 @@ export async function loadQuiz(revision) {
   return {plan, answers};
 }
 
+// The stored answers to these questions, in the same order, without those not answered yet.
+export async function answersTo(revision, ids) {
+  const rows = [];
+  await transaction(s => ids.forEach((id, i) => {
+    s.get(id).onsuccess = ({target}) => { rows[i] = target.result; };
+  }), "readonly");
+  return rows.filter(row => row && (row.revision ?? null) === revision).map(readEvent).filter(Boolean);
+}
+
 export async function eventsFor(revision) {
   return (await historyRows()).filter(row => (row.revision ?? null) === revision)
     .map(readEvent).filter(Boolean).sort((a,b) => (a.order ?? 0) - (b.order ?? 0) || Date.parse(a.at) - Date.parse(b.at));
@@ -110,7 +163,7 @@ export async function finishAnswer(storage, studyKey) {
 }
 
 export async function commitAnswer({storage, studyKey, revision, event, alias, upload,
-  before, after, session, schedule, sense}) {
+  before, after, session, schedule, sense, appeal}) {
   if (Boolean(event.evidence) !== Boolean(sense) ||
       (sense && (!readEvent({id:event.id,event}) || sense.guard.revision !== revision)))
     throw Error("作答詞義版本不符。");
@@ -128,7 +181,8 @@ export async function commitAnswer({storage, studyKey, revision, event, alias, u
   storage.setItem(marker, event.id);
   const write = s => {
     if (order === 1) s.add({id: meta(revision, "before-v2"), raw: before});
-    s.add({id: event.id, revision, pending: queue, row, event: {...event, order, schedule: state}});
+    s.add({id: event.id, revision, pending: queue, row, event: storedEvent({...event, order, schedule: state}),
+      ...(appeal && {appeal: {...appeal, schedule: prior ?? null}})});
     s.put({id: sequence, value: order});
     s.put({id: head, value: state});
     if (!sense && session) s.put({id: sessionKey(revision), value: session});
@@ -154,6 +208,50 @@ export async function commitAnswer({storage, studyKey, revision, event, alias, u
     });
   });
   await finishAnswer(storage, studyKey);
+  return state;
+}
+
+export async function openAppeal(revision, id) {
+  const row = await get(id);
+  return row?.appeal && (row.revision ?? null) === revision ? {appeal: row.appeal, event: readEvent(row)} : null;
+}
+// The learner says that the newest answer, a miss, was right. The answer is replaced in its
+// place: same ID, order and time. The schedule goes back to what it was before the miss.
+const closed = () => Object.assign(Error("這一題已經不能改判。"), {code: "appeal-closed"});
+export async function reviseAnswer({storage, studyKey, revision, event, alias, before, after, schedule}) {
+  const sequence = meta(revision, "sequence"), head = meta(revision, "skill:" + skillKey(event));
+  const [row, counter, own] = await Promise.all([get(event.id), get(sequence), get(head)]);
+  const old = row && readEvent(row);
+  if (!row?.appeal || old.isCorrect || row.event.order !== counter?.value) throw closed();
+  const missed = meta(revision, "skill:" + skillKey(old));
+  const prior = String(missed) === String(head) ? row.appeal.schedule : own;
+  const state = schedule(prior?.value, event);
+  // Its own name: the image of the miss, under the plain ID, must not be taken for this one.
+  const step = event.id + ":revised";
+  storage.setItem(marker, step);
+  let late = false;
+  await transaction(s => {
+    const latest = s.get(event.id), senseHead = s.get(headKey(revision));
+    const bindings = s.getAll(prefixRange(["sense-v1", revision ?? "", "binding"]));
+    bindings.onsuccess = () => {
+      if (!latest.result?.appeal) { late = true; return s.transaction.abort(); }
+      s.put({id: event.id, revision, pending: latest.result.pending, row: exportRow(event, alias),
+        event: storedEvent({...event, order: old.order, schedule: state})});
+      if (row.appeal.schedule) s.put(row.appeal.schedule); else s.delete(missed);
+      s.put({id: head, value: state});
+      s.put({...counter, edits: (counter.edits ?? 0) + 1});
+      s.put({id: redo, eventId: step, before, after});
+      // It may have been bound to the sense of the miss already. The next sync binds it again.
+      for (const record of bindings.result) if (record.value.some(b => b.eventId === event.id)) {
+        s.put({...record, value: record.value.filter(b => b.eventId !== event.id)});
+        if (senseHead.result) s.put({...senseHead.result, value: {...senseHead.result.value, needsBinding: true}});
+      }
+    };
+  }).catch(error => { throw late ? closed() : error; });
+  // The answer is right from here on, whatever happens to the study record. The next access
+  // under the lock finishes that, so asking again is enough.
+  try { await finishAnswer(storage, studyKey); }
+  catch (cause) { throw Object.assign(Error("已改成答對，但成績還沒有更新。", {cause}), {code: "revision-unfinished"}); }
   return state;
 }
 

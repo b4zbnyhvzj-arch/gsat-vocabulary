@@ -126,6 +126,7 @@ function sharedTabs() {
     savedQuiz: async () => slot,
     attempt: async id => history.get(id) ?? null,
     saveQuiz: async plan => { slot = plan; },
+    answersTo: async ids => ids.map(id => history.get(id)).filter(Boolean),
     loadQuiz: async () => {
       if (!slot) return null;
       const answers = [];

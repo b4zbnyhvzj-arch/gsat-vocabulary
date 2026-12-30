@@ -396,7 +396,7 @@ export function resolveEvent(event,catalog) {
   }
   const gloss = event.meaning ?? (event.skill==="zh-en" ? event.prompt :
     event.skill==="en-zh" ? event.correctAnswer : null);
-  if (!text(gloss) || !["en-zh","zh-en","spelling"].includes(event.skill)) return null;
+  if (!text(gloss) || !["en-zh","zh-en","spelling","meaning"].includes(event.skill)) return null;
   const matches = entries.filter(e=>e.state!=="pending" && e.fingerprints.some(fp=>{
     const [, ,pos,meaning] = JSON.parse(fp);
     return (!event.partOfSpeech || pos===event.partOfSpeech) && meaning===normalizeGloss(gloss);
