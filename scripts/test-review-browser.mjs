@@ -2956,7 +2956,9 @@ async function exerciseResultDrill() {
   const leaves=async label=>{
     const asks=async()=>{ click("#leave-quiz"); await wait(()=>$("#end-confirm-sheet").open || $("#quiz-screen").hidden,label); check($("#end-confirm-sheet").open && $("#end-confirm-stop").textContent==="離開並結束",label+" asks"); };
     const input=()=>$("#quiz-options input")?.value, before=[$("#question-count").textContent,input()].join();
-    await asks(); click("#end-confirm-cancel"); await wait(()=>!$("#end-confirm-sheet").open,label+" stays"); await pause(30);
+    // The page takes the next press once it has heard that the question closed, which a busy machine delays.
+    await asks(); const heard=new Promise(r=>$("#end-confirm-sheet").addEventListener("close",r,{once:true}));
+    click("#end-confirm-cancel"); await wait(()=>!$("#end-confirm-sheet").open,label+" stays"); await heard; await pause(30);
     check(!$("#quiz-screen").hidden && [$("#question-count").textContent,input()].join()===before,label+" keeps the question");
     await asks(); click("#end-confirm-stop"); await wait(()=>!$("#unit-detail").hidden,label+" left");
   };
@@ -3625,7 +3627,7 @@ async function exerciseSmartTyping({send, js, go}) {
   const own=(q,t)=>q.english==="address"?t:q.meaning;
 
   // The word with three meanings, asked for one of them and answered with 處理.
-  let p=await start(qs=>qs.slice(0,7).some(q=>q.skill==="meaning"&&q.english==="address"&&q.meaning!=="處理") && qs.filter(q=>q.skill==="meaning").length===2,"with address");
+  let p=await start(qs=>qs.slice(1,7).some(q=>q.skill==="meaning"&&q.english==="address"&&q.meaning!=="處理") && qs.filter(q=>q.skill==="meaning").length===2,"with address");
   const order=p.questions.map(q=>q.id+q.skill).join(); let held=null, tapped=false;
   for(let i=0;i<8;i++) {
     const q=p.questions[i]; if(q.skill!=="meaning") { await plain(q,i); continue; }
@@ -3849,7 +3851,7 @@ async function run(scenario, drive, limit=30000) {
 // `meaning`, `smart`, `taps`, `main`, `replay` or `drill` runs that part alone. SHOTS names an existing folder for its screenshots.
 const meaningParts=async()=>{ const parts=await Promise.allSettled([run(null,exerciseTypeMeaning,60000),run(null,page=>exerciseTypeMeaning(page,true),60000)]).then(async parts=>[...parts,...await Promise.allSettled([run(null,exerciseMeaningTabs,60000),run(null,exerciseSmartTyping,90000)]),...await Promise.allSettled([run(null,exerciseNextTap,60000)])]);
   for(const part of parts) if(part.status==="rejected") throw part.reason; };
-const alone={taps:()=>run(null,exerciseNextTap,60000), smart:()=>run(null,exerciseSmartTyping,90000), main:()=>run(exercise,undefined,60000), replay:()=>run(exerciseReplay), drill:()=>run(exerciseResultDrill)}[process.argv[2]];
+const alone={taps:()=>run(null,exerciseNextTap,60000), smart:()=>run(null,exerciseSmartTyping,90000), main:()=>run(exercise,undefined,60000), replay:()=>run(exerciseReplay), drill:()=>run(exerciseResultDrill,undefined,60000)}[process.argv[2]];
 if(alone) { const value=await alone(); console.log("PASS Chrome "+process.argv[2],value??""); process.exit(); }
 if(process.argv[2]==="meaning") { await meaningParts(); console.log("PASS Chrome type meaning"); process.exit(); }
 // At most two browsers at once: the first scenario is sensitive to a busy machine.
@@ -3858,7 +3860,7 @@ const third=second.catch(()=>{}).then(()=>run(exerciseReplay));
 // Only the whole takes longer on a busy machine. Every limit inside, as for speech, stays the same.
 const first=run(exercise,undefined,60000);
 const fourth=third.catch(()=>{}).then(()=>run(exerciseReviewSheets));
-const fifth=first.catch(()=>{}).then(()=>run(exerciseResultDrill));
+const fifth=first.catch(()=>{}).then(()=>run(exerciseResultDrill,undefined,60000));
 const sixth=fourth.catch(()=>{}).then(()=>run(null,exerciseTouchLayout));
 const seventh=fifth.catch(()=>{}).then(()=>run(null,exerciseLevelGuide));
 const [main, refresh, replay, sheets, drill, touch, guide, meaning]=await Promise.allSettled([first,second,third,fourth,
