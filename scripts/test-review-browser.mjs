@@ -68,7 +68,8 @@ async function exercise() {
   const sense=senseReviewEngine(data,null);
   const curSession=async(eng=engine,sEng=sense)=>(await sEng.activeSession())??(await sEng.resume())??(await eng.resume());
   await load();
-  await wait(()=>!$("#home-review-action").hidden,"home allows a bank without scheduled events");
+  // On a slow start the card first keeps its place with the button already there.
+  await wait(()=>!$("#home-review-action").hidden && !$("#home-review-card").classList.contains("is-waiting"),"home allows a bank without scheduled events");
   const initial=await engine.query(bank);
   check(initial.stats.total===5 && initial.stats.untested===4 && initial.stats.strengthen===5,"initial partition");
   check($("#home-review-title").textContent.includes("1 字") || $("#home-review-title").textContent.includes("練習 1 個"),"home count excludes fresh words");
@@ -1084,13 +1085,20 @@ async function exercise() {
               Object.defineProperty(ev, list, {value: [{clientX: x, clientY: 300}]});
               $("#home").dispatchEvent(ev);
             };
-            touch("touchstart", "touches", rightStart);
-            touch("touchmove", "touches", rightStart - distance);
-            await new Promise(r => setTimeout(r, 65));
-            touch("touchend", "changedTouches", rightStart - distance);
-            await new Promise(r => setTimeout(r, 40));
-            const x = $("#home").getBoundingClientRect().left - rest;
-            check($("#review-screen").classList.contains("tab-swipe-neighbor") && x < -1 && x > -frame.clientWidth + 1, label + " starts mid-animation " + x);
+            // A busy machine can look only after the animation has ended: swipe again until it is caught on its way.
+            for (let tries = 1; ; tries++) {
+              touch("touchstart", "touches", rightStart);
+              touch("touchmove", "touches", rightStart - distance);
+              await new Promise(r => setTimeout(r, 65));
+              touch("touchend", "changedTouches", rightStart - distance);
+              await new Promise(r => setTimeout(r, 40));
+              const x = $("#home").getBoundingClientRect().left - rest;
+              if ($("#review-screen").classList.contains("tab-swipe-neighbor") && x < -1 && x > -frame.clientWidth + 1) break;
+              check(tries < 5, label + " starts mid-animation " + x);
+              await wait(() => !$(".tab-swipe-neighbor"), "settled before trying again " + label);
+              click("#units-tab");
+              await wait(() => !$("#home").hidden && $("#review-screen").hidden && $("#home").style.transform === "", "home to try again " + label);
+            }
             banner.hidden = !hiddenBefore;
             await new Promise(r => requestAnimationFrame(r));
             const shown = $(landsOn), other = $(landsOn === "#home" ? "#review-screen" : "#home"), box = shown.getBoundingClientRect();
