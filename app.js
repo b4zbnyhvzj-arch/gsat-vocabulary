@@ -12,7 +12,7 @@ import {quizSenseExamples, resolveEvent, senseExamplesFor, normalizeGloss} from 
 import {contrast} from "./confusion.js";
 import {randomId as newRoundId, UNSURE, UNSURE_TEXT} from "./learning-record.js";
 import {pendingCount, heldCount, heldEvents, pending as pendingEvents, markSent, historyRows, closeAppeal} from "./attempts.js";
-import {createMeaningQuiz, otherMeanings, shownPos as meaningPos} from "./meaning-quiz.js";
+import {createMeaningQuiz, meaningForSense, otherMeanings, shownPos as meaningPos} from "./meaning-quiz.js";
 import {isBaseOnlyVerb} from "./verb-lexicon.js";
 import {ADVANCED_QUESTION_TYPE, createAdvancedQuiz, createMixedQuiz, createQuiz, createSpellingQuiz, drawQuestions, optionNote} from "./quiz.js";
 import {createSenseFactory} from "./adaptive-quiz.js";
@@ -101,6 +101,7 @@ const progressBar = document.querySelector("#quiz-progress-bar");
 const optionList = document.querySelector("#quiz-options");
 const nextButton = document.querySelector("#next-question");
 const replayButton = document.querySelector("#replay-question");
+const quizSaid = document.querySelector("#quiz-said");
 const unsureButton = document.querySelector("#unsure-answer");
 const letters = ["A", "B", "C", "D"];
 
@@ -1276,8 +1277,8 @@ const DIRECTION_DESC = {
   zh: "看中文，選英文。",
   en: "看英文，選中文。",
   spelling: "看中文，拼出英文單字。",
-  meaning: "看英文，打出中文意思，意思相近就算對。",
-  adaptive: "依每個詞義的掌握度安排題目，沒練過和答錯的優先。",
+  meaning: "看英文，打出中文意思，意思相近就算對。看完答案，再按「下一題」。",
+  adaptive: "依每個詞義的掌握度安排題目，沒練過和答錯的優先。答對過的意思，有時會請你打出中文。",
 };
 const directions = document.querySelectorAll(".direction input");
 function syncDirections() {
@@ -1738,8 +1739,10 @@ async function beginAdaptiveQuiz(unitId, mixed, mixLimitValue) {
       draws = Object.fromEntries((snap.history.draws ?? []).map(r => [r.unitId, r.wordIds]));
     } catch {}
   }
+  const answers = await loadMeaningAnswers();
   const plan = await senseEngine().plan(bank, {
     unitIds,
+    typed: meaningForSense(bank, { answers, kinds: sheetKinds }),
     limit: mixLimitValue ?? undefined,
     source: { studyRows },
     ...(draws ? { draws } : {}),
@@ -1945,7 +1948,8 @@ function showQuestion() {
     const insight = currentRound.insights?.[question.id];
     const parts = [];
     if (insight?.reason && ADAPTIVE_REASON_LABELS[insight.reason]) parts.push(ADAPTIVE_REASON_LABELS[insight.reason]);
-    if (insight && insight.senseTotal > 1) parts.push(`多義詞第 ${insight.senseIndex}／${insight.senseTotal} 義`);
+    // Any meaning is right when it is typed.
+    if (insight && insight.senseTotal > 1 && !typesMeaning) parts.push(`多義詞第 ${insight.senseIndex}／${insight.senseTotal} 義`);
     document.querySelector("#quiz-coverage").textContent = parts.join(" · ") || `共 ${questions.length} 題`;
   } else {
     if (currentRound.mixed) {
@@ -1975,6 +1979,8 @@ function showQuestion() {
   }
   questionMeaning.lang = currentRound.advanced || currentRound.reverse ? "en" : "zh-Hant";
   nextButton.hidden = true;
+  quizScreen.classList.remove("is-answered");
+  quizSaid.textContent = "";
   // Any other type would say the answer before it is given.
   replayButton.hidden = !currentRound.reverse;
   replayButton.disabled = false;
@@ -2119,15 +2125,19 @@ function fitTyping() {
   // Some phones shrink the page instead, so remember how high it was without the keyboard.
   fitTyping.full = fitTyping.width === window.innerWidth ? Math.max(window.innerHeight, fitTyping.full) : window.innerHeight;
   fitTyping.width = window.innerWidth;
-  const typing = !quizScreen.hidden && round?.meaningMode === true && round.answer === null &&
+  const typing = !quizScreen.hidden && round?.answer === null && round.questions[round.index].skill === "meaning" &&
     document.activeElement === input && view && view.scale < 1.05 && view.height < fitTyping.full - 120;
   quizScreen.classList.toggle("is-typing", Boolean(typing));
+  // 下一題 stays above a keyboard that is still open, or still closing.
+  const covered = view && view.scale < 1.05 ? Math.max(0, window.innerHeight - view.offsetTop - view.height) : 0;
+  quizScreen.style.setProperty("--keyboard", `${covered}px`);
   if (!typing) return;
   const top = document.querySelector(".quiz-prompt").getBoundingClientRect().top;
   const bottom = input.form.getBoundingClientRect().bottom;
   if (top < view.offsetTop || bottom > view.offsetTop + view.height) window.scrollBy(0, top - view.offsetTop - 4);
 }
 window.visualViewport?.addEventListener("resize", fitTyping);
+window.visualViewport?.addEventListener("scroll", fitTyping);
 window.addEventListener("resize", fitTyping);
 optionList.addEventListener("focusin", () => requestAnimationFrame(fitTyping));
 optionList.addEventListener("focusout", () => requestAnimationFrame(fitTyping));
@@ -2328,7 +2338,8 @@ async function answerQuestion(currentRound, index, position) {
       const unitId = question.unitId;
       const score = round.scores.get(unitId) ?? {unitId, totalQuestions: 0, correctCount: 0};
       const id = scoreId(round, unitId);
-      const activeEngine = round.senseMode ? senseEngine() : engine();
+      // A typed meaning can fit any sense of the word, so the word's engine stores it in every round.
+      const activeEngine = round.senseMode && !typesMeaning ? senseEngine() : engine();
       const result = await activeEngine.quiz(question, position, {
         sessionId: round.id, elapsedMs, alias: aliases.get(question.wordId),
         // A typed meaning can fit a sense of another row with the same spelling.
@@ -2345,7 +2356,7 @@ async function answerQuestion(currentRound, index, position) {
             : (round.advanced ? "進階" : round.mixed ? "多單元" : "基礎") + (round.reverse ? " · 英選中" : ""),
       }, {...score, id});
       // Another tab has corrected an earlier answer of this round. Only a typed meaning can be.
-      if (typesMeaning && result.answers.length === index && result.answers.some((e, i) => e.isCorrect !== currentRound.events[i]?.isCorrect))
+      if ((typesMeaning || round.adaptive) && result.answers?.length === index && result.answers.some((e, i) => e.isCorrect !== currentRound.events[i]?.isCorrect))
         Object.assign(currentRound, tally(currentRound.plan, result.answers));
       currentRound.scores.set(unitId, result.snapshot);
       if (result.kept) currentRound.held = true;
@@ -2366,13 +2377,13 @@ async function answerQuestion(currentRound, index, position) {
   flushEvents();
   if (event && Array.isArray(currentRound.events)) currentRound.events.push(event);
   if (!currentRound.isReview || !event.isCorrect) void refreshStudyCache();
-  if (!currentRound.senseMode) senseSyncDue = true;
+  if (!currentRound.senseMode || typesMeaning) senseSyncDue = true;
   invalidateReviewReminder();
   if (round !== currentRound) return;
   const {isCorrect, correct: correctPosition} = event;
   round.answer = isCorrect ? "correct" : "wrong";
   progressBar.value = index + 1;
-  if (typesMeaning) return showMeaningResult(currentRound, index, event, clicked);
+  if (typesMeaning) return showMeaningResult(currentRound, index, event);
   if (spelling) {
     const feedback = document.createElement("div");
     feedback.className = `quiz-spelling-feedback ${isCorrect ? "is-correct" : "is-wrong"}`;
@@ -2521,24 +2532,15 @@ function meaningText({pos, meaning}) {
   return [label, meaning];
 }
 
-// Right with one meaning goes on like 英選中. Everything else waits for 下一題.
-function showMeaningResult(currentRound, index, event, clicked) {
+// Right or wrong, it stays until the learner presses 下一題.
+function showMeaningResult(currentRound, index, event) {
   const question = currentRound.questions[index];
   const others = otherMeanings(question, event);
-  const advance = () => {
-    const saved = performance.now();
-    currentRound.timer = window.setTimeout(() => {
-      if (round !== currentRound || round.index !== index) return;
-      advanceQuestion();
-      if (!production) recordQuizTiming(index, {requested: clicked, reason: "prompt"}, saved);
-    }, 400);
-  };
   const hit = {pos: event.partOfSpeech, meaning: event.meaning};
   const render = (event, extra) => {
     const {isCorrect} = event;
     const feedback = document.createElement("div");
     feedback.className = `quiz-spelling-feedback ${isCorrect ? "is-correct" : "is-wrong"}`;
-    feedback.setAttribute("role", "status");
     const body = document.createElement("div");
     body.className = "quiz-spelling-feedback-body";
     const line = document.createElement("strong");
@@ -2554,21 +2556,29 @@ function showMeaningResult(currentRound, index, event, clicked) {
     feedback.append(isCorrect ? checkIcon("quiz-option-state") : crossIcon("quiz-option-state"), body);
     optionList.replaceChildren(feedback, ...extra);
     showSenseExample(event);
+    // Said before the focus moves to 下一題.
+    const list = [...extra[0]?.querySelectorAll("li") ?? []].map(li => li.textContent).join("、");
+    quizSaid.textContent = `${line.textContent}。${list && `${extra[0].querySelector("p").textContent}：${list}。`}`;
   };
   const wait = answer => {
     round.answer = answer;
     replayButton.hidden = replayButton.disabled = false;
     nextButton.hidden = nextButton.disabled = false;
     nextButton.focus({ preventScroll: true });
+    fitTyping();
+    // Large text or a small screen can leave the answer behind the bar. Moves once, or not at all.
+    const shown = optionList.firstElementChild.getBoundingClientRect();
+    const hidden = shown.bottom + 8 - nextButton.parentElement.getBoundingClientRect().top;
+    if (hidden > 0) window.scrollBy(0, Math.min(hidden, shown.top - 8));
   };
   unsureButton.hidden = true;
   quizScreen.classList.remove("is-typing");
+  quizScreen.classList.add("is-answered");
   window.scrollTo(0, 0);
   if (event.isCorrect) {
     currentRound.correctCount++;
     render(event, others.length ? [meaningList("其他意思", others)] : []);
-    if (others.length) wait("read");
-    else advance();
+    wait("read");
     return;
   }
   currentRound.mistakes.push(missedQuestion(question, event));
@@ -2589,8 +2599,7 @@ function showMeaningResult(currentRound, index, event, clicked) {
     };
     const claim = target => void claimRight(currentRound, index, target, box, revised => {
       render(revised, others.length ? [meaningList("其他意思", otherMeanings(question, revised))] : []);
-      if (others.length) wait("read");
-      else { nextButton.hidden = replayButton.hidden = true; advance(); }
+      wait("read");
     });
     box.append(button(["我其實答對了"], () => {
       if (all.length === 1) return claim(all[0]);
@@ -2679,6 +2688,7 @@ function showSenseExample({wordId, partOfSpeech, meaning}) {
   renderSenseExample(word, sense?.senseId);
 }
 
+const showsTypedMeaning = () => round?.questions[round.index].skill === "meaning" && round.answer !== null;
 const waitsForNext = () => round?.answer === "wrong" || round?.answer === "read";
 
 // Only a question that waits for the user can be replayed.
@@ -5993,8 +6003,19 @@ unsureButton.addEventListener("click", () => {
   if (round) answerQuestion(round, round.index, UNSURE);
 });
 replayButton.addEventListener("click", replayQuestion);
+// A second tap right after 下一題 would land on whatever the next question has there.
+let tappedNext = -Infinity;
+const TAP_AGAIN_MS = 350;
+document.addEventListener("click", event => {
+  if (event.isTrusted && event.detail > 0 && performance.now() - tappedNext < TAP_AGAIN_MS) {
+    event.preventDefault();
+    event.stopPropagation();
+  }
+}, true);
 nextButton.addEventListener("click", () => {
-  if (waitsForNext()) advanceQuestion();
+  if (!waitsForNext()) return;
+  if (showsTypedMeaning()) tappedNext = performance.now();
+  advanceQuestion();
 });
 
 // Keyboard shortcuts in focus quiz mode
@@ -6005,6 +6026,12 @@ document.addEventListener("keydown", event => {
   if (event.metaKey || event.ctrlKey || event.altKey) return;
 
   const key = event.key.toLowerCase();
+  // The Enter that sent the answer, or picked its last characters, must not press anything
+  // on the answer too, however long it is held.
+  if (key === "enter" && showsTypedMeaning() && (event.repeat || event.isComposing || event.keyCode === 229)) {
+    event.preventDefault();
+    return;
+  }
   if (event.target === replayButton && (key === "enter" || key === " ")) return;
   if (round.answer === null && !["spelling", "meaning"].includes(round.questions[round.index].skill)) {
     const map = { "1": 0, "2": 1, "3": 2, "4": 3, a: 0, b: 1, c: 2, d: 3 };

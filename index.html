@@ -166,6 +166,8 @@
               <h3>一個單字有好幾個意思</h3>
               <p>每個意思都有自己的等級。每一個意思都已掌握，整個單字才算已掌握。</p>
               <p class="level-guide-example">例：<span lang="en">address</span> 有「地址」和「處理」兩個意思。「地址」已掌握，「處理」還在鞏固中，整個單字就還是鞏固中，單字卡上會寫「已掌握 1／2 義」。</p>
+              <p>「填中文」只算你寫對的那個意思，智慧測驗裡的填中文題也一樣。其他意思的等級不會變。</p>
+              <p class="level-guide-example">例：智慧測驗想考 <span lang="en">address</span> 的「地址」，你寫「處理」。這樣算答對，但只有「處理」多了 1 次答對，「地址」維持原來的等級。</p>
             </section>
             <section class="level-guide-section">
               <h3>「掌握 40%」是怎麼算的</h3>
@@ -721,6 +723,7 @@
           <h3 id="question-meaning" tabindex="-1" aria-describedby="question-count question-pos"></h3>
         </div>
 
+        <p id="quiz-said" class="visually-hidden" aria-live="polite"></p>
         <div id="quiz-options" class="quiz-options" role="group" aria-labelledby="question-meaning"></div>
         <button id="unsure-answer" type="button" class="btn btn-block quiz-unsure" hidden>不確定</button>
         <p id="quiz-other-senses" class="quiz-other-senses" hidden></p>
@@ -1290,7 +1293,7 @@
             </div>
             <div class="list-row list-row-static">
               <span class="row-label">版本</span>
-              <span class="row-value app-version">v0.19.35</span>
+              <span class="row-value app-version">v0.19.36</span>
             </div>
             <div class="list-row list-row-static">
               <span class="row-label">離線狀態</span>

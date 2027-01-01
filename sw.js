@@ -1,8 +1,8 @@
-const VERSION = "v0.19.35";
+const VERSION = "v0.19.36";
 const CONTENT_REVISION = "unpublished";
 const scope = new URL(self.registration.scope);
 const cachePrefix = `gsat-vocabulary:${scope.href}:`;
-const cacheName = cachePrefix + VERSION + ":shell-r96:official:" + CONTENT_REVISION;
+const cacheName = cachePrefix + VERSION + ":shell-r97:official:" + CONTENT_REVISION;
 // The DEV site puts the commit in front of the version here, and names it on every response.
 const commit = cacheName.slice(cachePrefix.length).match(/^[0-9a-f]{40}(?=:)/)?.[0];
 const index = new URL("./index.html", scope);
@@ -56,9 +56,9 @@ const assetUrls = new Set(assets);
 // Written by scripts/asset-hashes.mjs. A test fails when they do not match the files.
 // hashes:start
 const hashes = {
-  "./index.html": "6ebb1a2e40ab2f3938ae186c143f3fd55847c63b588e24756a9cfebfa11cd6fe",
-  "./style.css": "23bb6605afe3ce390fcc6b040419231c374ca2004bf2542ad26565ee044f5707",
-  "./app.js": "e540839ec8c13e910823e6bc5edcad0d83fd4d07a7b1c2f589d1863c32fb1141",
+  "./index.html": "1ccf0aa3c455df47caba736698309e7af48d0a70243de1fe5029eaaa44e90b8b",
+  "./style.css": "b27a15f172be4d35cf438a7fa08e2a420838bb261be27dc51420b7b627304d2f",
+  "./app.js": "0eea98dbac008371bc893c5e3997434cb8e9107a2c5b564261dde6ff010928ea",
   "./study.js": "823708c5d414668dee4878c818162ebe7772150d5ecd9599571d7c534be4e6d0",
   "./tab-swipe.js": "f0feaad42ba1dc84bcdb9a41e4a34fbf4ac406b3fb05384ec1379ba2fed4be98",
   "./data/study-content.json": "262e2d11a9929555572ae0d889ca31067301ee28da2e64aa8037709486c200aa",
@@ -68,22 +68,22 @@ const hashes = {
   "./attempts.js": "71b010fd26286a559514c2ad66d1f5c6aff2c569feb261cb6842926f887bd27b",
   "./learning-record.js": "f84b3f0f670d3b76c063b7ff12f3b37fa0240b9db662ca512931652d8d22593b",
   "./mastery.js": "d761b22457cd81cfc9f7eb9f7c560d48eb91ac4c4b11c8d36b9966342a425ecf",
-  "./review.js": "86a3520da03777099d1f322a3fce1e36f1827f044bc5d4deb2f6b1e68cf32460",
-  "./review-session.js": "7c2b7fed230534e3210e2c0b54eed45a86345422bf653fb4d48d8908bcc96570",
+  "./review.js": "8901d5f64a149e50f5208a8d257c6a6398e37c2703c1b4ddafc2d8b4d3317435",
+  "./review-session.js": "b68e840427ac063b7f583a54777d94708ca10962ba2ee20af032f789a4f36f92",
   "./sense-model.js": "e70f7217238140ce11eff5dde99a9391ac8076bd87a4d4805b585adb3a6a032c",
   "./sense-migration.js": "1039d6f8ddf5f5b34809961dee5e70de2766c8e51c56b1b5f5dbdfae6db3d9a4",
   "./sense-mastery-config.js": "98843c9c54ee442a913b9aa635f7e9189f3c0126501e6708a1c9452965466a07",
   "./sense-mastery.js": "4e6b5640f849f2a20b5ef11db6c462d0cbaeabb74d7da8e065a20566d658258c",
-  "./adaptive-config.js": "7494265e57f56e8d86041616ee426fe682fa199f19c2ea4607399536441f3045",
-  "./adaptive-quiz.js": "1679b71b384c592d524c423006740f3eae32a69cfdbb877c4ebb935989b3bbe8",
+  "./adaptive-config.js": "de996a718615bf98a98b1e9edeabfa5354a1cd30f03a7aad1ce06848694d9a1c",
+  "./adaptive-quiz.js": "9f7884ddb9e8d69bc8f7adcab0c0081cd8d6b4377782f4156283a4188efe29eb",
   "./sense-review.js": "f08210d6c90e1ef863e65bccf97c963eb374695d63cfaecc3ab7fb3aa7a468ec",
   "./confusion.js": "9b9e5791299d0bf59d5157dc4ec4522df822530fe31903fb534ea023ae9df582",
   "./review-scheduler.js": "aa62c2ac4b253a320fcd12cad87e31cdac5367321bb1484cd26db1995eca6db3",
   "./pronunciation.js": "396f19133c4fce0d5bc6c0c2fb2b123df08308609336de935f4d9b505c2f6d27",
-  "./learning-data.js": "68da4919d2869b3e20770ce4ef62897de0818b626645005af06ff0195eec2ea5",
+  "./learning-data.js": "d40de3e6ffffabbdd47a67fd1d5fa843055b819c1b2ff504141155709a1bf369",
   "./quiz.js": "2272e13702ed1ea42de2c7d9409317fe66b5903a8d34e8febf9ca4a41ce59226",
   "./meaning-match.js": "a7d205f3b1e4dbba3387da3dba1cd327afc3870f7b351f3392f360229cbd4e28",
-  "./meaning-quiz.js": "592930328117e3a50de431ed45849c6e40173a99337ca0bd18ef9443710f46d0",
+  "./meaning-quiz.js": "a41c29be0420276213fd0b24eed0b27e662ff0bdfffe70765498582030036b8b",
   "./official-bank.js": "44ba6d50d6993eafd1f1e04933a74805526a1b84aca9807a6607d8ac19624837",
   "./verb-lexicon.js": "38663021d5ab6cf3e75ec87fea8c681bdc4a3a82abad7f73677bace515ff8b1b",
   "./storage.js": "93a83c5237a413349534d1284879fc9588aba6e28fe6c7afbda2320e9d7fea02",

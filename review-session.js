@@ -78,7 +78,9 @@ export function summary(session, events, catalog = null) {
 // Ordinary quizzes never repeat a question, so the saved questions and the
 // answers so far describe the whole round.
 // Version 2 has questions that versions before 0.19.35 cannot show. They leave it alone.
-export const quizInProgress = saved => [1, 2].includes(saved?.plan?.version) && saved.answers.length > 0 &&
+// Version 3 mixes them with questions about senses, which 0.19.35 cannot either.
+const typedQuestion = q => q.skill === "meaning";
+export const quizInProgress = saved => [1, 2, 3].includes(saved?.plan?.version) && saved.answers.length > 0 &&
   saved.answers.length < saved.plan.questions.length;
 
 export function quizPlan(round, labels) {
@@ -86,7 +88,7 @@ export function quizPlan(round, labels) {
     reverse, questions, insights, mix, beforeStates} = round;
   const levels = beforeStates && new Map(questions.map(q =>
     [q.senseId, {mastery: beforeStates.get(q.senseId)?.mastery ?? 0}]));
-  return structuredClone({version: meaningMode ? 2 : 1, ...(meaningMode && {meaningMode}), id, unitId, advanced, adaptive, spellingMode, senseMode, mixed, mixLimit,
+  return structuredClone({version: meaningMode ? 2 : questions.some(typedQuestion) ? 3 : 1, ...(meaningMode && {meaningMode}), id, unitId, advanced, adaptive, spellingMode, senseMode, mixed, mixLimit,
     reverse, questions, insights, mix, beforeStates: levels, labels});
 }
 
@@ -243,13 +245,14 @@ export function tally(plan, answers) {
 // with nothing left, returns null.
 export function resumeQuiz({plan: saved, answers}, bank, catalog, kinds) {
   const index = answers.length, unanswered = saved.questions.slice(index);
-  const remaining = unanswered.filter(saved.senseMode ? senseQuestionCheck(bank, catalog, kinds) : quizQuestionCheck(bank, kinds));
+  const bySense = saved.senseMode && senseQuestionCheck(bank, catalog, kinds), byWord = quizQuestionCheck(bank, kinds);
+  const remaining = unanswered.filter(q => bySense && !typedQuestion(q) ? bySense(q) : byWord(q));
   const newSkips = unanswered.length - remaining.length;
   if (newSkips && (!(saved.senseMode || saved.meaningMode) || !remaining.length)) return null;
   const plan = newSkips ? {...saved, questions: saved.questions.slice(0, index).concat(remaining)} : saved;
   // Same sense after a sync: answer it against the current catalog.
   const questions = plan.questions.slice(0, index).concat(plan.senseMode
-    ? remaining.map(q => ({...q, generation: catalog.map.generation})) : remaining);
+    ? remaining.map(q => typedQuestion(q) ? q : {...q, generation: catalog.map.generation}) : remaining);
   const {version, labels, ...round} = plan;
   return {...round, plan, newSkips, bankSkipped: newSkips, isReview: false, questions, index, ...tally(plan, answers),
     senseCatalog: catalog ?? null, answer: null, timer: null};

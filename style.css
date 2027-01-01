@@ -1775,6 +1775,25 @@ body.is-selecting .unit-row .row-chevron { display: none; }
 #quiz-screen.is-typing .quiz-spelling-form .btn { width: auto; }
 #quiz-screen.is-typing .quiz-typing-hint { grid-column: 1 / -1; }
 
+/* The answer to a typed meaning stays until 下一題, so that button is always in sight. */
+#quiz-screen.is-answered .quiz-actions {
+  position: sticky;
+  bottom: calc(var(--keyboard, 0px) + env(safe-area-inset-bottom));
+  z-index: 1;
+  padding-block: 10px;
+  background: var(--bg-grouped);
+}
+/* One line each, also with large text, so that the bar leaves room for the answer. */
+#quiz-screen.is-answered .quiz-actions .btn {
+  gap: 0.25rem;
+  min-width: 0;
+  min-height: clamp(44px, 3.125rem, 60px);
+  padding: 0.25rem;
+  font-size: min(1.0625rem, 6.5vw);
+  white-space: nowrap;
+}
+#quiz-screen.is-answered .quiz-actions svg { width: min(1.125rem, 5.5vw); height: min(1.125rem, 5.5vw); }
+
 .quiz-typing-hint {
   margin: 0;
   font-size: 0.875rem;

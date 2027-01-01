@@ -1,6 +1,7 @@
 import {SYNONYM_CONFLICT_GROUPS, ADAPTIVE_CONFIG as config} from "./adaptive-config.js";
 import {quizReadyWords, splitGloss} from "./bank.js";
 import {randomId} from "./learning-record.js";
+import {schoolDay} from "./mastery.js";
 import {documentedForms, isBaseOnlyVerb} from "./verb-lexicon.js";
 
 export {config as ADAPTIVE_CONFIG};
@@ -417,6 +418,48 @@ function available(probe,id,level,state) {
   return fallback ? [fallback] : [];
 }
 
+// Turns about one question in four into typing the meaning. Runs after the senses are chosen,
+// so neither they nor their order depend on it. Takes places spread over the round and never
+// two in a row. With too few familiar senses there are simply fewer.
+function placeTyped(questions,ctx,typed,random) {
+  const size = questions.length, today = schoolDay(ctx.now);
+  const count = of => questions.reduce((map,q)=>map.set(of(q),(map.get(of(q)) ?? 0)+1),new Map());
+  const heads = count(q=>key(q.english)), kinds = count(q=>q.skill);
+  const easy = q => q.skill === "zh-en" || q.skill === "en-zh";
+  // Spelling and sentences never lose more than half of their questions in a round.
+  const spare = new Map([...kinds].map(([skill,n])=>[skill,Math.floor(n/2)]));
+  const ready = questions.map(q=>{
+    const {mastery=0,proof} = ctx.states.get(q.senseId) ?? {};
+    if (mastery < config.typedLevel || heads.get(key(q.english)) > 1) return null;
+    // Only spelling or a sentence can raise such a sense early, unless today's right answer
+    // completes its days, which counts for typing just the same.
+    if (mastery === 2 && !easy(q) && !(proof?.days >= 2 && !proof.tried.has(today))) return null;
+    return typed(q);
+  });
+  const chosen = new Set();
+  const free = i => ready[i] && !chosen.has(i) && !chosen.has(i-1) && !chosen.has(i+1) &&
+    (easy(questions[i]) || spare.get(questions[i].skill) > 0);
+  function take(places) {
+    const first = places.filter(i=>easy(questions[i])), from = first.length ? first : places;
+    if (!from.length) return false;
+    const i = from[Math.min(from.length-1,Math.floor(random()*from.length))], {skill} = questions[i];
+    if (!easy(questions[i])) spare.set(skill,spare.get(skill)-1);
+    chosen.add(i);
+    return true;
+  }
+  const places = [...questions.keys()];
+  const want = Math.max(0,Math.ceil(size/config.typedEvery-.5));
+  for (let n=0;n<want;n++) take(places.filter(i=>Math.floor(i*want/size)===n && free(i)));
+  // A stretch without a familiar sense leaves its place to the one farthest from the others.
+  while (chosen.size < want) {
+    const gap = i => Math.min(...[...chosen].map(c=>Math.abs(c-i)));
+    const open = places.filter(free), widest = Math.max(...open.map(gap));
+    if (!take(open.filter(i=>gap(i)===widest))) break;
+  }
+  return questions.map((q,i)=>chosen.has(i) ? ready[i] : q);
+}
+
+// `scope.typed` makes the typed question for a question about a sense, or null.
 export function planAdaptive(ctx,scope) {
   const {probe,build} = createSenseFactory(ctx);
   const {random=Math.random} = scope;
@@ -482,5 +525,5 @@ export function planAdaptive(ctx,scope) {
     counts.set(item.wordId,round+1);
   }
   const drawnWordIds = Object.fromEntries([...history].map(([id,seen])=>[id,[...seen]]));
-  return {questions,insights,mix,skipped,drawnWordIds,disambiguationMode:disambiguationMode(ctx),status:questions.length ? "active" : "empty"};
+  return {questions:scope.typed ? placeTyped(questions,ctx,scope.typed,random) : questions,insights,mix,skipped,drawnWordIds,disambiguationMode:disambiguationMode(ctx),status:questions.length ? "active" : "empty"};
 }

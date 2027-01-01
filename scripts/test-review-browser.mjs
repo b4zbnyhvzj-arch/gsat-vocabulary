@@ -303,7 +303,7 @@ async function exercise() {
   let stale=false;
   try { await engine.resume(); } catch { stale=true; }
   check(stale,"stale tab permitted");
-  await wait(async()=> (await caches.keys()).some(k=>k.includes("v0.19.35")),"sw install");
+  await wait(async()=> (await caches.keys()).some(k=>k.includes("v0.19.36")),"sw install");
   for(const path of ["review","review-session","mastery","confusion","learning-record","review-scheduler","sense-model","sense-migration","sense-mastery-config","sense-mastery","adaptive-config","adaptive-quiz","sense-review"])
     await wait(async()=>!!await caches.match("/"+path+".js"),"offline "+path);
   await navigator.serviceWorker.ready;
@@ -3350,7 +3350,7 @@ async function exerciseTypeMeaning({send, js, go}, sizesOnly=false) {
     const d=await js(`const d=document.querySelector("#mix-panel").getBoundingClientRect(); return {top:d.top,bottom:d.bottom,height:d.height,wide:innerHeight}`);
     check(d.bottom<=h+1 && d.top>=60 && (font===200 || w!==320 || d.height<=300),`dock height ${w}x${h} ${font} ${JSON.stringify(d)}`); });
   await click("#mix-all"); // units too small for the other kinds were taken off
-  check(await text("#home-direction-desc")==="看英文，打出中文意思，意思相近就算對。","what it is");
+  check(await text("#home-direction-desc")==="看英文，打出中文意思，意思相近就算對。看完答案，再按「下一題」。","what it is");
   // Both units: one question for "address", and it accepts the row of the other unit.
   await click("#mix-start"); await wait("!document.querySelector('#quiz-screen').hidden","mixed start"); check(await count()==="1 / 4","one question for a spelling");
   await click("#leave-quiz"); await wait("!document.querySelector('#home').hidden","home again");
@@ -3388,15 +3388,17 @@ async function exerciseTypeMeaning({send, js, go}, sizesOnly=false) {
     await js(`document.querySelector("#quiz-options input").value=""`); await type(right[w]);
     // Safari: the composition is over already, only the key code is left.
     await enter(229); await pause(60); check((await rows()).length===before && await js(`return !document.querySelector("#quiz-options input").disabled`),"Safari's Enter");
-    if(w==="address") await js("spoken.length=0"); else await js(`spoken.length=0; window.sent=performance.now(); window.moved=0; new MutationObserver((_,o)=>{moved=performance.now()-sent;o.disconnect();}).observe(document.querySelector("#question-count"),{childList:true,characterData:true,subtree:true}); document.querySelector("#result-screen").hidden`);
-    await enter();
+    await js("spoken.length=0"); await enter(); await waits();
+    // One meaning or several, nothing moves on by itself.
+    await pause(w==="harvest"||w==="address"?3000:100); check(await count()===at && await js("return document.activeElement.id")==="next-question","stays on screen "+w);
+    check(await js("return spoken.length")===0,"not read again");
+    const said=await text("#quiz-said"); check(said.startsWith("答對了：") && said.includes("其他意思")===(w==="address"),"said "+said);
     if(w==="address") {
-      await waits(); await pause(700); check(await count()===at,"other meanings stay on screen");
-      check(await js("return spoken.length")===0,"not read again");
       const box=await text("#quiz-options"); check(box.includes("答對了：v.處理") && box.includes("你的作答：應付") && box.includes("其他意思n.地址v.演講") && !box.includes("我其實答對了") && await js(`return document.querySelector("#unsure-answer").hidden`),"other meanings "+box);
       await everySize(null,"right",async()=>{ const o=await js(`return [document.documentElement.scrollWidth-innerWidth,...["#next-question",".quiz-meanings"].map(q=>{const e=document.querySelector(q);e.scrollIntoView({block:"center"});const r=e.getBoundingClientRect();return r.left<0||r.right>innerWidth;})]`); check(o[0]<=0 && !o[1] && !o[2],"right answer fits"); });
       await next();
-    } else if(i<2) { await wait(`document.querySelector("#question-count").textContent!==${JSON.stringify(at)}`,"goes on"); const ms=await js("return moved"); check(ms>=380 && ms<1500,"feedback time "+ms); }
+    } else { const box=await text("#quiz-options"); check(box.includes("答對了") && !box.includes("其他意思"),"no empty list "+box); if(i===1) await enter(); else await next(); }
+    if(i<2) check(await count()===`${i+2} / 3`,"one question further");
   }
   check(seen.slice().sort().join()==="address,harvest,river","no word twice");
   await wait("!document.querySelector('#result-screen').hidden","result"); check(await text("#result-title")==="填中文測驗完成" && await text("#correct-total")==="3 / 3","result");
@@ -3409,7 +3411,7 @@ async function exerciseTypeMeaning({send, js, go}, sizesOnly=false) {
 
   // A miss, the learner's correction, and what is left after it.
   await go(""); await wait("document.querySelector('.unit-row')","home"); await click(".unit-row"); await wait("!document.querySelector('#unit-detail').hidden","unit"); await start();
-  const pass=async w=>{ const at=await count(); await type({address:"地址",harvest:"收穫",river:"河流"}[w]); await enter(); if(w==="address"){ await waits(); await next(); } else await wait(`document.querySelector("#question-count").textContent!==${JSON.stringify(at)}`,"on"); };
+  const pass=async w=>{ const at=await count(); await type({address:"地址",harvest:"收穫",river:"河流"}[w]); await enter(); await waits(); await next(); check(await count()!==at,"on"); };
   await until("address",pass); const at=await count();
   await type("說話"); await enter(); await waits();
   const box=await text("#quiz-options"); check(box.includes("答錯了") && box.includes("你的作答：說話") && box.includes("這些意思都算對n.地址v.處理v.演講") && box.includes("我其實答對了"),"miss "+box);
@@ -3436,16 +3438,16 @@ async function exerciseTypeMeaning({send, js, go}, sizesOnly=false) {
   if(answered<3) {
     check(!saved && (await text("#home .review-resume-meta")).includes("填中文 · 第 "+(answered+1)+" / 3 題"),"offered again "+await text("#home .review-resume-meta"));
     await click("#home .review-resume-banner"); await wait("!document.querySelector('#quiz-screen').hidden","resumed"); await ready(); check(await count()===`${answered+1} / 3`,"same place");
-    while(await js(`return document.querySelector("#result-screen").hidden`)) { const w=await word(), at=await count(); await ready(); await type({harvest:"收穫",river:"河流"}[w]); await enter(); await wait(`document.querySelector("#question-count").textContent!==${JSON.stringify(at)} || !document.querySelector("#result-screen").hidden`,"on"); }
+    while(await js(`return document.querySelector("#result-screen").hidden`)) { const w=await word(), at=await count(); await ready(); await type({harvest:"收穫",river:"河流"}[w]); await enter(); await waits(); await next(); await wait(`document.querySelector("#question-count").textContent!==${JSON.stringify(at)} || !document.querySelector("#result-screen").hidden`,"on"); }
     check(await text("#correct-total")==="3 / 3","the corrected answer counts once as right");
   }
   const total=await study(); check(total.quizResults.length===2 && total.quizResults.every(r=>r.correctCount===r.totalQuestions),"scores "+JSON.stringify(total.quizResults));
 
-  // One meaning: the correction goes on by itself. Unsure is a miss without a correction.
+  // One meaning: the correction stays on screen too. Unsure is a miss without a correction.
   await go(""); await wait("document.querySelector('.unit-row')","home"); await click(".unit-row"); await wait("!document.querySelector('#unit-detail').hidden","unit"); await start();
   for(let i=0;i<3;i++) {
     await ready(); const w=await word(), at=await count();
-    if(w==="river") { await type("大海"); await enter(); await waits(); check((await text("#quiz-options")).includes("正確意思n.河流"),"single meaning"); await click(".quiz-claim-choices .btn"); await wait(`document.querySelector("#question-count").textContent!==${JSON.stringify(at)} || !document.querySelector("#result-screen").hidden`,"goes on after the correction"); }
+    if(w==="river") { await type("大海"); await enter(); await waits(); check((await text("#quiz-options")).includes("正確意思n.河流"),"single meaning"); await click(".quiz-claim-choices .btn"); await waits(); await pause(700); const t=await text("#quiz-options"); check(await count()===at && t.includes("已改成答對") && !t.includes("其他意思"),"stays after the correction "+t); await next(); }
     else if(w==="harvest") { await click("#unsure-answer"); await waits(); const t=await text("#quiz-options"); check(t.includes("不確定，算答錯") && t.includes("n.收穫") && !t.includes("我其實答對了"),"unsure "+t); await enter(); }
     else { await type("亂寫"); await enter(); await waits(); check((await rows()).filter(r=>r.appeal).length===1,"open"); await next(); }
     await wait(`document.querySelector("#question-count").textContent!==${JSON.stringify(at)} || !document.querySelector("#result-screen").hidden`,"next");
@@ -3529,7 +3531,6 @@ async function exerciseMeaningTabs({send, js, go, tab}) {
     self.send=async typed=>{ await self.front(); await self.ready(); await js(`const i=document.querySelector("#quiz-options input"); i.value=${JSON.stringify(typed)}; i.dispatchEvent(new Event("input",{bubbles:true})); i.form.requestSubmit()`); };
     self.miss=async(typed="亂寫")=>{ await self.send(typed); await self.wait(`document.querySelector(".quiz-claim-choices .btn")`,"miss"); };
     self.claim=async()=>{ await self.front(); await self.click(".quiz-claim-choices .btn"); await js(`if(document.querySelector("#quiz-options").textContent.includes("你剛才寫的是")) document.querySelector(".quiz-claim-choices .btn").click()`); };
-    // Right goes on by itself. The word with other meanings waits.
     self.right=async()=>{ await self.ready(); const at=await self.text("#question-count"), w=await self.text("#question-meaning"); await self.send({address:"地址",harvest:"收穫",river:"河流"}[w]); await self.onward(at); };
     self.onward=async at=>{ const gone=`(document.querySelector("#question-count").textContent!==${JSON.stringify(at)} || !document.querySelector("#result-screen").hidden)`;
       await self.wait(`${gone} || (!document.querySelector("#next-question").hidden && !document.querySelector("#next-question").disabled)`,"answered"); if(!await js(`return ${gone}`)) await self.click("#next-question"); await self.wait(gone,"onward"); };
@@ -3579,6 +3580,116 @@ async function exerciseMeaningTabs({send, js, go, tab}) {
   // Nothing was stored: still a miss, and it can be corrected later.
   await A.miss(); await blocked("gsat-vocabulary:answer-redo:v1"); await A.claim(); await A.wait(`document.querySelector("#answer-error").textContent.includes("仍算答錯")`,"not stored"); check(await js(`return !document.querySelector("#next-question").disabled`),"may go on"); await is("1/2","10","miss stands");
   await blocked(null); await A.claim(); await A.wait(`document.querySelector("#quiz-options").textContent.includes("已改成答對") || document.querySelector("#question-count").textContent!=="2 / 3"`,"later"); await A.onward("2 / 3"); await A.right(); await A.result("3 / 3"); const end=await is("3/3","111","all"); check(end.missed===4,"mistakes "+JSON.stringify(end));
+}
+
+// 填中文 inside 智慧測驗, and the keys and taps around 下一題.
+async function exerciseSmartTyping({send, js, go}) {
+  const check=(v,label)=>{if(!v)throw Error("smart typing: "+label)}, pause=ms=>new Promise(r=>setTimeout(r,ms));
+  const wait=async(x,label)=>{ for(let i=0;i<250;i++){ if(await js(`return Boolean(${x})`)) return; await pause(20); }
+    throw Error("smart typing: wait "+label+" "+await js(`return ["#question-count","#answer-error","#quiz-error","#quiz-options"].map(q=>document.querySelector(q)?.textContent).join("/")`)); };
+  const click=q=>js(`const b=document.querySelector(${JSON.stringify(q)}); if(!b||b.disabled||!b.getClientRects().length) throw Error("cannot press ${q}"); b.click()`);
+  const size=(width,height)=>send("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:2,mobile:true});
+  const shot=async name=>{ if(!process.env.SHOTS) return; await pause(200); const {data}=await send("Page.captureScreenshot",{format:"png"}); writeFileSync(join(process.env.SHOTS,name+".png"),Buffer.from(data,"base64")); };
+  const key=(type,extra)=>send("Input.dispatchKeyEvent",{type,key:"Enter",code:"Enter",windowsVirtualKeyCode:13,...extra});
+  const press=()=>key("keyDown",{text:"\r"}), enter=async()=>{ await press(); await key("keyUp"); };
+  const text=q=>js(`return document.querySelector(${JSON.stringify(q)})?.textContent??""`), count=()=>text("#question-count");
+  const plan=()=>js(`return (await import("/attempts.js")).savedQuiz(null)`);
+  const rows=()=>js(`return (await (await import("/attempts.js")).historyRows()).length`);
+  const answered=()=>wait(`!document.querySelector("#next-question").hidden && !document.querySelector("#next-question").disabled`,"answer");
+  const gone=at=>`document.querySelector("#question-count").textContent!==${JSON.stringify(at)} || !document.querySelector("#result-screen").hidden`;
+  const box=()=>wait(`document.querySelector("#quiz-options input")?.disabled===false`,"box");
+  const type=async t=>{ await box(); await js(`document.querySelector("#quiz-options input").focus()`); await send("Input.insertText",{text:t}); };
+  await send("Page.addScriptToEvaluateOnNewDocument",{source:`{ const voice={getVoices:()=>[],cancel(){},speaking:false,pending:false,speak(u){u.onstart?.();setTimeout(()=>u.onend?.(),20);}}; Object.defineProperty(window,"speechSynthesis",{configurable:true,value:voice}); window.confirm=()=>true; }`});
+  await send("Emulation.setFocusEmulationEnabled",{enabled:true}); await size(390,844); await send("Emulation.setTouchEmulationEnabled",{enabled:true});
+  // Every meaning was right on one day, 處理 on two. "fresh" has never been asked.
+  await go("manifest.webmanifest");
+  await js(`localStorage.clear(); const words=[["address","地址；v. 處理；v. 演講"],["harvest","收穫"],["river","河流"],["garden","花園"],["bridge","橋"],["pencil","鉛筆"],["apple","蘋果"],["fresh","新人"]];
+    const bank={schemaVersion:1,units:[{id:"u",name:"第一單元",textbook:"B"}],quizSettings:{wordSettings:{},excludedPairs:[]},words:words.map(([english,meaning])=>({id:english,unitId:"u",english,partOfSpeech:"n.",chineseMeanings:[meaning],source:{material:"s",page:null},verificationStatus:"unverified"}))};
+    localStorage["gsat-vocabulary:bank:v1"]=JSON.stringify(bank); localStorage["gsat:direction"]="adaptive"; localStorage["gsat:auto"]="true";
+    const {createLearningData}=await import("/learning-data.js"),{reviewEngine}=await import("/review.js"),{createMeaningQuiz}=await import("/meaning-quiz.js"), e=reviewEngine(createLearningData(localStorage,navigator.locks),null);
+    let n=0; for(const q of createMeaningQuiz(bank,["u"],{}).questions) for(const t of q.english==="fresh"?[]:[...q.targets,...q.targets.filter(t=>t.meaning==="處理")]) { const id="d"+(++n);
+      await e.quiz({...q,id},t.meaning,{sessionId:id,mode:"填中文",now:Date.now()-86400000*(20-n),upload:false},{id,unitId:"u",totalQuestions:0,correctCount:0}); }`);
+  const open=async()=>{ await go(""); await wait("document.querySelector('.unit-row')","home"); await click(".unit-row"); await wait("!document.querySelector('#unit-detail').hidden","unit"); };
+  // Starts again until the round has the wanted shape: the places are drawn.
+  let unfamiliar="fresh";
+  const start=async(want,label)=>{ for(let i=0;i<60;i++) { await open(); const old=(await plan())?.id; await js(`document.querySelector("#start-quiz").click()`); await wait("!document.querySelector('#quiz-screen').hidden","start");
+      await wait(`(await (await import("/attempts.js")).savedQuiz(null))?.id!==${JSON.stringify(old)}`.replace("(await (await","(await (await"),"saved"); const p=await plan();
+      const typed=p.questions.map(q=>q.skill==="meaning"); check(typed.length===8 && typed.filter(Boolean).length<=2 && !typed.some((t,i)=>t&&typed[i+1]) && !p.questions.some((q,i)=>typed[i]&&q.english===unfamiliar) && p.version===(typed.some(Boolean)?3:1),"plan "+JSON.stringify(p.questions.map(q=>q.english+q.skill)));
+      if(want(p.questions)) return p; } throw Error("smart typing: no round "+label); };
+  const at=i=>`${i+1} / 8`;
+  // Answers a question of another kind. Right ones go on by themselves.
+  const plain=async(q,i,right=true)=>{ await wait(`document.querySelector("#question-count").textContent===${JSON.stringify(at(i))}`,"place "+i);
+    if(q.skill==="spelling") { await type(right?q.english:"nope"); await enter(); } else await js(`document.querySelectorAll("#quiz-options .quiz-option")[${q.options.findIndex(o=>o.isCorrect===right)}].click()`);
+    if(!right) { await answered(); await click("#next-question"); } await wait(gone(at(i)),"goes on by itself "+q.skill); };
+  const own=(q,t)=>q.english==="address"?t:q.meaning;
+
+  // The word with three meanings, asked for one of them and answered with 處理.
+  let p=await start(qs=>qs.slice(0,7).some(q=>q.skill==="meaning"&&q.english==="address"&&q.meaning!=="處理") && qs.filter(q=>q.skill==="meaning").length===2,"with address");
+  const order=p.questions.map(q=>q.id+q.skill).join(); let held=null, tapped=false;
+  for(let i=0;i<8;i++) {
+    const q=p.questions[i]; if(q.skill!=="meaning") { await plain(q,i); continue; }
+    check((await text("#quiz-mode"))==="智慧測驗 · 填中文" && !(await text("#quiz-coverage")).includes("義"),"label "+await text("#quiz-mode")+await text("#quiz-coverage"));
+    if(q.english==="address") {
+      // Left and opened again: the same kinds in the same order.
+      await open(); await wait("!document.querySelector('#unit-detail .quiz-resume').hidden","offer"); await click("#unit-detail .review-resume-banner"); await wait("!document.querySelector('#quiz-screen').hidden","again");
+      check((await plan()).questions.map(q=>q.id+q.skill).join()===order && await count()===at(i),"same round after reload");
+      await type("處理"); const before=await rows();
+      // Enter is held: it sends the answer and nothing more.
+      await press(); for(let k=0;k<25;k++) { await pause(30); await key("rawKeyDown",{autoRepeat:true}); await key("char",{text:"\r",autoRepeat:true}); } await key("keyUp");
+      await answered(); held=await js(`const e=(await (await import("/attempts.js")).historyRows()).find(r=>r.id===${JSON.stringify(q.id)}); return [e.event.meaning,e.event.isCorrect,e.row[3],e.event.evidence===undefined]`);
+      check(await rows()===before+1 && await count()===at(i) && held.join()==="處理,true,自適應,true","held Enter "+held);
+      await pause(3000); const shown=await text("#quiz-options"); check(await count()===at(i) && shown.includes("答對了：v.處理") && shown.includes(q.meaning) && await js("return document.activeElement.id")==="next-question" && await js("return scrollY")===0,"waits "+shown);
+      // The button is in sight without scrolling, at every size, also with a keyboard over the page.
+      for(const [w,h,keyboard] of [[320,568,0],[390,844,0],[667,375,0],[320,568,253],[390,844,336],[667,375,162]]) for(const font of [100,200]) {
+        const label=`${w}x${h}-${keyboard} ${font}`;
+        await size(w,h-keyboard); await js(`document.documentElement.style.fontSize="${font}%"; scrollTo(0,0)`); await pause(200);
+        const see=await js(`const r=document.querySelector("#next-question").getBoundingClientRect(), list=document.querySelector(".quiz-meanings"), hit=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2); list.scrollIntoView({block:"start"}); const l=list.getBoundingClientRect(); scrollTo(0,0);
+          return {ok:r.top>=0&&r.bottom<=innerHeight+.5&&r.left>=0&&r.right<=innerWidth&&r.height>=44&&hit?.id==="next-question",wide:document.documentElement.scrollWidth-innerWidth,list:l.top<innerHeight,bar:document.querySelector(".quiz-actions").offsetHeight/innerHeight,r:[r.top,r.bottom,innerHeight]}`);
+        check(see.ok && see.wide<=0 && see.list && see.bar<(keyboard?.5:.25),`button ${label} ${JSON.stringify(see)}`); await shot(`smart-right-${w}x${h}${keyboard?"-keyboard":""}-${font}`);
+      }
+      await js("document.documentElement.style.fontSize=''"); await size(390,844); await pause(150);
+      // Two quick taps: one question further, and the next one is not answered.
+      const r=await js(`scrollTo(0,0); const r=document.querySelector("#next-question").getBoundingClientRect(); return [r.left+r.width/2,r.top+r.height/2]`), now=await rows();
+      for(const clickCount of [1,2]) for(const type of ["mousePressed","mouseReleased"]) await send("Input.dispatchMouseEvent",{type,x:r[0],y:r[1],button:"left",clickCount}); tapped=true;
+      await pause(300); check(await count()===at(i+1) && await rows()===now,"double tap "+await count()); await pause(150);
+    } else {
+      // With large text on a small phone the verdict is brought into sight, above the button.
+      await size(320,568); await js(`document.documentElement.style.fontSize="200%"`); await type("亂寫"); await enter(); await answered(); await pause(100);
+      const verdict=await js(`const r=document.querySelector(".quiz-spelling-feedback strong").getBoundingClientRect(), y=scrollY, bar=document.querySelector(".quiz-actions").getBoundingClientRect().top; await new Promise(r=>setTimeout(r,300)); return {ok:r.top>=0&&r.bottom<=bar&&scrollY===y,r:[r.top,r.bottom,bar,y,scrollY]}`);
+      check(verdict.ok,"verdict in sight "+JSON.stringify(verdict)); await shot("smart-miss-320x568-200"); await js(`document.documentElement.style.fontSize=""`); await size(390,844); await pause(100);
+      check((await text("#quiz-options")).includes("正確意思") && await text("#quiz-said")!=="","miss"); await click(".quiz-claim-choices .btn");
+      await wait(`document.querySelector("#quiz-options").textContent.includes("已改成答對")`,"claimed"); await pause(700); check(await count()===at(i),"stays after the correction");
+      await enter(); await wait(gone(at(i)),"Enter goes on"); check(i===7 || await count()===at(i+1),"one question "+await count());
+    }
+  }
+  check(held && tapped,"address was asked"); await wait("!document.querySelector('#result-screen').hidden","result"); check(await text("#correct-total")==="8 / 8" && await text("#result-title")==="智慧測驗完成","all right "+await text("#correct-total"));
+  // 處理 has its third day and is listed. The meaning that was asked for is not.
+  await wait("!document.querySelector('#result-adaptive-section').hidden","levels"); const list=await text("#result-adaptive-list"); check(list.includes("v. 處理Lv2 → Lv3") && (list.match(/address/g)??[]).length===1,"levels "+list);
+  check(await js(`const {quizResults,mistakes}=JSON.parse(localStorage["gsat-vocabulary:v1"]); return quizResults.at(-1).correctCount===8 && quizResults.at(-1).totalQuestions===8 && !mistakes.some(m=>m.missCount)`),"score");
+
+  // A typed miss as the last question: the usual button, one result, and the practice asks for that sense.
+  // By now every meaning has had three right days, so any of them may be typed.
+  unfamiliar=null; await js(`const {createLearningData}=await import("/learning-data.js"),{reviewEngine}=await import("/review.js"),{createMeaningQuiz}=await import("/meaning-quiz.js"), e=reviewEngine(createLearningData(localStorage,navigator.locks),null), bank=JSON.parse(localStorage["gsat-vocabulary:bank:v1"]);
+    let n=0; for(const q of createMeaningQuiz(bank,["u"],{}).questions) for(const t of q.targets) for(const day of [40,41]) { const id="e"+(++n); await e.quiz({...q,id},t.meaning,{sessionId:id,mode:"填中文",now:Date.now()-86400000*day,upload:false},{id,unitId:"u",totalQuestions:0,correctCount:0}); }`);
+  p=await start(qs=>qs[7].skill==="meaning","ending typed"); for(let i=0;i<7;i++) { const q=p.questions[i]; if(q.skill!=="meaning") await plain(q,i); else { await type(q.meaning); await enter(); await answered(); await click("#next-question"); } }
+  const last=p.questions[7]; await type("亂寫"); await enter(); await answered(); check(await text("#next-question")==="下一題" && await count()===at(7),"last question"); await shot("smart-last");
+  await click("#next-question"); await wait("!document.querySelector('#result-screen').hidden","end"); check(await text("#correct-total")==="7 / 8","one missed"); await click("#result-drill-mistakes");
+  await wait("!document.querySelector('#quiz-screen').hidden","practice"); const session=await js(`const {createLearningData}=await import("/learning-data.js"),{senseReviewEngine}=await import("/review.js"); return senseReviewEngine(createLearningData(localStorage,navigator.locks),null).activeSession()`);
+  check(session.questions.length===1 && session.questions[0].senseId===last.senseId && session.mode==="drill","practice "+JSON.stringify(session.questions.map(q=>q.meaning)));
+
+  // The same round in two tabs: a correction made here counts there, and comes too late once the other has gone on.
+  const tabs=await js(`const {createLearningData}=await import("/learning-data.js"),R=await import("/review.js"),{meaningForSense}=await import("/meaning-quiz.js"), bank=JSON.parse(localStorage["gsat-vocabulary:bank:v1"]), out=[], kinds=new Map();
+    const engines=()=>{ const d=createLearningData(localStorage,navigator.locks); return {word:R.reviewEngine(d,null),sense:R.senseReviewEngine(d,null)}; }, a=engines(), b=engines(); await a.sense.abandon();
+    for(const first of ["claim","answer"]) for(const good of [true,false]) {
+      const made=await a.sense.plan(bank,{unitIds:["u"]}), [x,y]=made.questions, pick=y.skill==="spelling"?good?y.english:"no":y.options.findIndex(o=>o.isCorrect===good), q=meaningForSense(bank,{kinds})(x), id="t"+first+good, plan=R.quizPlan({id,unitId:"u",adaptive:true,senseMode:true,mixed:null,questions:[q,y]},{});
+      await a.word.saveQuiz(plan,(await a.word.loadQuiz())?.plan.id); const context=index=>({sessionId:id,mode:"自適應",kinds,keep:{plan,index,held:index>0}}), zero={id,unitId:"u",totalQuestions:0,correctCount:0};
+      await a.word.quiz(q,"亂寫",context(0),zero); const stale={...zero,totalQuestions:1}; // what the other tab remembers
+      const claim=()=>a.word.claimMeaning(q,q.missed,{sessionId:id,resultId:id}).then(e=>e.isCorrect,e=>e.code), answer=()=>b.sense.quiz(y,pick,context(1),stale);
+      let r,c; if(first==="claim") { c=await claim(); r=await answer(); } else { r=await answer(); c=await claim(); }
+      const result=JSON.parse(localStorage["gsat-vocabulary:v1"]).quizResults.find(r=>r.id===id), want=(first==="claim"?1:0)+Number(good);
+      out.push(c===(first==="claim"?true:"appeal-closed") && r.snapshot.correctCount===want && result.correctCount===want && result.totalQuestions===2 && r.answers.length===1); }
+    return out`);
+  check(tabs.length===4 && tabs.every(Boolean),"two tabs "+tabs);
 }
 
 // Hands the page to `drive` through the DevTools protocol.
@@ -3668,8 +3779,9 @@ async function run(scenario, drive, limit=30000) {
 }
 
 // `meaning` runs that part alone. SHOTS names an existing folder for its screenshots.
-const meaningParts=async()=>{ const parts=await Promise.allSettled([run(null,exerciseTypeMeaning,60000),run(null,page=>exerciseTypeMeaning(page,true),60000)]).then(async parts=>[...parts,...await Promise.allSettled([run(null,exerciseMeaningTabs,60000)])]);
+const meaningParts=async()=>{ const parts=await Promise.allSettled([run(null,exerciseTypeMeaning,60000),run(null,page=>exerciseTypeMeaning(page,true),60000)]).then(async parts=>[...parts,...await Promise.allSettled([run(null,exerciseMeaningTabs,60000),run(null,exerciseSmartTyping,90000)])]);
   for(const part of parts) if(part.status==="rejected") throw part.reason; };
+if(process.argv[2]==="smart") { await run(null,exerciseSmartTyping,90000); console.log("PASS Chrome smart typing"); process.exit(); }
 if(process.argv[2]==="meaning") { await meaningParts(); console.log("PASS Chrome type meaning"); process.exit(); }
 // At most two browsers at once: the first scenario is sensitive to a busy machine.
 const second=run(exerciseReviewRefresh);
@@ -3692,6 +3804,6 @@ if(sheets.status==="fulfilled") console.log("PASS Chrome review sheets: focus, d
 if(drill.status==="fulfilled") console.log("PASS Chrome result practice: ordinary mistakes, phrases, over an older review, left out words named; every early end asks first");
 if(touch.status==="fulfilled") console.log("PASS Chrome as a phone: swipe right keeps the page width, home opens without a jump, back to the same place, options keep their size");
 if(guide.status==="fulfilled") console.log("PASS Chrome level guide at 320px: home, review, card, settings, never by itself, nothing behind it moves");
-if(meaning.status==="fulfilled") console.log("PASS Chrome type meaning: input method, sizes, keyboard, stop or go on, correction kept once, resume, unsure");
+if(meaning.status==="fulfilled") console.log("PASS Chrome type meaning: input method, sizes, keyboard, every answer waits, correction kept once, resume, unsure; inside the smart quiz: held Enter, double tap, sizes, reload, levels, practice, two tabs");
 for(const result of [main,refresh,replay,sheets,drill,touch,guide,meaning]) if(result.status==="rejected") { console.error("FAIL",result.reason); process.exitCode=1; }
 process.exit(); // everything above has ended

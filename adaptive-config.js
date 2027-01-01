@@ -4,6 +4,8 @@ export const ADAPTIVE_CONFIG = Object.freeze({
   skills: Object.freeze([
     ["zh-en"], ["zh-en", "en-zh", "context-sense"], ["spelling", "context-sense"], ["context-sense"]
   ].map(Object.freeze)),
+  // One question in `typedEvery` asks to type the meaning, from level `typedLevel` on.
+  typedEvery: 4, typedLevel: 2,
   recentDays: 7, errorBoost: 2, ageDays: 14, importanceGain: 0.5, gap: 2, options: 4
 });
 

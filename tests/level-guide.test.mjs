@@ -129,6 +129,10 @@ test("a word with several meanings", () => {
   const rows = [of("地址", 0), of("地址", 1), of("地址", 2), of("處理", 2)];
   const some = look(rows, "address");
   assert.deepEqual([some.view.senses.map(s => s.level), some.view.mastered, some.view.total, some.item.category], [[3, 2], 1, 2, "consolidating"]);
+  says("「填中文」只算你寫對的那個意思，智慧測驗裡的填中文題也一樣。其他意思的等級不會變。");
+  const typed = look([...rows.slice(0, 2), right(3, {wordId: "address", meaning: "處理", skill: "meaning", mode: "自適應"})], "address");
+  assert.deepEqual(typed.view.senses.map(s => s.level), [2, 2]);
+  assert.deepEqual(look([right(0, {wordId: "address", meaning: "處理", skill: "meaning", mode: "自適應"})], "address").view.senses.map(s => s.level), [0, 2]);
   const all = look([...rows, of("處理", 3), of("處理", 4)], "address");
   assert.deepEqual([all.view.mastered, all.item.category], [2, "mastered"]);
 });

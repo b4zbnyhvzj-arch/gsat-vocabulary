@@ -379,6 +379,16 @@ async function checkPlace(store, keep) {
 const samePrefix = (a, b, length) =>
   a.questions.length >= length && b.questions.slice(0, length).every((q, i) => q.id === a.questions[i].id);
 
+// Another tab can have corrected an earlier answer of this round. So the score comes
+// from the stored answers, not from what the page remembers.
+async function scoreSoFar(store, keep, q, progress) {
+  const answers = keep ? await store.answersTo(keep.plan.questions.slice(0, keep.index).map(q => q.id)) : [];
+  const inUnit = new Set(keep?.plan.questions.filter(x => x.unitId === q.unitId).map(x => x.id));
+  const own = answers.filter(e => inUnit.has(e.id));
+  return {answers, known: keep ? {...progress, totalQuestions: own.length, correctCount: own.filter(e => e.isCorrect).length} : progress};
+}
+const typedQuestion = q => q.skill === "meaning";
+
 // Another tab can change the bank while a question is on screen. Read under the lock
 // that stores the answer, and built again only when the stored bank differs.
 const bankChecks = new WeakMap(), pageChecks = new WeakMap();
@@ -530,7 +540,8 @@ export function reviewEngine(data, revision, policy = schedule) {
     // Never overwrites answered progress unless it is the round the learner gave up.
     saveQuiz: (plan, replacing = null, kinds) => locked(async store => {
       // Built before the first answer, so that no answer waits for it.
-      if (!plan.senseMode) storedBankCheck(data, store, quizQuestionCheck, kinds)?.(plan.questions[0]);
+      const first = plan.senseMode ? plan.questions.find(typedQuestion) : plan.questions[0];
+      if (first) storedBankCheck(data, store, quizQuestionCheck, kinds)?.(first);
       const saved = await store.loadQuiz();
       if (quizInProgress(saved) && ![plan.id, replacing].includes(saved.plan.id)) return false;
       await store.saveQuiz(plan);
@@ -563,14 +574,10 @@ export function reviewEngine(data, revision, policy = schedule) {
         await checkPlace(store, keep);
         const fits = storedBankCheck(data, store, quizQuestionCheck, context.kinds);
         // Names every question left that changed, so that the rest can be continued later.
+        // In a round by sense, this check knows only the typed ones.
         if (fits && !fits(q)) throw Object.assign(Error(BANK_CHANGED), {code: "bank-changed",
-          dropped: keep ? keep.plan.questions.slice(keep.index).filter(q => !fits(q)).map(q => q.id) : [q.id]});
-        // Another tab can have corrected an earlier answer of this round. So the score comes
-        // from the stored answers, not from what the page remembers.
-        const answers = keep ? await store.answersTo(keep.plan.questions.slice(0, keep.index).map(q => q.id)) : [];
-        const inUnit = new Set(keep?.plan.questions.filter(x => x.unitId === q.unitId).map(x => x.id));
-        const own = answers.filter(e => inUnit.has(e.id));
-        const known = keep ? {...progress, totalQuestions: own.length, correctCount: own.filter(e => e.isCorrect).length} : progress;
+          dropped: keep ? keep.plan.questions.slice(keep.index).filter(q => (!keep.plan.senseMode || typedQuestion(q)) && !fits(q)).map(q => q.id) : [q.id]});
+        const {answers, known} = await scoreSoFar(store, keep, q, progress);
         const snapshot = {...known, completedAt: event.at, totalQuestions: known.totalQuestions + 1,
           correctCount: known.correctCount + Number(event.isCorrect)};
         await store.commit({event, snapshot, alias: context.aliasOf?.(event.wordId) ?? context.alias, upload: context.upload, schedule: policy});
@@ -723,7 +730,9 @@ export function senseReviewEngine(data, revision, policy = schedule) {
       if (!evidence.catalog) return adaptiveSummary(states, states, answers);
       const own = new Set((answers ?? []).map(e => e.id));
       const before = replaySenses({...evidence, events: evidence.events.filter(e => !own.has(e.id))});
-      return adaptiveSummary(before, states, answers);
+      // A typed answer names no sense. It counts for the one it was matched to.
+      const bound = new Map(evidence.bindings.map(b => [b.eventId, b.senseId]));
+      return adaptiveSummary(before, states, answers?.map(e => e.evidence ? e : {...e, senseId: bound.get(e.id)}));
     }),
 
     start: (bank, options = {}) => data.withSense(null, async tx => {
@@ -854,11 +863,14 @@ export function senseReviewEngine(data, revision, policy = schedule) {
         await checkPlace(tx, context.keep);
         if (fits && !fits(q)) throw Object.assign(Error(BANK_CHANGED), {code: "bank-changed"});
         const prior = await get(tx, "schedule", senseSkillKey(q.senseId, q.skill)) ?? null;
+        // Only a typed answer can be corrected, so other rounds need not read theirs again.
+        const typed = context.keep?.plan.questions.some(typedQuestion);
+        const {answers, known} = typed ? await scoreSoFar(tx, context.keep, q, progress) : {known: progress};
         const snapshot = {
-          ...progress,
+          ...known,
           completedAt: event.at,
-          totalQuestions: progress.totalQuestions + 1,
-          correctCount: progress.correctCount + Number(event.isCorrect),
+          totalQuestions: known.totalQuestions + 1,
+          correctCount: known.correctCount + Number(event.isCorrect),
         };
         await tx.commit({
           event,
@@ -869,7 +881,7 @@ export function senseReviewEngine(data, revision, policy = schedule) {
           sense: {guard: commitGuard(tx, head, fits), prior},
         });
         invalidate();
-        return {event, snapshot, kept: await keepQuiz(tx, context.keep)};
+        return {event, snapshot, answers, kept: await keepQuiz(tx, context.keep)};
       });
     },
 
