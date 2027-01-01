@@ -3693,6 +3693,64 @@ async function exerciseSmartTyping({send, js, go}) {
   check(tabs.length===4 && tabs.every(Boolean),"two tabs "+tabs);
 }
 
+// 下一題 after a typed meaning, then a quick tap: on the same spot it is a double tap and does
+// nothing, anywhere else it is an answer. With a mouse, a finger and the keyboard.
+async function exerciseNextTap({send, js, go}) {
+  const check=(v,label)=>{if(!v)throw Error("next tap: "+label)}, pause=ms=>new Promise(r=>setTimeout(r,ms));
+  const wait=async(x,label)=>{ for(let i=0;i<250;i++){ if(await js(`return Boolean(${x})`)) return; await pause(20); } throw Error("next tap: wait "+label+" "+await js(`return document.querySelector("#question-count").textContent+document.querySelector("#quiz-options").textContent`)); };
+  const taps={
+    mouse:async([x,y],clickCount=1)=>{ for(const type of ["mousePressed","mouseReleased"]) await send("Input.dispatchMouseEvent",{type,x,y,button:"left",clickCount}); },
+    touch:async([x,y])=>{ await send("Input.dispatchTouchEvent",{type:"touchStart",touchPoints:[{x,y}]}); await send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]}); }};
+  const key=async(name,code,text)=>{ await send("Input.dispatchKeyEvent",{type:"keyDown",key:name,code:name===" "?"Space":name,windowsVirtualKeyCode:code,text}); await send("Input.dispatchKeyEvent",{type:"keyUp",key:name,code:name===" "?"Space":name,windowsVirtualKeyCode:code}); };
+  const center=q=>js(`const r=document.querySelector(${JSON.stringify(q)}).getBoundingClientRect(); return [r.left+r.width/2,r.top+r.height/2]`);
+  const count=()=>js(`return Number(document.querySelector("#question-count").textContent.split(" /")[0])`);
+  const rows=()=>js(`return (await (await import("/attempts.js")).historyRows()).map(r=>r.id)`);
+  await send("Page.addScriptToEvaluateOnNewDocument",{source:`{ const voice={getVoices:()=>[],cancel(){},speaking:false,pending:false,speak(u){u.onstart?.();setTimeout(()=>u.onend?.(),20);}}; Object.defineProperty(window,"speechSynthesis",{configurable:true,value:voice});
+    window.clicks=[]; addEventListener("click",e=>{ if(e.isTrusted) clicks.push({at:performance.now(),detail:e.detail,on:e.target.closest("button")?.id||e.target.closest("button")?.className||""}); },true); }`});
+  await send("Emulation.setFocusEmulationEnabled",{enabled:true}); await send("Emulation.setDeviceMetricsOverride",{width:390,height:844,deviceScaleFactor:2,mobile:true}); await send("Emulation.setTouchEmulationEnabled",{enabled:true});
+  await go("manifest.webmanifest");
+  await js(`localStorage.clear(); const digits="甲乙丙丁戊己庚辛壬癸", words=Array.from({length:32},(_,i)=>({id:"w"+i,unitId:"u",english:"zo"+String.fromCharCode(97+i%26,97+Math.floor(i/26))+"ka",partOfSpeech:"n.",chineseMeanings:["物"+[...String(i)].map(d=>digits[d]).join("")],source:{material:"s",page:null},verificationStatus:"unverified"}));
+    localStorage["gsat-vocabulary:bank:v1"]=JSON.stringify({schemaVersion:1,units:[{id:"u",name:"第一單元",textbook:"B"}],quizSettings:{wordSettings:{},excludedPairs:[]},words}); localStorage["gsat:direction"]="adaptive"; localStorage["gsat:auto"]="true";`);
+  await go(""); await wait("document.querySelector('.unit-row')","home"); await js(`document.querySelector(".unit-row").click()`); await wait("!document.querySelector('#unit-detail').hidden","unit");
+  await js(`document.querySelector("#start-quiz").click()`); await wait("!document.querySelector('#quiz-screen').hidden","start"); await js(`document.querySelector("#leave-quiz").click()`);
+  // A saved round in which every second question is typed.
+  await js(`const {createLearningData}=await import("/learning-data.js"),R=await import("/review.js"),{meaningForSense}=await import("/meaning-quiz.js"), d=createLearningData(localStorage,navigator.locks), word=R.reviewEngine(d,null), sense=R.senseReviewEngine(d,null), bank=JSON.parse(localStorage["gsat-vocabulary:bank:v1"]), kinds=new Map();
+    const made=await sense.plan(bank,{unitIds:["u"]}), typed=meaningForSense(bank,{kinds}), questions=made.questions.map((q,i)=>i%2?typed(q):q);
+    const plan=R.quizPlan({id:"taps",unitId:"u",adaptive:true,senseMode:true,mixed:null,questions,insights:{},mix:null},{title:"第一單元",mode:"智慧測驗",coverage:"",direction:"adaptive"});
+    if(!await word.saveQuiz(plan,(await word.loadQuiz())?.plan.id)) throw Error("not saved"); const [q]=questions;
+    await sense.quiz(q,q.options.findIndex(o=>o.isCorrect),{sessionId:"taps",mode:"自適應",kinds,keep:{plan,index:0,held:false}},{id:"taps",unitId:"u",totalQuestions:0,correctCount:0});`);
+  await go(""); await wait(`document.querySelector("#home .quiz-resume")?.hidden===false`,"offer"); await js(`document.querySelector("#home .review-resume-banner").click()`); await wait("!document.querySelector('#quiz-screen').hidden","resumed");
+  const questions=await js(`return (await (await import("/attempts.js")).savedQuiz(null)).questions.map(q=>({id:q.id,skill:q.skill,meaning:q.meaning}))`);
+  const typeAnswer=async at=>{ check(await count()===at+1 && questions[at].skill==="meaning","typed question "+at); await wait(`document.querySelector("#quiz-options input")?.disabled===false`,"box"); await js(`document.querySelector("#quiz-options input").focus()`); await send("Input.insertText",{text:questions[at].meaning}); await key("Enter",13,"\r");
+    await wait(`!document.querySelector("#next-question").hidden && !document.querySelector("#next-question").disabled`,"typed answer"); await pause(60); };
+  // Whatever came of the option, on to the next typed question.
+  const onward=async at=>{ await wait(`document.querySelector("#question-count").textContent.startsWith("${at+2} /") || !document.querySelector("#next-question").hidden`,"option answered"); if(await count()===at+1) await js(`document.querySelector("#next-question").click()`); await wait(`document.querySelector("#question-count").textContent.startsWith("${at+2} /")`,"past the option"); };
+  const gap=()=>js(`const [a,b]=clicks.slice(-2); return b.at-a.at`), delays=[];
+  let at=1, option=null;
+  // Where the options are, from a first slow one.
+  await typeAnswer(at); await js(`document.querySelector("#next-question").click()`); await pause(200); option=await center(".quiz-option"); const unsure=await center("#unsure-answer"); await taps.mouse(option); await onward(at+1); at+=2;
+  for(const kind of ["mouse","touch"]) for(const delay of [50,150,256,315]) {
+    await typeAnswer(at); const next=await center("#next-question"), before=await rows(), from=performance.now();
+    check(Math.hypot(next[0]-option[0],next[1]-option[1])>60,"another spot"); await taps[kind](next); await pause(Math.max(0,delay-(performance.now()-from))); await taps[kind](option);
+    await wait(`(await (await import("/attempts.js")).historyRows()).length===${before.length+1}`.replace("(await (await","(await (await"),`${kind} ${delay} is an answer`); const ms=await gap(), fresh=(await rows()).filter(id=>!before.includes(id));
+    check(fresh.join()===questions[at+1].id && ms<350,`${kind} ${delay} ${ms} ${fresh}`); delays.push(Math.round(ms)); await onward(at+1); at+=2;
+  }
+  // 下一題 exactly where the next question has an option, then where it has 不確定.
+  const place=([x,y])=>js(`document.querySelector("#put")?.remove(); const s=document.createElement("style"); s.id="put"; s.textContent="#next-question{position:fixed!important;left:${x-50}px;top:${y-22}px;width:100px;z-index:9}"; document.head.append(s)`);
+  for(const [spot,name] of [[option,"quiz-option"],[unsure,"unsure-answer"]]) for(const kind of ["mouse","touch"]) {
+    await typeAnswer(at); await place(spot); const before=(await rows()).length, tries=kind==="mouse"?4:3;
+    // Shaky, and more than twice.
+    for(let n=1;n<=tries;n++) { await taps[kind]([spot[0]+(n%2?0:6),spot[1]-(n%2?0:5)],n); await pause(110); }
+    const seen=await js(`return clicks.slice(-${tries-1}).map(c=>c.on)`); check(seen.every(on=>on.includes(name)),`${kind} lands on ${name} ${seen}`);
+    check((await rows()).length===before && await count()===at+2,`${kind} double tap over ${name}`);
+    await pause(400); await taps[kind](spot); await wait(`(await (await import("/attempts.js")).historyRows()).length===${before+1}`.replace("(await (await","(await (await"),"a later tap there counts"); await js(`document.querySelector("#put").remove()`); await onward(at+1); at+=2;
+  }
+  // A key press on an option has no place of its own, so it counts at once, also there.
+  await typeAnswer(at); await place(option); const before=(await rows()).length; await taps.mouse(option); await js(`document.querySelector(".quiz-option").focus()`); await key(" ",32," ");
+  await wait(`(await (await import("/attempts.js")).historyRows()).length===${before+1}`.replace("(await (await","(await (await"),"space on an option"); const last=await js("return clicks.at(-1)"); check(last.detail===0 && await gap()<350,"keyboard click "+JSON.stringify(last));
+  console.log("Chrome taps elsewhere after 下一題, mouse then touch, ms:",delays.join());
+}
+
 // Hands the page to `drive` through the DevTools protocol.
 async function attach(chrome, base, drive) {
   const address=await new Promise((resolve,reject)=>{ let text=""; chrome.once("exit",()=>reject(Error("Chrome closed")));
@@ -3788,11 +3846,11 @@ async function run(scenario, drive, limit=30000) {
   }
 }
 
-// `meaning`, `smart`, `main`, `replay` or `drill` runs that part alone. SHOTS names an existing folder for its screenshots.
-const meaningParts=async()=>{ const parts=await Promise.allSettled([run(null,exerciseTypeMeaning,60000),run(null,page=>exerciseTypeMeaning(page,true),60000)]).then(async parts=>[...parts,...await Promise.allSettled([run(null,exerciseMeaningTabs,60000),run(null,exerciseSmartTyping,90000)])]);
+// `meaning`, `smart`, `taps`, `main`, `replay` or `drill` runs that part alone. SHOTS names an existing folder for its screenshots.
+const meaningParts=async()=>{ const parts=await Promise.allSettled([run(null,exerciseTypeMeaning,60000),run(null,page=>exerciseTypeMeaning(page,true),60000)]).then(async parts=>[...parts,...await Promise.allSettled([run(null,exerciseMeaningTabs,60000),run(null,exerciseSmartTyping,90000)]),...await Promise.allSettled([run(null,exerciseNextTap,60000)])]);
   for(const part of parts) if(part.status==="rejected") throw part.reason; };
-const alone={smart:()=>run(null,exerciseSmartTyping,90000), main:()=>run(exercise,undefined,60000), replay:()=>run(exerciseReplay), drill:()=>run(exerciseResultDrill)}[process.argv[2]];
-if(alone) { await alone(); console.log("PASS Chrome "+process.argv[2]); process.exit(); }
+const alone={taps:()=>run(null,exerciseNextTap,60000), smart:()=>run(null,exerciseSmartTyping,90000), main:()=>run(exercise,undefined,60000), replay:()=>run(exerciseReplay), drill:()=>run(exerciseResultDrill)}[process.argv[2]];
+if(alone) { const value=await alone(); console.log("PASS Chrome "+process.argv[2],value??""); process.exit(); }
 if(process.argv[2]==="meaning") { await meaningParts(); console.log("PASS Chrome type meaning"); process.exit(); }
 // At most two browsers at once: the first scenario is sensitive to a busy machine.
 const second=run(exerciseReviewRefresh);
@@ -3815,6 +3873,6 @@ if(sheets.status==="fulfilled") console.log("PASS Chrome review sheets: focus, d
 if(drill.status==="fulfilled") console.log("PASS Chrome result practice: ordinary mistakes, phrases, over an older review, left out words named; every early end asks first");
 if(touch.status==="fulfilled") console.log("PASS Chrome as a phone: swipe right keeps the page width, home opens without a jump, back to the same place, options keep their size");
 if(guide.status==="fulfilled") console.log("PASS Chrome level guide at 320px: home, review, card, settings, never by itself, nothing behind it moves");
-if(meaning.status==="fulfilled") console.log("PASS Chrome type meaning: input method, sizes, keyboard, every answer waits, correction kept once, resume, unsure; inside the smart quiz: held Enter, double tap, sizes, reload, levels, practice, two tabs");
+if(meaning.status==="fulfilled") console.log("PASS Chrome type meaning: input method, sizes, keyboard, every answer waits, correction kept once, resume, unsure; inside the smart quiz: held Enter, double tap, sizes, reload, levels, practice, two tabs; a quick tap elsewhere counts, one on the same spot does not");
 for(const result of [main,refresh,replay,sheets,drill,touch,guide,meaning]) if(result.status==="rejected") { console.error("FAIL",result.reason); process.exitCode=1; }
 process.exit(); // everything above has ended

@@ -58,7 +58,7 @@ const assetUrls = new Set(assets);
 const hashes = {
   "./index.html": "1ccf0aa3c455df47caba736698309e7af48d0a70243de1fe5029eaaa44e90b8b",
   "./style.css": "b27a15f172be4d35cf438a7fa08e2a420838bb261be27dc51420b7b627304d2f",
-  "./app.js": "0eea98dbac008371bc893c5e3997434cb8e9107a2c5b564261dde6ff010928ea",
+  "./app.js": "286d2cd6f08e4aef33d53900b9e4bd13a99672dc9e57015bc6c2dabb33aa272c",
   "./study.js": "823708c5d414668dee4878c818162ebe7772150d5ecd9599571d7c534be4e6d0",
   "./tab-swipe.js": "f0feaad42ba1dc84bcdb9a41e4a34fbf4ac406b3fb05384ec1379ba2fed4be98",
   "./data/study-content.json": "262e2d11a9929555572ae0d889ca31067301ee28da2e64aa8037709486c200aa",

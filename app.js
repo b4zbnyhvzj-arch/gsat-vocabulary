@@ -6004,17 +6004,21 @@ unsureButton.addEventListener("click", () => {
 });
 replayButton.addEventListener("click", replayQuestion);
 // A second tap right after 下一題 would land on whatever the next question has there.
-let tappedNext = -Infinity;
-const TAP_AGAIN_MS = 350;
+// Only the same spot counts as a second tap. Keys and screen readers give no spot (detail 0).
+let nextTap = null;
+const TAP_AGAIN_MS = 350, TAP_AGAIN_PX = 24;
 document.addEventListener("click", event => {
-  if (event.isTrusted && event.detail > 0 && performance.now() - tappedNext < TAP_AGAIN_MS) {
-    event.preventDefault();
-    event.stopPropagation();
-  }
+  if (!nextTap || !event.detail) return;
+  const again = performance.now() - nextTap.at < TAP_AGAIN_MS &&
+    Math.hypot(event.clientX - nextTap.x, event.clientY - nextTap.y) <= TAP_AGAIN_PX;
+  if (!again) { nextTap = null; return; }
+  nextTap.at = performance.now();
+  event.preventDefault();
+  event.stopPropagation();
 }, true);
-nextButton.addEventListener("click", () => {
+nextButton.addEventListener("click", event => {
   if (!waitsForNext()) return;
-  if (showsTypedMeaning()) tappedNext = performance.now();
+  if (showsTypedMeaning() && event.detail) nextTap = {x: event.clientX, y: event.clientY, at: performance.now()};
   advanceQuestion();
 });
 
