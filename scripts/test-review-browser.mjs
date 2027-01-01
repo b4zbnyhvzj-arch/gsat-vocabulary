@@ -1,5 +1,6 @@
 // Run explicitly with Node 24 and a desktop Chrome. Disposable origin/profile,
 // synthetic bank, no credentials, no Google connection, no public server.
+import {createHash} from "node:crypto";
 import {createServer} from "node:http";
 import {spawn} from "node:child_process";
 import {mkdtempSync, readFileSync, rmSync, writeFileSync} from "node:fs";
@@ -2484,7 +2485,7 @@ async function exerciseReplay() {
   const {createLearningData}=await import("/learning-data.js");
   const {senseReviewEngine}=await import("/review.js");
   const sense=senseReviewEngine(createLearningData(localStorage,navigator.locks),null);
-  const spoken=()=>/英選中|語境|例句/.test($("#quiz-mode").textContent);
+  const spoken=()=>/英選中|語境|例句|填中文/.test($("#quiz-mode").textContent);
   const seen=new Set();
   const walk=async (label,steps)=>{
     for(let i=0;i<steps && !$("#quiz-screen").hidden;i++){
@@ -3714,6 +3715,10 @@ async function connect(page, base) {
   return {send,js,go,close:()=>socket.close()};
 }
 
+// These follow option buttons through 智慧測驗, so there no question asks to type the meaning.
+// That part has a scenario of its own, and the replay scenario meets both.
+const assetHash=data=>createHash("sha256").update(data).digest("hex");
+const optionsOnly=()=>[exercise,exerciseResultDrill];
 async function run(scenario, drive, limit=30000) {
   const profile=mkdtempSync(join(tmpdir(),"gsat-browser-"));
   const done=Promise.withResolvers();
@@ -3757,6 +3762,11 @@ async function run(scenario, drive, limit=30000) {
       if(file==="data/study-content.json" && polyContentJson) return res.end(polyContentJson);
       let content=readFileSync(new URL(file,app));
       if(file==="app.js" && appStale) content+="\n// previous release\n";
+      if(optionsOnly().includes(scenario) && (file==="adaptive-config.js" || file==="sw.js")) {
+        const config=readFileSync(new URL("adaptive-config.js",app)), none=Buffer.from(config.toString().replace("typedEvery: 4","typedEvery: Infinity"));
+        if(config.equals(none)) throw Error("typedEvery has moved");
+        content=file==="sw.js" ? Buffer.from(content.toString().replace(assetHash(config),assetHash(none))) : none;
+      }
       if(file==="sw.js" && swBumped) content=content.toString("utf8").replace(/shell-r\d+/,"$&-next")+"\n// bumped\n";
       res.end(content);
     }catch{res.writeHead(404).end();}
@@ -3778,10 +3788,11 @@ async function run(scenario, drive, limit=30000) {
   }
 }
 
-// `meaning` runs that part alone. SHOTS names an existing folder for its screenshots.
+// `meaning`, `smart`, `main`, `replay` or `drill` runs that part alone. SHOTS names an existing folder for its screenshots.
 const meaningParts=async()=>{ const parts=await Promise.allSettled([run(null,exerciseTypeMeaning,60000),run(null,page=>exerciseTypeMeaning(page,true),60000)]).then(async parts=>[...parts,...await Promise.allSettled([run(null,exerciseMeaningTabs,60000),run(null,exerciseSmartTyping,90000)])]);
   for(const part of parts) if(part.status==="rejected") throw part.reason; };
-if(process.argv[2]==="smart") { await run(null,exerciseSmartTyping,90000); console.log("PASS Chrome smart typing"); process.exit(); }
+const alone={smart:()=>run(null,exerciseSmartTyping,90000), main:()=>run(exercise,undefined,60000), replay:()=>run(exerciseReplay), drill:()=>run(exerciseResultDrill)}[process.argv[2]];
+if(alone) { await alone(); console.log("PASS Chrome "+process.argv[2]); process.exit(); }
 if(process.argv[2]==="meaning") { await meaningParts(); console.log("PASS Chrome type meaning"); process.exit(); }
 // At most two browsers at once: the first scenario is sensitive to a busy machine.
 const second=run(exerciseReviewRefresh);
